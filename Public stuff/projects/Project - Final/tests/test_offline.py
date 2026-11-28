@@ -81,7 +81,8 @@ check("validate: refuse wins over other steps",
 
 # --- schema is valid JSON schema-ish and lists every skill -------------------------
 check("schema skills", planner.SKILLS,
-      ["show_text", "show_icon", "clear_display", "reset_yaw", "wait", "send_message", "refuse"])
+      ["show_text", "show_icon", "clear_display", "reset_yaw", "wait", "send_message",
+       "remember_part", "forget_part", "refuse"])
 
 
 # --- placeholder repair (v3) ---------------------------------------------------------
@@ -168,6 +169,86 @@ try:
     check("executor: pre-set cancel stops the plan", "ran", "Cancelled")
 except skills.Cancelled:
     check("executor: pre-set cancel stops the plan", disp.shown, [])
+
+# --- vision skills with a fake PartVision ------------------------------------------------
+import vision as vision_mod  # noqa: E402  (needs numpy only at import time)
+
+
+class FakeVision:
+    def __init__(self, result=None, error=None):
+        self.result, self.error, self.taught = result, error, []
+
+    def identify(self):
+        if self.error:
+            raise self.error
+        return self.result
+
+    def remember(self, name):
+        if self.error:
+            raise self.error
+        self.taught.append(name)
+        return 4
+
+    def forget(self, name):
+        return 4 if name in self.taught else 0
+
+    def known_parts(self):
+        return sorted(set(self.taught))
+
+
+def run_with(vis, steps):
+    out = []
+    Executor(disp, FakeImu(None), lambda t, m: out.append(m), lambda: "fine", "r", vis).run(steps)
+    return out
+
+
+ask = [{"skill": "send_message", "topic": "", "message": "That is {part}."}]
+check("vision: sure -> names it with an article",
+      run_with(FakeVision({"sure": True, "label": "ESP32 board", "guesses": ["ESP32 board"]}), ask),
+      ["That is an ESP32 board."])
+got = run_with(FakeVision({"sure": False, "label": "IMU board", "guesses": ["IMU board", "ESP32 board"]}), ask)
+check("vision: unsure -> asks with its two guesses instead of guessing",
+      got[0].startswith("I'm not sure. It looks like an IMU board or an ESP32 board. What is it?"), True)
+check("vision: no camera -> says so",
+      run_with(FakeVision(error=vision_mod.NoCamera("no camera is connected")), ask),
+      ["I can't read part: no camera is connected."])
+check("vision: no vision model at all -> says so",
+      run_with(None, ask), ["I can't read part: my vision model isn't available."])
+fv = FakeVision()
+check("vision: remember_part confirms out loud",
+      run_with(fv, [{"skill": "remember_part", "name": "HC-SR04 sensor"}]),
+      ["Got it: that's an HC-SR04 sensor. I have 4 photo(s) of it now."])
+check("vision: {known_parts} lists taught parts",
+      run_with(fv, [{"skill": "send_message", "topic": "", "message": "I know: {known_parts}"}]),
+      ["I know: HC-SR04 sensor"])
+try:
+    run_with(FakeVision(error=vision_mod.NoCamera("no camera is connected")),
+             [{"skill": "remember_part", "name": "servo"}])
+    check("vision: remember with no camera raises SkillError", "no error", "SkillError")
+except skills.SkillError as e:
+    check("vision: remember with no camera raises SkillError", str(e), "I can't see the part: no camera is connected")
+check("vision: camera picker skips the board's video encoder/decoder",
+      all("venus" not in n for n in map(str, vision_mod._video_numbers())), True)
+check("planner v4: name cleanup",
+      planner.validate({"steps": [{"skill": "remember_part", "name": ' "servo motor". '}]}),
+      [{"skill": "remember_part", "name": "servo motor"}])
+check("planner: v1-v3 prompts unchanged by the v4 live values",
+      "{part}" in planner.SYSTEM_PROMPT_V2 or "{part}" in planner.SYSTEM_PROMPT_V1, False)
+
+# v4 benchmark case 31: a part name the user never said must not be stored.
+try:
+    planner.check_names_grounded({"steps": [{"skill": "remember_part", "name": "HC-SR04 sensor"}]},
+                                 "turn on the camera and take a picture")
+    check("grounding: invented part name refused", "accepted", "PlanError")
+except planner.PlanError:
+    check("grounding: invented part name refused", "PlanError", "PlanError")
+for cmd, name in [("remember this as my ESP32-C5", "my ESP32-C5"), ("it's a LEGO color sensor", "LEGO color sensor"),
+                  ("this is a servo motor, remember it", "servo motor")]:
+    try:
+        planner.check_names_grounded({"steps": [{"skill": "remember_part", "name": name}]}, cmd)
+        check(f"grounding: real name kept ({name})", "accepted", "accepted")
+    except planner.PlanError as e:
+        check(f"grounding: real name kept ({name})", str(e), "accepted")
 
 # --- matrix ---------------------------------------------------------------------------
 check("matrix: 'Hi' fits without scrolling", matrix.TextScene("Hi").scrolls, False)

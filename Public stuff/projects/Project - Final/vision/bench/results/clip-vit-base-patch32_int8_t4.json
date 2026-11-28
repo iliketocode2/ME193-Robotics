@@ -1,0 +1,1112 @@
+{
+ "variant": "int8",
+ "file_mb": 84.5,
+ "threads": 4,
+ "load_s": 1.62,
+ "rss_added_mb": 201,
+ "rss_total_mb": 233,
+ "infer_ms_median": 292,
+ "infer_ms_max": 330,
+ "preprocess_ms_median": 18,
+ "n_images": 73,
+ "top1_pct": 59,
+ "top3_pct": 85,
+ "cases": [
+  {
+   "file": "Arduino_board/0.jpg",
+   "truth": "Arduino board",
+   "top3": [
+    "Arduino board",
+    "servo motor",
+    "IMU board"
+   ],
+   "sims": [
+    0.347,
+    0.308,
+    0.306
+   ],
+   "margin": 0.0385
+  },
+  {
+   "file": "Arduino_board/1.jpg",
+   "truth": "Arduino board",
+   "top3": [
+    "Arduino board",
+    "servo motor",
+    "motor driver"
+   ],
+   "sims": [
+    0.313,
+    0.308,
+    0.296
+   ],
+   "margin": 0.0051
+  },
+  {
+   "file": "Arduino_board/2.jpg",
+   "truth": "Arduino board",
+   "top3": [
+    "Arduino board",
+    "IMU board",
+    "motor driver"
+   ],
+   "sims": [
+    0.356,
+    0.328,
+    0.315
+   ],
+   "margin": 0.0276
+  },
+  {
+   "file": "Arduino_board/3.jpg",
+   "truth": "Arduino board",
+   "top3": [
+    "Arduino board",
+    "motor driver",
+    "Raspberry Pi"
+   ],
+   "sims": [
+    0.346,
+    0.327,
+    0.325
+   ],
+   "margin": 0.0187
+  },
+  {
+   "file": "ESP32_board/0.jpg",
+   "truth": "ESP32 board",
+   "top3": [
+    "Raspberry Pi",
+    "Arduino board",
+    "IMU board"
+   ],
+   "sims": [
+    0.324,
+    0.321,
+    0.313
+   ],
+   "margin": 0.0027
+  },
+  {
+   "file": "ESP32_board/1.jpg",
+   "truth": "ESP32 board",
+   "top3": [
+    "Raspberry Pi",
+    "IMU board",
+    "Arduino board"
+   ],
+   "sims": [
+    0.327,
+    0.308,
+    0.304
+   ],
+   "margin": 0.0191
+  },
+  {
+   "file": "ESP32_board/2.jpg",
+   "truth": "ESP32 board",
+   "top3": [
+    "motor driver",
+    "IMU board",
+    "Arduino board"
+   ],
+   "sims": [
+    0.346,
+    0.345,
+    0.342
+   ],
+   "margin": 0.0016
+  },
+  {
+   "file": "IMU_board/0.jpg",
+   "truth": "IMU board",
+   "top3": [
+    "motor driver",
+    "IMU board",
+    "ESP32 board"
+   ],
+   "sims": [
+    0.355,
+    0.354,
+    0.331
+   ],
+   "margin": 0.0012
+  },
+  {
+   "file": "IMU_board/1.jpg",
+   "truth": "IMU board",
+   "top3": [
+    "IMU board",
+    "motor driver",
+    "ultrasonic sensor"
+   ],
+   "sims": [
+    0.339,
+    0.324,
+    0.32
+   ],
+   "margin": 0.015
+  },
+  {
+   "file": "IMU_board/2.jpg",
+   "truth": "IMU board",
+   "top3": [
+    "motor driver",
+    "IMU board",
+    "Raspberry Pi"
+   ],
+   "sims": [
+    0.345,
+    0.34,
+    0.322
+   ],
+   "margin": 0.0057
+  },
+  {
+   "file": "IMU_board/3.jpg",
+   "truth": "IMU board",
+   "top3": [
+    "Arduino board",
+    "IMU board",
+    "motor driver"
+   ],
+   "sims": [
+    0.316,
+    0.313,
+    0.312
+   ],
+   "margin": 0.0035
+  },
+  {
+   "file": "LED/0.jpg",
+   "truth": "LED",
+   "top3": [
+    "LED",
+    "resistor",
+    "potentiometer"
+   ],
+   "sims": [
+    0.354,
+    0.324,
+    0.31
+   ],
+   "margin": 0.0296
+  },
+  {
+   "file": "LED/1.jpg",
+   "truth": "LED",
+   "top3": [
+    "LED",
+    "ultrasonic sensor",
+    "potentiometer"
+   ],
+   "sims": [
+    0.326,
+    0.311,
+    0.308
+   ],
+   "margin": 0.0154
+  },
+  {
+   "file": "LED/2.jpg",
+   "truth": "LED",
+   "top3": [
+    "LED",
+    "LEGO sensor",
+    "ultrasonic sensor"
+   ],
+   "sims": [
+    0.331,
+    0.291,
+    0.291
+   ],
+   "margin": 0.0399
+  },
+  {
+   "file": "LEGO_brick/0.jpg",
+   "truth": "LEGO brick",
+   "top3": [
+    "LEGO hub",
+    "LEGO brick",
+    "LEGO Technic piece"
+   ],
+   "sims": [
+    0.321,
+    0.311,
+    0.31
+   ],
+   "margin": 0.0104
+  },
+  {
+   "file": "LEGO_brick/1.jpg",
+   "truth": "LEGO brick",
+   "top3": [
+    "LEGO brick",
+    "LEGO hub",
+    "LEGO sensor"
+   ],
+   "sims": [
+    0.339,
+    0.307,
+    0.296
+   ],
+   "margin": 0.0318
+  },
+  {
+   "file": "LEGO_brick/2.jpg",
+   "truth": "LEGO brick",
+   "top3": [
+    "LEGO brick",
+    "LEGO hub",
+    "LEGO wheel"
+   ],
+   "sims": [
+    0.332,
+    0.313,
+    0.303
+   ],
+   "margin": 0.019
+  },
+  {
+   "file": "LEGO_brick/3.jpg",
+   "truth": "LEGO brick",
+   "top3": [
+    "LEGO brick",
+    "LEGO hub",
+    "LEGO sensor"
+   ],
+   "sims": [
+    0.339,
+    0.314,
+    0.298
+   ],
+   "margin": 0.0251
+  },
+  {
+   "file": "LEGO_hub/0.jpg",
+   "truth": "LEGO hub",
+   "top3": [
+    "LEGO hub",
+    "servo motor",
+    "LEGO sensor"
+   ],
+   "sims": [
+    0.315,
+    0.308,
+    0.306
+   ],
+   "margin": 0.007
+  },
+  {
+   "file": "LEGO_hub/1.jpg",
+   "truth": "LEGO hub",
+   "top3": [
+    "USB-C cable",
+    "webcam",
+    "LEGO hub"
+   ],
+   "sims": [
+    0.252,
+    0.249,
+    0.247
+   ],
+   "margin": 0.0027
+  },
+  {
+   "file": "LEGO_hub/2.jpg",
+   "truth": "LEGO hub",
+   "top3": [
+    "LEGO hub",
+    "LEGO sensor",
+    "LEGO motor"
+   ],
+   "sims": [
+    0.296,
+    0.288,
+    0.281
+   ],
+   "margin": 0.0081
+  },
+  {
+   "file": "LEGO_hub/3.jpg",
+   "truth": "LEGO hub",
+   "top3": [
+    "LiPo battery",
+    "battery holder",
+    "LEGO sensor"
+   ],
+   "sims": [
+    0.307,
+    0.306,
+    0.297
+   ],
+   "margin": 0.0012
+  },
+  {
+   "file": "LEGO_motor/0.jpg",
+   "truth": "LEGO motor",
+   "top3": [
+    "LEGO hub",
+    "LEGO sensor",
+    "LEGO motor"
+   ],
+   "sims": [
+    0.352,
+    0.342,
+    0.332
+   ],
+   "margin": 0.0097
+  },
+  {
+   "file": "LEGO_motor/1.jpg",
+   "truth": "LEGO motor",
+   "top3": [
+    "LEGO hub",
+    "LEGO sensor",
+    "LEGO motor"
+   ],
+   "sims": [
+    0.332,
+    0.327,
+    0.315
+   ],
+   "margin": 0.0058
+  },
+  {
+   "file": "LEGO_motor/2.jpg",
+   "truth": "LEGO motor",
+   "top3": [
+    "LEGO hub",
+    "LEGO motor",
+    "LEGO sensor"
+   ],
+   "sims": [
+    0.332,
+    0.316,
+    0.313
+   ],
+   "margin": 0.0167
+  },
+  {
+   "file": "LEGO_motor/3.jpg",
+   "truth": "LEGO motor",
+   "top3": [
+    "LEGO hub",
+    "LEGO sensor",
+    "LEGO motor"
+   ],
+   "sims": [
+    0.324,
+    0.322,
+    0.314
+   ],
+   "margin": 0.002
+  },
+  {
+   "file": "LEGO_sensor/0.jpg",
+   "truth": "LEGO sensor",
+   "top3": [
+    "LEGO motor",
+    "battery holder",
+    "LEGO sensor"
+   ],
+   "sims": [
+    0.325,
+    0.325,
+    0.324
+   ],
+   "margin": 0.0001
+  },
+  {
+   "file": "LEGO_sensor/1.jpg",
+   "truth": "LEGO sensor",
+   "top3": [
+    "webcam",
+    "LEGO sensor",
+    "ultrasonic sensor"
+   ],
+   "sims": [
+    0.314,
+    0.301,
+    0.294
+   ],
+   "margin": 0.0132
+  },
+  {
+   "file": "LEGO_sensor/2.jpg",
+   "truth": "LEGO sensor",
+   "top3": [
+    "push button",
+    "LEGO sensor",
+    "battery holder"
+   ],
+   "sims": [
+    0.312,
+    0.307,
+    0.301
+   ],
+   "margin": 0.0056
+  },
+  {
+   "file": "LEGO_wheel/2.jpg",
+   "truth": "LEGO wheel",
+   "top3": [
+    "LEGO wheel",
+    "LEGO Technic piece",
+    "LEGO sensor"
+   ],
+   "sims": [
+    0.336,
+    0.315,
+    0.314
+   ],
+   "margin": 0.0206
+  },
+  {
+   "file": "LiPo_battery/0.jpg",
+   "truth": "LiPo battery",
+   "top3": [
+    "jumper wires",
+    "LiPo battery",
+    "DC motor"
+   ],
+   "sims": [
+    0.292,
+    0.276,
+    0.262
+   ],
+   "margin": 0.0159
+  },
+  {
+   "file": "LiPo_battery/2.jpg",
+   "truth": "LiPo battery",
+   "top3": [
+    "LiPo battery",
+    "battery holder",
+    "servo motor"
+   ],
+   "sims": [
+    0.32,
+    0.299,
+    0.282
+   ],
+   "margin": 0.0218
+  },
+  {
+   "file": "LiPo_battery/3.jpg",
+   "truth": "LiPo battery",
+   "top3": [
+    "LiPo battery",
+    "servo motor",
+    "battery holder"
+   ],
+   "sims": [
+    0.332,
+    0.302,
+    0.302
+   ],
+   "margin": 0.0294
+  },
+  {
+   "file": "Raspberry_Pi/0.jpg",
+   "truth": "Raspberry Pi",
+   "top3": [
+    "Raspberry Pi",
+    "Arduino board",
+    "motor driver"
+   ],
+   "sims": [
+    0.358,
+    0.285,
+    0.284
+   ],
+   "margin": 0.0732
+  },
+  {
+   "file": "Raspberry_Pi/1.jpg",
+   "truth": "Raspberry Pi",
+   "top3": [
+    "Raspberry Pi",
+    "motor driver",
+    "IMU board"
+   ],
+   "sims": [
+    0.339,
+    0.33,
+    0.329
+   ],
+   "margin": 0.0097
+  },
+  {
+   "file": "Raspberry_Pi/2.jpg",
+   "truth": "Raspberry Pi",
+   "top3": [
+    "Raspberry Pi",
+    "motor driver",
+    "IMU board"
+   ],
+   "sims": [
+    0.316,
+    0.27,
+    0.262
+   ],
+   "margin": 0.0463
+  },
+  {
+   "file": "Raspberry_Pi/3.jpg",
+   "truth": "Raspberry Pi",
+   "top3": [
+    "Raspberry Pi",
+    "Arduino board",
+    "ESP32 board"
+   ],
+   "sims": [
+    0.325,
+    0.307,
+    0.284
+   ],
+   "margin": 0.0181
+  },
+  {
+   "file": "USB-C_cable/0.jpg",
+   "truth": "USB-C cable",
+   "top3": [
+    "USB cable",
+    "USB-C cable",
+    "webcam"
+   ],
+   "sims": [
+    0.334,
+    0.315,
+    0.28
+   ],
+   "margin": 0.0187
+  },
+  {
+   "file": "USB-C_cable/1.jpg",
+   "truth": "USB-C cable",
+   "top3": [
+    "USB-C cable",
+    "USB cable",
+    "webcam"
+   ],
+   "sims": [
+    0.367,
+    0.362,
+    0.321
+   ],
+   "margin": 0.0048
+  },
+  {
+   "file": "USB-C_cable/2.jpg",
+   "truth": "USB-C cable",
+   "top3": [
+    "USB cable",
+    "USB-C cable",
+    "jumper wires"
+   ],
+   "sims": [
+    0.345,
+    0.343,
+    0.301
+   ],
+   "margin": 0.0023
+  },
+  {
+   "file": "USB-C_cable/3.jpg",
+   "truth": "USB-C cable",
+   "top3": [
+    "USB cable",
+    "jumper wires",
+    "LEGO sensor"
+   ],
+   "sims": [
+    0.295,
+    0.284,
+    0.276
+   ],
+   "margin": 0.0111
+  },
+  {
+   "file": "USB_cable/0.jpg",
+   "truth": "USB cable",
+   "top3": [
+    "USB cable",
+    "USB-C cable",
+    "webcam"
+   ],
+   "sims": [
+    0.336,
+    0.336,
+    0.308
+   ],
+   "margin": 0.0007
+  },
+  {
+   "file": "USB_cable/1.jpg",
+   "truth": "USB cable",
+   "top3": [
+    "USB cable",
+    "USB-C cable",
+    "webcam"
+   ],
+   "sims": [
+    0.324,
+    0.321,
+    0.299
+   ],
+   "margin": 0.0024
+  },
+  {
+   "file": "USB_cable/2.jpg",
+   "truth": "USB cable",
+   "top3": [
+    "USB cable",
+    "USB-C cable",
+    "webcam"
+   ],
+   "sims": [
+    0.343,
+    0.329,
+    0.295
+   ],
+   "margin": 0.0144
+  },
+  {
+   "file": "USB_cable/3.jpg",
+   "truth": "USB cable",
+   "top3": [
+    "USB cable",
+    "USB-C cable",
+    "webcam"
+   ],
+   "sims": [
+    0.347,
+    0.339,
+    0.316
+   ],
+   "margin": 0.0072
+  },
+  {
+   "file": "battery_holder/0.jpg",
+   "truth": "battery holder",
+   "top3": [
+    "servo motor",
+    "DC motor",
+    "LiPo battery"
+   ],
+   "sims": [
+    0.33,
+    0.323,
+    0.321
+   ],
+   "margin": 0.0069
+  },
+  {
+   "file": "breadboard/0.jpg",
+   "truth": "breadboard",
+   "top3": [
+    "breadboard",
+    "Arduino board",
+    "LEGO sensor"
+   ],
+   "sims": [
+    0.38,
+    0.329,
+    0.327
+   ],
+   "margin": 0.0511
+  },
+  {
+   "file": "breadboard/1.jpg",
+   "truth": "breadboard",
+   "top3": [
+    "LEGO hub",
+    "battery holder",
+    "LEGO Technic piece"
+   ],
+   "sims": [
+    0.297,
+    0.295,
+    0.289
+   ],
+   "margin": 0.0019
+  },
+  {
+   "file": "breadboard/2.jpg",
+   "truth": "breadboard",
+   "top3": [
+    "breadboard",
+    "resistor",
+    "LEGO hub"
+   ],
+   "sims": [
+    0.304,
+    0.277,
+    0.271
+   ],
+   "margin": 0.0268
+  },
+  {
+   "file": "breadboard/3.jpg",
+   "truth": "breadboard",
+   "top3": [
+    "breadboard",
+    "resistor",
+    "motor driver"
+   ],
+   "sims": [
+    0.347,
+    0.309,
+    0.3
+   ],
+   "margin": 0.0383
+  },
+  {
+   "file": "jumper_wires/1.jpg",
+   "truth": "jumper wires",
+   "top3": [
+    "jumper wires",
+    "LEGO sensor",
+    "servo motor"
+   ],
+   "sims": [
+    0.336,
+    0.306,
+    0.303
+   ],
+   "margin": 0.0295
+  },
+  {
+   "file": "jumper_wires/2.jpg",
+   "truth": "jumper wires",
+   "top3": [
+    "Arduino board",
+    "breadboard",
+    "servo motor"
+   ],
+   "sims": [
+    0.311,
+    0.296,
+    0.291
+   ],
+   "margin": 0.0146
+  },
+  {
+   "file": "jumper_wires/3.jpg",
+   "truth": "jumper wires",
+   "top3": [
+    "LEGO sensor",
+    "LEGO motor",
+    "LEGO hub"
+   ],
+   "sims": [
+    0.314,
+    0.306,
+    0.3
+   ],
+   "margin": 0.0078
+  },
+  {
+   "file": "motor_driver/0.jpg",
+   "truth": "motor driver",
+   "top3": [
+    "IMU board",
+    "motor driver",
+    "servo motor"
+   ],
+   "sims": [
+    0.342,
+    0.34,
+    0.325
+   ],
+   "margin": 0.0016
+  },
+  {
+   "file": "motor_driver/1.jpg",
+   "truth": "motor driver",
+   "top3": [
+    "IMU board",
+    "motor driver",
+    "breadboard"
+   ],
+   "sims": [
+    0.339,
+    0.325,
+    0.317
+   ],
+   "margin": 0.0139
+  },
+  {
+   "file": "potentiometer/0.jpg",
+   "truth": "potentiometer",
+   "top3": [
+    "LEGO sensor",
+    "potentiometer",
+    "webcam"
+   ],
+   "sims": [
+    0.306,
+    0.305,
+    0.304
+   ],
+   "margin": 0.0011
+  },
+  {
+   "file": "push_button/2.jpg",
+   "truth": "push button",
+   "top3": [
+    "IMU board",
+    "motor driver",
+    "Arduino board"
+   ],
+   "sims": [
+    0.328,
+    0.316,
+    0.309
+   ],
+   "margin": 0.0119
+  },
+  {
+   "file": "push_button/3.jpg",
+   "truth": "push button",
+   "top3": [
+    "motor driver",
+    "IMU board",
+    "ESP32 board"
+   ],
+   "sims": [
+    0.31,
+    0.304,
+    0.294
+   ],
+   "margin": 0.0057
+  },
+  {
+   "file": "resistor/0.jpg",
+   "truth": "resistor",
+   "top3": [
+    "resistor",
+    "LEGO sensor",
+    "jumper wires"
+   ],
+   "sims": [
+    0.35,
+    0.313,
+    0.303
+   ],
+   "margin": 0.0369
+  },
+  {
+   "file": "resistor/1.jpg",
+   "truth": "resistor",
+   "top3": [
+    "resistor",
+    "LED",
+    "potentiometer"
+   ],
+   "sims": [
+    0.339,
+    0.313,
+    0.309
+   ],
+   "margin": 0.0262
+  },
+  {
+   "file": "resistor/2.jpg",
+   "truth": "resistor",
+   "top3": [
+    "resistor",
+    "jumper wires",
+    "LED"
+   ],
+   "sims": [
+    0.359,
+    0.301,
+    0.291
+   ],
+   "margin": 0.0579
+  },
+  {
+   "file": "resistor/3.jpg",
+   "truth": "resistor",
+   "top3": [
+    "resistor",
+    "jumper wires",
+    "potentiometer"
+   ],
+   "sims": [
+    0.354,
+    0.324,
+    0.321
+   ],
+   "margin": 0.0306
+  },
+  {
+   "file": "servo_motor/0.jpg",
+   "truth": "servo motor",
+   "top3": [
+    "servo motor",
+    "LEGO sensor",
+    "webcam"
+   ],
+   "sims": [
+    0.333,
+    0.332,
+    0.315
+   ],
+   "margin": 0.0014
+  },
+  {
+   "file": "servo_motor/1.jpg",
+   "truth": "servo motor",
+   "top3": [
+    "servo motor",
+    "LiPo battery",
+    "jumper wires"
+   ],
+   "sims": [
+    0.311,
+    0.302,
+    0.298
+   ],
+   "margin": 0.0087
+  },
+  {
+   "file": "stepper_motor/1.jpg",
+   "truth": "stepper motor",
+   "top3": [
+    "stepper motor",
+    "DC motor",
+    "servo motor"
+   ],
+   "sims": [
+    0.353,
+    0.339,
+    0.333
+   ],
+   "margin": 0.0138
+  },
+  {
+   "file": "ultrasonic_sensor/0.jpg",
+   "truth": "ultrasonic sensor",
+   "top3": [
+    "ultrasonic sensor",
+    "IMU board",
+    "servo motor"
+   ],
+   "sims": [
+    0.304,
+    0.292,
+    0.286
+   ],
+   "margin": 0.012
+  },
+  {
+   "file": "ultrasonic_sensor/1.jpg",
+   "truth": "ultrasonic sensor",
+   "top3": [
+    "ultrasonic sensor",
+    "IMU board",
+    "Arduino board"
+   ],
+   "sims": [
+    0.312,
+    0.308,
+    0.302
+   ],
+   "margin": 0.0045
+  },
+  {
+   "file": "ultrasonic_sensor/2.jpg",
+   "truth": "ultrasonic sensor",
+   "top3": [
+    "ultrasonic sensor",
+    "IMU board",
+    "Arduino board"
+   ],
+   "sims": [
+    0.323,
+    0.322,
+    0.322
+   ],
+   "margin": 0.001
+  },
+  {
+   "file": "ultrasonic_sensor/3.jpg",
+   "truth": "ultrasonic sensor",
+   "top3": [
+    "IMU board",
+    "ultrasonic sensor",
+    "Arduino board"
+   ],
+   "sims": [
+    0.33,
+    0.326,
+    0.322
+   ],
+   "margin": 0.0036
+  },
+  {
+   "file": "webcam/0.jpg",
+   "truth": "webcam",
+   "top3": [
+    "webcam",
+    "push button",
+    "ultrasonic sensor"
+   ],
+   "sims": [
+    0.352,
+    0.305,
+    0.302
+   ],
+   "margin": 0.0474
+  },
+  {
+   "file": "webcam/1.jpg",
+   "truth": "webcam",
+   "top3": [
+    "webcam",
+    "stepper motor",
+    "servo motor"
+   ],
+   "sims": [
+    0.348,
+    0.304,
+    0.3
+   ],
+   "margin": 0.0438
+  },
+  {
+   "file": "webcam/2.jpg",
+   "truth": "webcam",
+   "top3": [
+    "webcam",
+    "LiPo battery",
+    "LED"
+   ],
+   "sims": [
+    0.308,
+    0.235,
+    0.231
+   ],
+   "margin": 0.0733
+  },
+  {
+   "file": "webcam/3.jpg",
+   "truth": "webcam",
+   "top3": [
+    "webcam",
+    "LEGO sensor",
+    "push button"
+   ],
+   "sims": [
+    0.322,
+    0.277,
+    0.266
+   ],
+   "margin": 0.0447
+  }
+ ],
+ "model": "clip-vit-base-patch32"
+}

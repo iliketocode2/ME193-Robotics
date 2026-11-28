@@ -1,2 +1,5 @@
 paho-mqtt>=2.0,<3
 numpy
+onnxruntime
+pillow
+# OpenCV comes with the App Lab base image (a pinned custom build); listing it here makes uv fail.

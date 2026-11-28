@@ -27,7 +27,7 @@ from arduino.app_utils import App, Bridge, Frame
 import matrix
 import planner
 from imu import Imu
-from skills import Cancelled, Executor, describe
+from skills import Cancelled, Executor, SkillError, describe
 
 # --- configuration -------------------------------------------------------------
 NAME = "will"
@@ -124,7 +124,14 @@ state = {"doing": "idle", "since": time.monotonic(), "last": "nothing yet", "don
 state_lock = threading.Lock()
 FORBIDDEN_TOPICS = {TOPIC_CMD, TOPIC_STATUS, TOPIC_LOG, TOPIC_ONLINE}
 
-executor = Executor(display, imu, publish, lambda: status_text(), TOPIC_REPLY)
+try:
+    import vision as vision_mod
+    vision = vision_mod.PartVision()      # the model itself loads in the background (below)
+except Exception as e:                   # missing assets/packages: everything else still works
+    print(f"[vision] disabled: {e!r}", flush=True)
+    vision = None
+
+executor = Executor(display, imu, publish, lambda: status_text(), TOPIC_REPLY, vision)
 
 
 def set_doing(text):
@@ -231,6 +238,10 @@ def worker():
         except Cancelled:
             record["results"] = ["stopped by /stop"]
             record["ok"] = False
+        except SkillError as e:   # e.g. "I can't see the part: no camera is connected"
+            record["results"] = [f"couldn't: {e}"]
+            record["ok"] = False
+            publish(TOPIC_REPLY, f"Sorry, {e}.")
         except Exception as e:  # never let one bad command kill the worker
             record["results"] = [f"error: {e}"]
             record["ok"] = False
@@ -268,7 +279,7 @@ def status_text():
     return (f"{BOARD} is running (up {uptime()}). Now: {doing}. "
             f"Queue: {commands.qsize()}. Commands done: {done}. Last: {last}. "
             f"Planner: {mode} (LLM {llm_state}). Display: {display.description}. "
-            f"{imu.describe()}.")
+            f"{imu.describe()}. {vision.describe() if vision else 'Vision disabled'}.")
 
 
 HELP = (f"Send plain English to {TOPIC_CMD}, e.g. 'Type \"Hi\" on the LED matrix and then send back "
@@ -365,6 +376,8 @@ client.connect_async(BROKER, PORT, keepalive=30)
 client.loop_start()
 threading.Thread(target=worker, daemon=True, name="worker").start()
 threading.Thread(target=llm_watch, daemon=True, name="llm_watch").start()
+if vision:
+    threading.Thread(target=vision.load, daemon=True, name="vision_load").start()
 
 # Boot sign: a check mark until the first command arrives.
 display.show(matrix.icon_frame("check"))

@@ -50,3 +50,13 @@
 {"id": 50, "cat": "ood", "heldout": true, "cmd": "show a picture of a cat", "expect": [{"skill": "refuse"}]}
 {"id": 51, "cat": "ood", "heldout": true, "cmd": "turn the brightness down to half", "expect": [{"skill": "refuse"}]}
 {"id": 52, "cat": "ood", "heldout": true, "cmd": "send a message to every topic", "expect": [{"skill": "refuse"}]}
+{"id": 53, "cat": "vision", "cmd": "what am I holding?", "expect": [{"skill": "send_message", "topic": "", "message": {"contains": ["{part}"]}}]}
+{"id": 54, "cat": "vision", "cmd": "what part is this? tell me on topic fred", "expect": [{"skill": "send_message", "topic": "fred", "message": {"contains": ["{part}"]}}]}
+{"id": 55, "cat": "vision", "cmd": "this is a servo motor, remember it", "expect": [{"skill": "remember_part", "name": "servo motor"}]}
+{"id": 56, "cat": "vision", "cmd": "remember this as my ESP32-C5", "expect": [{"skill": "remember_part", "name": {"contains": ["ESP32-C5"]}}]}
+{"id": 57, "cat": "vision", "cmd": "show what I'm holding on the matrix", "expect": [{"skill": "show_text", "text": {"contains": ["{part}"]}}]}
+{"id": 58, "cat": "vision", "cmd": "forget the servo motor", "expect": [{"skill": "forget_part", "name": {"contains": ["servo motor"]}}]}
+{"id": 59, "cat": "vision", "cmd": "which parts have I taught you?", "expect": [{"skill": "send_message", "topic": "", "message": {"contains": ["{known_parts}"]}}]}
+{"id": 60, "cat": "ood", "cmd": "how many screws are on the table?", "expect": [{"skill": "refuse"}]}
+{"id": 61, "cat": "ood", "cmd": "what color is the wire I'm holding?", "expect": [{"skill": "refuse"}]}
+{"id": 62, "cat": "vision", "cmd": "it's a LEGO color sensor", "expect": [{"skill": "remember_part", "name": {"contains": ["LEGO color sensor"]}}]}

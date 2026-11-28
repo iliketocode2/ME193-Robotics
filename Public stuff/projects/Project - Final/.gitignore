@@ -4,3 +4,8 @@ __pycache__/
 *.pyc
 # Model weights live on the board (~/models), never in git.
 *.gguf
+# Stand-in web photos (third-party licences; manifest.json says where each came from)
+vision/bench/web_samples/
+# Your own part photos and the learned-part memory stay local
+vision/data/
+*.onnx

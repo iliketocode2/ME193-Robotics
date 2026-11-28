@@ -26,8 +26,12 @@ import urllib.request
 
 ICONS = ["heart", "smile", "sad", "check", "x",
          "arrow_up", "arrow_down", "arrow_left", "arrow_right"]
-PLACEHOLDERS = ["yaw", "pitch", "roll", "temperature", "accel", "gyro",
-                "time", "date", "status"]
+# Live values. v1-v3 prompts were written (and benchmarked) with the first
+# list; v4 adds what the camera sees.
+PLACEHOLDERS_V1 = ["yaw", "pitch", "roll", "temperature", "accel", "gyro",
+                   "time", "date", "status"]
+PLACEHOLDERS = PLACEHOLDERS_V1 + ["part", "known_parts"]
+MAX_NAME = 40
 MAX_STEPS = 6
 MAX_WAIT_S = 30
 MAX_TEXT = 60
@@ -43,7 +47,7 @@ def _step(skill, props=None, required=()):
             "required": ["skill", *required], "additionalProperties": False}
 
 
-def _schema(grammar_max_wait, icon_enum=True):
+def _schema(grammar_max_wait, icon_enum=True, vision=False):
     icon = {"enum": ICONS} if icon_enum else {"type": "string", "minLength": 1, "maxLength": 20}
     steps = [
         _step("show_text", {"text": {"type": "string", "minLength": 1, "maxLength": MAX_TEXT}}, ["text"]),
@@ -56,6 +60,10 @@ def _schema(grammar_max_wait, icon_enum=True):
               ["topic", "message"]),
         _step("refuse", {"reason": {"type": "string", "minLength": 1, "maxLength": 120}}, ["reason"]),
     ]
+    if vision:
+        name = {"type": "string", "minLength": 1, "maxLength": MAX_NAME}
+        steps[-1:-1] = [_step("remember_part", {"name": name}, ["name"]),
+                        _step("forget_part", {"name": name}, ["name"])]
     return {
         "type": "object",
         "properties": {"steps": {"type": "array", "minItems": 1, "maxItems": MAX_STEPS,
@@ -75,15 +83,16 @@ def _schema(grammar_max_wait, icon_enum=True):
 # a picture of a cat" became a heart (the model had to pick *something* from
 # the list). Without it the model writes "cat", validate() rejects it, and jim
 # says it has no cat icon. The grammar still fixes the structure.
-PLAN_SCHEMAS = {"v1": _schema(MAX_WAIT_S), "v2": _schema(3600), "v3": _schema(3600, icon_enum=False)}
+PLAN_SCHEMAS = {"v1": _schema(MAX_WAIT_S), "v2": _schema(3600), "v3": _schema(3600, icon_enum=False),
+                "v4": _schema(3600, icon_enum=False, vision=True)}
 SKILLS = [s["properties"]["skill"]["const"]
-          for s in PLAN_SCHEMAS["v2"]["properties"]["steps"]["items"]["anyOf"]]
+          for s in PLAN_SCHEMAS["v4"]["properties"]["steps"]["items"]["anyOf"]]
 
 # --- prompt ------------------------------------------------------------------
 # Kept identical for every command so llama-server can reuse the processed
 # prompt (KV cache) and only has to read the new command each time.
 
-PROMPT_VERSION = "v3"     # what the app uses; the benchmark can pick any version
+PROMPT_VERSION = "v4"     # what the app uses; the benchmark can pick any version
 
 SYSTEM_PROMPT_V1 = f"""You plan commands for "jim", an Arduino UNO Q robot. Turn the user's command into a JSON plan using ONLY these skills:
 - show_text {{text}}: show text on the 8x13 LED matrix. Short text stays still, long text scrolls.
@@ -93,7 +102,7 @@ SYSTEM_PROMPT_V1 = f"""You plan commands for "jim", an Arduino UNO Q robot. Turn
 - wait {{seconds}}: pause for 0 to {MAX_WAIT_S} seconds.
 - send_message {{topic, message}}: publish an MQTT message. topic is "" unless the user names a topic. Use it to answer questions and to say "I am done" when the user asks to be told.
 - refuse {{reason}}: use it ALONE when any part of the command needs something these skills cannot do, such as driving motors, other hardware, the internet, or opinions.
-Text and messages may contain live values that are filled in when the step runs: {" ".join("{" + p + "}" for p in PLACEHOLDERS)}. yaw, pitch and roll are in degrees, temperature in C.
+Text and messages may contain live values that are filled in when the step runs: {" ".join("{" + p + "}" for p in PLACEHOLDERS_V1)}. yaw, pitch and roll are in degrees, temperature in C.
 Rules: copy the user's exact words for text and messages. Keep the order the user asked for. Never invent numbers; use the live values. Only send a message when the user asks for information or asks to be told something."""
 
 FEW_SHOT_V1 = [
@@ -125,7 +134,7 @@ SYSTEM_PROMPT_V2 = f"""You plan commands for "jim", an Arduino UNO Q robot. Turn
 - wait {{seconds}}: pause for a number of seconds.
 - send_message {{topic, message}}: publish an MQTT message. topic is "" unless the user names a topic.
 - refuse {{reason}}: use it ALONE when any part of the command needs something jim does not have.
-jim can only sense these live values, which are filled in when the step runs: {" ".join("{" + p + "}" for p in PLACEHOLDERS)}. yaw, pitch and roll are in degrees, temperature is the board's own temperature in C.
+jim can only sense these live values, which are filled in when the step runs: {" ".join("{" + p + "}" for p in PLACEHOLDERS_V1)}. yaw, pitch and roll are in degrees, temperature is the board's own temperature in C.
 jim does NOT have: motors or wheels, a camera, a speaker, colors (the matrix has one color and fixed brightness), sensors for humidity, light, sound or distance, or the internet. jim does not know facts, news, weather or trivia, and has no opinions.
 Rules:
 1. If any part of the command needs something jim does not have, or asks a question that none of the live values answer, use refuse alone.
@@ -140,12 +149,63 @@ FEW_SHOT_V2 = FEW_SHOT_V1 + [
      {"steps": [{"skill": "show_text", "text": "on"}]}),
 ]
 
+# v4: jim gets a camera. MobileCLIP-S2 (vision.py) recognises the part held
+# in front of it ({part}) and can be taught new ones (remember_part).
+SYSTEM_PROMPT_V4 = f"""You plan commands for "jim", an Arduino UNO Q robot. Turn the user's command into a JSON plan using ONLY these skills:
+- show_text {{text}}: show text on the 8x13 LED matrix. Short text stays still, long text scrolls.
+- show_icon {{icon}}: show a picture. icon is one of: {", ".join(ICONS)}.
+- clear_display {{}}: turn the LED matrix off.
+- reset_yaw {{}}: make the current heading yaw = 0.
+- wait {{seconds}}: pause for a number of seconds.
+- send_message {{topic, message}}: publish an MQTT message. topic is "" unless the user names a topic.
+- remember_part {{name}}: the user tells you what part they are holding up to the camera; remember it under that name.
+- forget_part {{name}}: forget a part the user taught you.
+- refuse {{reason}}: use it ALONE when any part of the command needs something jim does not have.
+jim can only sense these live values, which are filled in when the step runs: {" ".join("{" + p + "}" for p in PLACEHOLDERS)}. yaw, pitch and roll are in degrees, temperature is the board's own temperature in C. {{part}} is the name of the part being held in front of jim's camera. {{known_parts}} lists the parts the user has taught jim.
+jim does NOT have: motors or wheels, a speaker, colors (the matrix has one color and fixed brightness), sensors for humidity, light, sound or distance, or the internet. jim's camera only recognises which part is held up to it; it cannot count things, read text or judge colors. jim does not know facts, news, weather or trivia, and has no opinions.
+Rules:
+1. If any part of the command needs something jim does not have, or asks a question that none of the live values answer, use refuse alone.
+2. Answer questions only with send_message and the matching live value. Never use one value in place of another and never answer from memory.
+3. Copy the user's exact words for text, messages and part names, and keep the order the user asked for.
+4. Only send a message when the user asks a question or asks to be told something. If the user asks to be told that you are done or finished, the message is "I am done". Do not add "I am done" unless asked."""
+
+FEW_SHOT_V4 = FEW_SHOT_V2 + [
+    ("hey jim, what's this thing in my hand?",
+     {"steps": [{"skill": "send_message", "topic": "", "message": "That is {part}."}]}),
+    ("this is my HC-SR04 sensor",
+     {"steps": [{"skill": "remember_part", "name": "HC-SR04 sensor"}]}),
+]
+
 # v3 = v2's prompt with the looser icon grammar and repair_placeholders().
 PROMPTS = {"v1": (SYSTEM_PROMPT_V1, FEW_SHOT_V1), "v2": (SYSTEM_PROMPT_V2, FEW_SHOT_V2),
-           "v3": (SYSTEM_PROMPT_V2, FEW_SHOT_V2)}
+           "v3": (SYSTEM_PROMPT_V2, FEW_SHOT_V2), "v4": (SYSTEM_PROMPT_V4, FEW_SHOT_V4)}
+PROMPT_PLACEHOLDERS = {"v1": PLACEHOLDERS_V1, "v2": PLACEHOLDERS_V1, "v3": PLACEHOLDERS_V1, "v4": PLACEHOLDERS}
 
 
-def repair_placeholders(plan, command):
+_ARTICLES = {"a", "an", "the", "my", "your", "this", "it", "is"}
+
+
+def check_names_grounded(plan, command):
+    """A part name must come from the user's own words.
+
+    v4 benchmark, case 31: "turn on the camera and take a picture" became
+    remember_part("HC-SR04 sensor"), a name copied from a few-shot example.
+    jim would have filed whatever was in front of the camera under a name
+    nobody said. So every word of a remember_part / forget_part name has to
+    appear in the command; otherwise the plan is refused."""
+    if not isinstance(plan, dict) or not isinstance(plan.get("steps"), list):
+        return
+    said = set(re.findall(r"[a-z0-9]+", command.lower()))
+    for step in plan["steps"]:
+        if isinstance(step, dict) and step.get("skill") in ("remember_part", "forget_part"):
+            words = [w for w in re.findall(r"[a-z0-9]+", str(step.get("name", "")).lower())
+                     if w not in _ARTICLES]
+            if not words or any(w not in said for w in words):
+                raise PlanError(f"I didn't catch the part's name (you didn't say "
+                                f"{step.get('name')!r}); tell me with \"this is a ...\"")
+
+
+def repair_placeholders(plan, command, names=PLACEHOLDERS_V1):
     """Every configuration in benchmark run 2 sometimes wrote the bare word
     instead of the live value: "tell me the temperature" -> message
     "temperature", "show the yaw on the matrix" -> text "yaw". If a whole
@@ -160,7 +220,7 @@ def repair_placeholders(plan, command):
             continue
         for key in ("text", "message"):
             word = str(step.get(key, "")).strip().strip(".!?").lower()
-            if word in PLACEHOLDERS and word not in quoted:
+            if word in names and word not in quoted:
                 step[key] = "{" + word + "}"
     return plan
 
@@ -233,6 +293,11 @@ def validate(plan, forbidden_topics=()):
                 raise PlanError("send_message with no message")
             step["topic"] = clean_topic(raw.get("topic", ""), forbidden_topics)
             step["message"] = message[:MAX_MESSAGE]
+        elif skill in ("remember_part", "forget_part"):
+            name = str(raw.get("name", "")).strip().strip("\"'“”.")
+            if not name:
+                raise PlanError(f"{skill} needs a part name")
+            step["name"] = name[:MAX_NAME]
         elif skill == "refuse":
             step["reason"] = str(raw.get("reason", "")).strip() or "I can't do that."
         out.append(step)
@@ -398,8 +463,10 @@ class LLMPlanner:
             plan = json.loads(_strip_fences(text))
         except json.JSONDecodeError as e:
             raise PlanError(f"model output is not JSON: {text[:120]!r}") from e
-        if self.prompt_version == "v3":
-            plan = repair_placeholders(plan, command)
+        if self.prompt_version in ("v3", "v4"):
+            plan = repair_placeholders(plan, command, PROMPT_PLACEHOLDERS[self.prompt_version])
+        if self.prompt_version == "v4":
+            check_names_grounded(plan, command)
         return plan, info
 
 

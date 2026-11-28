@@ -5,7 +5,8 @@ Due Dec 8, 10:30am. 30 points (works / creative / looks great, 10 each).
 Jim is an Arduino UNO Q (4 GB) that takes plain-English commands over MQTT,
 plans them with a small language model running on the board itself
 (llama.cpp, no cloud), and carries them out with a fixed set of skills:
-the LED matrix, an MPU-6050 IMU, and MQTT replies.
+the LED matrix, an MPU-6050 IMU, MQTT replies, and a webcam that recognises
+the part you hold up and learns new ones ([vision/](vision)).
 
 ## Assignment requirements and where they're met
 
@@ -16,7 +17,7 @@ the LED matrix, an MPU-6050 IMU, and MQTT replies.
 | Run commands through an LLM, with skills | [planner.py](unoq_app/python/planner.py) (prompt + JSON-schema grammar) → [skills.py](unoq_app/python/skills.py) |
 | Return requested info (yaw etc.) or "I am done" | `send_message` skill with live values (`{yaw}`, `{temperature}`, ...) filled in when the step runs |
 | Knows its limits | `refuse` skill, plan validation, honest "I can't read yaw: no IMU is connected" instead of made-up numbers |
-| Compare two or more models | [llm/bench](llm/bench) (6 models benchmarked on the board, 52 test commands) |
+| Compare two or more models | [llm/bench](llm/bench) (6 LLMs on the board, 62 test commands) and [vision/](vision) (6 vision models) |
 
 ## How it works
 
@@ -119,6 +120,16 @@ commands.
 
 **Still wrong in v3:** "make the LED matrix blue" shows the word "blue" instead of refusing.
 
+**Run 4: adding the camera (prompt v4).** jim gained `{part}`, `{known_parts}`, `remember_part`
+and `forget_part`, and 10 new test commands (#53-62). Qwen3-1.7B scored 59/62. One new failure
+was dangerous: "turn on the camera and take a picture" became `remember_part("HC-SR04 sensor")`,
+a name copied from a prompt example. Without a check, jim would have stored whatever was in front
+of the camera under a name nobody said. Fix: every word of a part name must appear in the
+user's command, otherwise jim refuses ("I didn't catch the part's name"). Re-scored on the saved
+model outputs ([rescore.py](llm/bench/rescore.py)): **60/62 (97%)**. The same re-score reproduces
+v3's 51/52 exactly. Still wrong: the blue matrix, and "show what I'm holding on the matrix",
+which shows a heart. The cold prompt is longer now: ~3.3 min to warm up.
+
 ## Run it
 
 ```bash
@@ -146,6 +157,7 @@ From Git Bash, prefix slash commands with `MSYS_NO_PATHCONV=1` (otherwise `/stat
 | `unoq_app/` | The App Lab app (`python/` runs in Docker on the board, `sketch/` on the STM32) |
 | `llm/setup_jim.sh`, `llm/llama-server.service` | Board setup and the LLM service |
 | `llm/bench/` | Benchmark: `cases.jsonl` (52 commands; 41-52 held out), `run_bench.py`, `results/` |
+| `vision/` | Part recognition: part list, benchmark, results ([README](vision/README.md)) |
 | `tools/` | `deploy.py`, `mqtt_cmd.py` |
 | `tests/test_offline.py` | Rule planner, validation and executor checks with fakes |
 
@@ -155,4 +167,6 @@ From Git Bash, prefix slash commands with `MSYS_NO_PATHCONV=1` (otherwise `/stat
 - [x] Stage 2: on-board LLM (llama.cpp), model benchmark
 - [x] Stage 3: JSON-schema grammar, plan validation, refusals
 - [x] Stage 4 (first skills): LED matrix text/icons, IMU values, waits, MQTT replies
-- [ ] Build Buddy (the creative layer): part recognition, parametric CAD, wiring guide, voice
+- [x] Part recognition: MobileCLIP-S2 on the board, `{part}`, `remember_part`, `forget_part`, asks when unsure
+      (tested with photos in place of camera frames; needs the webcam for a real test)
+- [ ] Build Buddy (the creative layer): build sessions, parametric CAD, wiring guide, voice, CAD lookup

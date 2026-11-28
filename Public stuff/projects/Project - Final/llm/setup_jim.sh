@@ -9,7 +9,8 @@
 #      symlinked as ~/llama/current (the board has no compiler installed)
 #   2. downloads the candidate models (GGUF, 4-bit Q4_K_M) into ~/models.
 #      Models go under /home because / only has ~3 GB free.
-#   3. points ~/models/active.gguf at the chosen model and installs
+#   3. downloads the MobileCLIP-S2 image model for part recognition
+#   4. points ~/models/active.gguf at the chosen model and installs
 #      llama-server as a systemd user service that starts at boot
 set -euo pipefail
 
@@ -47,7 +48,17 @@ for u in "${MODELS[@]}"; do
 done
 ls -lh ~/models/*.gguf
 
-# 3. service
+# 3. vision model for part recognition (MobileCLIP-S2, fp32: the int8 export
+#    benchmarked at chance level). The app reads it from its own data folder,
+#    which deploys never overwrite.
+VIS=~/ArduinoApps/jim/data/models/mobileclip_s2
+mkdir -p "$VIS"
+for f in onnx/vision_model.onnx preprocessor_config.json; do
+  [ -s "$VIS/$(basename $f)" ] || curl -fsSL --retry 3 -o "$VIS/$(basename $f)" "https://huggingface.co/Xenova/mobileclip_s2/resolve/main/$f"
+done
+ls -lh "$VIS"
+
+# 4. service
 ln -sfn ~/models/$ACTIVE ~/models/active.gguf
 mkdir -p ~/.config/systemd/user
 cp "$HERE/llama-server.service" ~/.config/systemd/user/
