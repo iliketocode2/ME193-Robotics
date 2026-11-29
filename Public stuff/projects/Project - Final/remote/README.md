@@ -47,6 +47,25 @@ cd "C:/Users/goldm/GitHub Projects/jim-remote" && git add -A && git commit -m ".
   replies, the per-command summary and `/status` come back, and the clips play
   in the right order. This includes the case where the speech engine never
   says it finished, which happens on iOS and used to silence the page.
-- `/ask`: offline tests over real HTTP (tests/test_offline.py).
+- Barge-in (desktop, fake recogniser and fake audio with realistic timing):
+  pressing talk cancels the phone voice and pauses the clip in the same
+  instant, the mic opens 200 ms later, nothing plays while the button is
+  held, and replies that arrive meanwhile play after release. `/stop` plays
+  only the "Stopped." clip.
+- iPhone round 2 found two problems: the mic sometimes never started, and some
+  replies weren't spoken. Fixes, tested on desktop with iOS-like fakes:
+  - Speech recognition runs in short sessions that restart while the button
+    is held, and words carry over between them.
+  - A mic that hasn't confirmed it started after 1.5 s is abandoned and
+    retried. The first version of this fix waited forever for the dead mic
+    to report that it had ended; the test caught that.
+  - Clips play through Web Audio, which is resumed on every tap. A clip that
+    still can't play within 600 ms is said with the phone voice, so no reply
+    is skipped.
+  - `navigator.audioSession` is set back to "playback" after each recording,
+    so sound comes out of the loudspeaker instead of the earpiece.
+  - `?debug=1` shows an event log on the page.
+- `/ask`: offline tests over real HTTP (tests/test_offline.py), and against
+  the real jim: "I am done" in 26 s.
 - **Not yet:** the microphone on a real iPhone, and both paths against the
   real jim (it was offline while these were built).
