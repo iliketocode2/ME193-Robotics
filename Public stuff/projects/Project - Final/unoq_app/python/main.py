@@ -40,6 +40,12 @@ TOPIC_REPLY = f"ME193/q/{NAME}/reply"
 TOPIC_STATUS = f"ME193/q/{NAME}/status"
 TOPIC_LOG = f"ME193/q/{NAME}/log"
 TOPIC_ONLINE = f"ME193/q/{NAME}/online"
+TOPIC_CAM = f"ME193/q/{NAME}/cam"              # JPEG frames, only while someone is watching
+TOPIC_CAM_WATCH = f"ME193/q/{NAME}/cam/watch"  # the Jim Remote page says "on" every few seconds
+TOPIC_CAM_INFO = f"ME193/q/{NAME}/cam/info"    # why there are no frames (no camera, ...)
+CAM_WATCH_S = 15              # keep streaming this long after the last "on"
+CAM_FPS = 3                   # small and slow: it goes through a public broker
+CAM_W, CAM_H, CAM_QUALITY = 320, 240, 60
 PLANNER_MODE = "llm"          # "llm" (falls back to rules if the server is down) or "rules"
 MAX_COMMAND_CHARS = 500
 MAX_QUEUE = 5
@@ -129,7 +135,7 @@ epoch = 0
 cancel_event = threading.Event()
 state = {"doing": "idle", "since": time.monotonic(), "last": "nothing yet", "done": 0}
 state_lock = threading.Lock()
-FORBIDDEN_TOPICS = {TOPIC_CMD, TOPIC_STATUS, TOPIC_LOG, TOPIC_ONLINE}
+FORBIDDEN_TOPICS = {TOPIC_CMD, TOPIC_STATUS, TOPIC_LOG, TOPIC_ONLINE, TOPIC_CAM, TOPIC_CAM_WATCH, TOPIC_CAM_INFO}
 
 try:
     import vision as vision_mod
@@ -348,6 +354,7 @@ def handle_slash(text):
 def on_connect(client, userdata, flags, reason_code, properties):
     print(f"[mqtt] connected ({reason_code}); listening on {TOPIC_CMD}", flush=True)
     client.subscribe(TOPIC_CMD, qos=0)
+    client.subscribe(TOPIC_CAM_WATCH, qos=0)
     client.publish(TOPIC_ONLINE, "online", qos=1, retain=True)
     mqtt_connected.set()
 
@@ -373,6 +380,9 @@ def on_message(client, userdata, msg):
 def handle_message(msg):
     if msg.retain:
         return  # a stale command someone left on the broker, not a new one
+    if msg.topic == TOPIC_CAM_WATCH:
+        cam["until"] = time.monotonic() + CAM_WATCH_S
+        return
     text = msg.payload.decode("utf-8", errors="replace").strip()
     print(f"[mqtt] <- {msg.topic}: {text}", flush=True)
     if not text:
@@ -403,6 +413,52 @@ def ask_submit(text):
     return enqueue(text, ask_server.Waiter())
 
 
+# --- video feed (for the Jim Remote page) and the photo collector ---------------------
+
+cam = {"until": 0.0}
+
+
+def cam_stream():
+    """While the page's camera panel is open, publish small JPEG frames. Uses the
+    same camera owner as "what am I holding?", so they never fight over the camera."""
+    import cv2
+    last_info = 0.0
+    while True:
+        if vision is None or time.monotonic() > cam["until"] or not mqtt_connected.is_set():
+            time.sleep(0.3)
+            continue
+        t = time.monotonic()
+        try:
+            frame = vision.camera.latest_bgr()
+            small = cv2.resize(frame, (CAM_W, CAM_H), interpolation=cv2.INTER_AREA)
+            ok, jpg = cv2.imencode(".jpg", small, [cv2.IMWRITE_JPEG_QUALITY, CAM_QUALITY])
+            if ok:
+                client.publish(TOPIC_CAM, jpg.tobytes(), qos=0)
+        except Exception as e:                    # NoCamera, unplugged mid-stream, ...
+            if time.monotonic() - last_info > 2:
+                client.publish(TOPIC_CAM_INFO, str(e), qos=0)
+                last_info = time.monotonic()
+        time.sleep(max(0.0, 1.0 / CAM_FPS - (time.monotonic() - t)))
+
+
+def snap_route(q):
+    label = (q.get("label") or "").strip()
+    if vision is None:
+        return 503, {"error": "vision is disabled"}
+    if not label:
+        return 400, {"error": "add ?label=..."}
+    try:
+        return 200, vision.collect(label)
+    except Exception as e:
+        return 503, {"error": str(e)}
+
+
+def labels_route(q):
+    if vision is None:
+        return 503, {"error": "vision is disabled"}
+    return 200, {"labels": vision.labels, "ready": vision.ready(), "status": vision.status}
+
+
 client.on_connect = on_connect
 client.on_disconnect = on_disconnect
 client.on_message = on_message
@@ -410,12 +466,13 @@ client.connect_async(BROKER, PORT, keepalive=30)
 client.loop_start()
 threading.Thread(target=worker, daemon=True, name="worker").start()
 try:
-    ask_server.start(ask_submit, handle_slash)
+    ask_server.start(ask_submit, handle_slash, routes={"/snap": snap_route, "/labels": labels_route})
 except OSError as e:          # port taken: MQTT still works without it
     print(f"[ask] not started: {e}", flush=True)
 threading.Thread(target=llm_watch, daemon=True, name="llm_watch").start()
 if vision:
     threading.Thread(target=vision.load, daemon=True, name="vision_load").start()
+    threading.Thread(target=cam_stream, daemon=True, name="cam_stream").start()
 
 # Boot sign: a check mark until the first command arrives.
 display.show(matrix.icon_frame("check"))

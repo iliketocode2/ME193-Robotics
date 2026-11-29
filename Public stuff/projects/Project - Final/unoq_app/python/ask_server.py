@@ -9,7 +9,8 @@ answer aloud. So:
 queues the command exactly like a message on ME193/q/will/cmd, waits for it
 to finish, and answers with what jim said while running it (plain text).
 Slash commands (/status, /stop, /help) answer straight away.
-GET /health answers "ok".
+GET /health answers "ok". Extra routes (e.g. /snap and /labels for the
+photo collector, tools/collect_parts.py) are passed in by main.py.
 
 Plain HTTP on the local network only: the phone and jim must be on the same
 Wi-Fi (or jim on the phone's hotspot). Anyone on that network can send jim
@@ -45,9 +46,11 @@ class Waiter:
         return " ".join(r.strip() for r in self.replies if r.strip()) or "Done."
 
 
-def make_handler(submit, slash, wait_s=WAIT_S):
+def make_handler(submit, slash, wait_s=WAIT_S, routes=None):
     """submit(text) -> Waiter, or a string to say instead (e.g. "I'm busy").
-    slash(text) -> the text the slash command published."""
+    slash(text) -> the text the slash command published.
+    routes: {path: fn(query_dict) -> (status, json-able object)} for extra GET endpoints."""
+    routes = routes or {}
 
     class Handler(BaseHTTPRequestHandler):
         server_version = "jim/1"
@@ -55,10 +58,10 @@ def make_handler(submit, slash, wait_s=WAIT_S):
         def log_message(self, fmt, *args):       # keep the app log readable
             print(f"[ask] {self.address_string()} {fmt % args}", flush=True)
 
-        def _reply(self, code, text):
+        def _reply(self, code, text, ctype="text/plain; charset=utf-8"):
             body = text.encode("utf-8")
             self.send_response(code)
-            self.send_header("Content-Type", "text/plain; charset=utf-8")
+            self.send_header("Content-Type", ctype)
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             self.wfile.write(body)
@@ -82,6 +85,10 @@ def make_handler(submit, slash, wait_s=WAIT_S):
                 path, text = self._text_from_request()
                 if path == "/health":
                     return self._reply(200, "ok")
+                if path in routes:
+                    q = {k: v[0] for k, v in urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query).items()}
+                    code, obj = routes[path](q)
+                    return self._reply(code, json.dumps(obj), "application/json")
                 if path != "/ask":
                     return self._reply(404, "Try /ask?text=...")
                 text = text.strip()
@@ -109,8 +116,8 @@ def make_handler(submit, slash, wait_s=WAIT_S):
     return Handler
 
 
-def start(submit, slash, port=PORT):
-    srv = ThreadingHTTPServer(("0.0.0.0", port), make_handler(submit, slash))
+def start(submit, slash, port=PORT, routes=None):
+    srv = ThreadingHTTPServer(("0.0.0.0", port), make_handler(submit, slash, routes=routes))
     srv.daemon_threads = True
     threading.Thread(target=srv.serve_forever, daemon=True, name="ask_server").start()
     print(f"[ask] listening on port {port}", flush=True)

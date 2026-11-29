@@ -269,7 +269,10 @@ def fake_submit(text):
     return w
 
 
-srv = ask_server.start(fake_submit, lambda t: f"status for {t}", port=0)
+srv = ask_server.start(fake_submit, lambda t: f"status for {t}", port=0,
+                       routes={"/labels": lambda q: (200, {"labels": ["servo motor"]}),
+                               "/snap": lambda q: (200, {"top3": [q.get("label")]}) if q.get("label")
+                               else (400, {"error": "add ?label=..."})})
 base = f"http://127.0.0.1:{srv.server_address[1]}"
 
 
@@ -292,6 +295,9 @@ check("ask: empty -> 'didn't catch that'", http("/ask?text="), (400, "I didn't c
 check("ask: full queue -> says so", http("/ask?text=busy%20please"),
       (200, "I'm busy with 5 commands already; try again soon."))
 check("ask: health", http("/health"), (200, "ok"))
+check("ask: extra route /labels (JSON)", http("/labels"), (200, '{"labels": ["servo motor"]}'))
+check("ask: /snap passes the query through", http("/snap?label=ESP32%20board"), (200, '{"top3": ["ESP32 board"]}'))
+check("ask: /snap without a label -> 400", http("/snap")[0], 400)
 srv.shutdown()
 
 # --- matrix ---------------------------------------------------------------------------

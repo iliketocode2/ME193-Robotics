@@ -69,10 +69,24 @@ def _video_numbers():
 
 
 class Camera:
+    """The app is the camera's only owner (Linux lets one program read a webcam;
+    a second one just sees "no camera"). While in use, a background thread keeps
+    reading frames, so "what am I holding?", the photo collector and the video
+    feed all share the latest one. After IDLE_RELEASE_S with nobody using it,
+    the thread lets go of the camera (it costs CPU the LLM would like)."""
+
+    IDLE_RELEASE_S = 60
+    FPS = 15
+
     def __init__(self):
         self.cap = None
         self.name = None
-        self.lock = threading.Lock()
+        self.lock = threading.Lock()          # guards opening
+        self._latest = None                   # BGR frame
+        self._latest_t = 0.0
+        self._last_use = 0.0
+        self._thread = None
+        self.error = None
 
     def _open(self):
         import cv2
@@ -83,29 +97,65 @@ class Camera:
             cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
             cap.set(cv2.CAP_PROP_FRAME_WIDTH, FRAME_W)
             cap.set(cv2.CAP_PROP_FRAME_HEIGHT, FRAME_H)
+            cap.set(cv2.CAP_PROP_FPS, self.FPS)
+            cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
             for _ in range(10):                      # first frames can be empty while it wakes up
                 ok, frame = cap.read()
                 if ok and frame is not None and frame.ndim == 3:
                     self.cap, self.name = cap, f"/dev/video{index}"
+                    self._latest, self._latest_t = frame, time.monotonic()
                     return
             cap.release()
         raise NoCamera("no camera is connected")
 
-    def frame(self):
-        """A fresh RGB frame (H x W x 3 uint8). Raises NoCamera."""
-        import cv2
+    def _grab_loop(self, cap):
+        fails = 0
+        while True:
+            if time.monotonic() - self._last_use > self.IDLE_RELEASE_S:
+                break
+            ok, frame = cap.read()
+            if ok and frame is not None:
+                self._latest, self._latest_t, fails = frame, time.monotonic(), 0
+            else:
+                fails += 1
+                if fails > 20:                        # unplugged
+                    self.error = "the camera stopped sending frames"
+                    break
+                time.sleep(0.05)
         with self.lock:
-            for attempt in range(2):
-                if self.cap is None:
-                    self._open()
-                for _ in range(4):                  # drop frames buffered while nobody was looking
-                    self.cap.grab()
-                ok, frame = self.cap.read()
-                if ok and frame is not None:
-                    return cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
-                self.cap.release()                  # unplugged? try once more from scratch
+            cap.release()
+            if self.cap is cap:
                 self.cap = None
-            raise NoCamera("the camera stopped sending frames")
+        print(f"[vision] camera released ({self.error or 'idle'})", flush=True)
+
+    def ensure(self):
+        """Open the camera and start reading, if it isn't already. Raises NoCamera."""
+        self._last_use = time.monotonic()
+        with self.lock:
+            if self.cap is None:
+                self.error = None
+                self._open()
+                self._thread = threading.Thread(target=self._grab_loop, args=(self.cap,), daemon=True,
+                                                name="camera")
+                self._thread.start()
+
+    def frame(self, fresh_after=None, timeout=3.0):
+        """An RGB frame (H x W x 3 uint8) taken after this call started (so the
+        part you're holding now, not a buffered one). Raises NoCamera."""
+        import cv2
+        t_req = time.monotonic() if fresh_after is None else fresh_after
+        self.ensure()
+        end = time.monotonic() + timeout
+        while self._latest_t < t_req:
+            if time.monotonic() > end or self.cap is None:
+                raise NoCamera(self.error or "the camera stopped sending frames")
+            time.sleep(0.02)
+        return cv2.cvtColor(self._latest, cv2.COLOR_BGR2RGB)
+
+    def latest_bgr(self):
+        """The newest frame as-is, for the video feed (keeps the camera awake). Raises NoCamera."""
+        self.ensure()
+        return self._latest
 
     def connected(self):
         return self.cap is not None or bool(_video_numbers())
@@ -259,6 +309,28 @@ class PartVision:
             self.mem_labels = [self.mem_labels[i] for i in keep]
             self._save_memory()
         return removed
+
+    def collect(self, label):
+        """One labelled photo for the accuracy test (tools/collect_parts.py, via /snap):
+        saved with its embedding under data/eval_photos/<label>/NN.jpg|.npy, plus jim's
+        by-name guess for it. Doesn't touch the taught-part memory."""
+        if not self.ready():
+            raise RuntimeError(f"my vision model is {self.status}")
+        from PIL import Image
+        with self._lock:
+            rgb = self.camera.frame()
+            e = self._embed(rgb)
+        d = APP_DATA / "eval_photos" / re.sub(r"[^A-Za-z0-9_-]+", "_", label.strip())
+        d.mkdir(parents=True, exist_ok=True)
+        n = len(list(d.glob("*.jpg")))
+        Image.fromarray(rgb).save(d / f"{n:02d}.jpg", quality=92)
+        np.save(d / f"{n:02d}.npy", e)
+        (d / "label.txt").write_text(label.strip())
+        sims = self.text @ e
+        order = np.argsort(-sims)
+        return {"file": f"{d.name}/{n:02d}.jpg", "top3": [self.labels[i] for i in order[:3]],
+                "sims": [round(float(sims[i]), 3) for i in order[:3]],
+                "margin": round(float(sims[order[0]] - sims[order[1]]), 4)}
 
     def _save_photos(self, name, frames):
         """Every taught frame is kept as a JPEG: this is the start of our own

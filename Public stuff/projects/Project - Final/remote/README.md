@@ -15,6 +15,27 @@ so the phone talks to jim over the network instead. There are two ways:
 jim's brain is the same for both: a command from the page or the Shortcut goes
 through the same queue, planner and skills as one typed into MQTT.
 
+## Camera view
+
+The **Camera** button shows what jim's webcam sees, with a dashed square
+marking what the recognition model looks at (the centre crop). The frames come
+over MQTT, because a github.io page can't load plain-HTTP images from jim's
+home network:
+
+- While the panel is open, the page publishes "on" to `ME193/q/will/cam/watch`
+  every 5 s.
+- jim then publishes 320×240 JPEGs (about 7 KB each, 3 per second) to
+  `ME193/q/will/cam`, and stops 15 s after the last "on", so closing the tab
+  stops the feed.
+- When jim can't send frames, it says why on `ME193/q/will/cam/info`.
+- The broker is public, so anyone subscribed to that topic sees the frames
+  while the view is open.
+
+The app owns the camera (Linux allows one reader), and the video feed,
+"what am I holding?" and the photo collector share its frames. That ownership
+is what fixed the collector's "no camera connected": it used to open the camera
+as a second program.
+
 ## Why the page needs the encrypted broker port
 
 Safari only allows the microphone on HTTPS pages, and an HTTPS page can only

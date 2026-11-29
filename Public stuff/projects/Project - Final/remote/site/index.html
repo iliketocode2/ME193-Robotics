@@ -64,6 +64,16 @@
   #start button { height: 60px; padding: 0 32px; border-radius: 18px; border: none; background: var(--accent);
     color: var(--accent-ink); font-size: 18px; font-weight: 600; }
   #start p { color: var(--muted); max-width: 320px; margin: 0; }
+  /* camera view: what jim's webcam sees (frames come over MQTT while this is open) */
+  #campanel { margin-bottom: 8px; }
+  /* width from the height limit, so the box is always exactly 4:3 like the frames and the
+     dashed square lines up with the picture (a wide, short box put it in the wrong place) */
+  .camwrap { position: relative; width: min(100%, calc(32vh * 4 / 3)); aspect-ratio: 4 / 3; background: #000;
+    border-radius: 12px; overflow: hidden; margin: 0 auto; }
+  .camwrap img { width: 100%; height: 100%; object-fit: contain; display: block; }
+  .cropbox { position: absolute; top: 0; bottom: 0; left: 12.5%; right: 12.5%;
+    border: 2px dashed rgba(255, 255, 255, 0.75); border-radius: 4px; pointer-events: none; }
+  #caminfo { font-size: 12px; color: var(--muted); margin-top: 4px; text-align: center; }
   #debug { font: 11px/1.35 ui-monospace, Menlo, monospace; white-space: pre-wrap; max-height: 22vh; overflow-y: auto;
     border-top: 1px solid var(--line); padding: 6px 0; color: var(--muted); -webkit-user-select: text; user-select: text; }
 </style>
@@ -80,6 +90,10 @@
   <div class="pill"><span id="dot" class="dot"></span><span id="conn">connecting…</span></div>
 </header>
 <div id="doing"></div>
+<div id="campanel" hidden>
+  <div class="camwrap"><img id="camimg" alt="jim's camera"><div class="cropbox"></div></div>
+  <div id="caminfo">waiting for jim's camera…</div>
+</div>
 <div id="log" aria-live="polite"></div>
 <div id="controls">
   <button id="talk">Hold to talk</button>
@@ -90,6 +104,7 @@
   <div class="row">
     <button id="status">/status</button>
     <button id="stop">/stop</button>
+    <button id="cam">Camera</button>
     <button id="sound">Voice: all</button>
   </div>
 </div>
@@ -103,7 +118,8 @@
 const BROKER = "wss://test.mosquitto.org:8081";
 const NAME = "will";
 const T = { cmd: `ME193/q/${NAME}/cmd`, reply: `ME193/q/${NAME}/reply`, status: `ME193/q/${NAME}/status`,
-            log: `ME193/q/${NAME}/log`, online: `ME193/q/${NAME}/online` };
+            log: `ME193/q/${NAME}/log`, online: `ME193/q/${NAME}/online`,
+            cam: `ME193/q/${NAME}/cam`, camWatch: `ME193/q/${NAME}/cam/watch`, camInfo: `ME193/q/${NAME}/cam/info` };
 const STILL_THINKING_MS = 12000;
 const MIC_SETTLE_MS = 200;      // after silencing jim, let iOS switch the audio session before listening
 const MIC_START_TIMEOUT_MS = 1500;   // no "mic started" by then: restart the recogniser
@@ -288,12 +304,15 @@ function connect() {
   client.on("connect", () => {
     $("conn").textContent = "broker connected"; $("dot").className = "dot on";
     client.subscribe([T.reply, T.status, T.log, T.online]);
+    if (camOn) camStart();
     dbg("mqtt connected");
   });
   client.on("reconnect", () => { $("conn").textContent = "reconnecting…"; $("dot").className = "dot"; });
   client.on("close", () => { $("conn").textContent = "offline"; $("dot").className = "dot off"; });
   client.on("message", (topic, payload, packet) => {
+    if (topic === T.cam) return camFrame(payload);
     const text = payload.toString();
+    if (topic === T.camInfo) { $("caminfo").textContent = "jim: " + text; return; }
     if (topic === T.online) {
       $("conn").textContent = text === "online" ? "jim online" : "jim offline";
       $("dot").className = "dot " + (text === "online" ? "on" : "off");
@@ -499,6 +518,48 @@ function memoHeard(text) {
 }
 
 function hideMemo() { if (anim) cancelAnimationFrame(anim); if (memo) memo.remove(); memo = null; }
+
+// ---- camera view ---------------------------------------------------------------------------
+// jim only streams while someone says "on" (every 5 s); it stops 15 s after the last one,
+// so closing the tab also stops the feed. Frames are ~12 KB JPEGs at ~3 per second.
+let camOn = false, camBeat = null, camUrl = null, camFrames = [], camLast = 0;
+
+function camStart() {
+  if (!client || !client.connected) return;
+  client.subscribe([T.cam, T.camInfo]);
+  const beat = () => client.publish(T.camWatch, "on", { qos: 0 });
+  beat();
+  clearInterval(camBeat);
+  camBeat = setInterval(beat, 5000);
+}
+
+function camStop() {
+  clearInterval(camBeat); camBeat = null;
+  if (client && client.connected) client.unsubscribe([T.cam, T.camInfo]);
+}
+
+function camFrame(payload) {
+  const url = URL.createObjectURL(new Blob([payload], { type: "image/jpeg" }));
+  const img = $("camimg");
+  img.onload = () => { if (camUrl && camUrl !== url) URL.revokeObjectURL(camUrl); camUrl = url; };
+  img.src = url;
+  const now = Date.now();
+  camFrames = camFrames.filter(t => now - t < 3000); camFrames.push(now); camLast = now;
+  $("caminfo").textContent = `live · ${(camFrames.length / 3).toFixed(1)} fps · ${(payload.length / 1024).toFixed(0)} KB · `
+    + "the dashed square is what jim's model looks at";
+}
+
+setInterval(() => {                              // say so when frames stop coming
+  if (camOn && camLast && Date.now() - camLast > 4000) $("caminfo").textContent = "no frames from jim for a few seconds…";
+}, 2000);
+
+$("cam").onclick = () => {
+  camOn = !camOn;
+  $("campanel").hidden = !camOn;
+  $("cam").textContent = camOn ? "Camera ✓" : "Camera";
+  if (camOn) { camLast = 0; $("caminfo").textContent = "waiting for jim's camera…"; camStart(); } else camStop();
+  scrollLog();
+};
 
 // ---- buttons ------------------------------------------------------------------------------
 const talk = $("talk");
