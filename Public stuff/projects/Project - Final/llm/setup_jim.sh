@@ -25,6 +25,10 @@ MODELS=(
   https://huggingface.co/bartowski/google_gemma-3-1b-it-GGUF/resolve/main/google_gemma-3-1b-it-Q4_K_M.gguf
   https://huggingface.co/unsloth/Qwen3-1.7B-GGUF/resolve/main/Qwen3-1.7B-Q4_K_M.gguf
   https://huggingface.co/unsloth/Qwen3-0.6B-GGUF/resolve/main/Qwen3-0.6B-Q4_K_M.gguf
+  # Same model in Q4_0. On jim's A53 cores (no dot-product instructions)
+  # llama-bench measured it 2.6x faster at reading the prompt and 1.4x faster
+  # at writing than Q4_K_M (11.8 vs 4.5 and 3.8 vs 2.7 tokens/s).
+  https://huggingface.co/unsloth/Qwen3-1.7B-GGUF/resolve/main/Qwen3-1.7B-Q4_0.gguf
 )
 
 # 1. llama.cpp

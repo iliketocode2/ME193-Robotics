@@ -300,6 +300,37 @@ check("ask: /snap passes the query through", http("/snap?label=ESP32%20board"), 
 check("ask: /snap without a label -> 400", http("/snap")[0], 400)
 srv.shutdown()
 
+# --- strict rules + plan cache ----------------------------------------------------------
+strict = planner.RulePlanner()
+check("strict rules: quoted text runs instantly",
+      strict.plan('Show "ME193" on the matrix', strict=True)[0]["steps"], [{"skill": "show_text", "text": "ME193"}])
+check("strict rules: 'a check mark' is left to the LLM (not typed as words)",
+      strict.plan("show a check mark on the display", strict=True)[0]["steps"][0]["skill"], "refuse")
+check("loose rules still type unquoted text (LLM-down fallback)",
+      strict.plan("write Hi on the LED matrix")[0]["steps"], [{"skill": "show_text", "text": "Hi"}])
+
+import tempfile, os  # noqa: E401,E402
+cache_file = os.path.join(tempfile.mkdtemp(), "plan_cache.json")
+c1 = planner.PlanCache(cache_file, max_entries=2)
+c1.use("modelA|v4")
+c1.put("What am I holding?", [{"skill": "look"}])
+check("cache: same words, different capital/punctuation -> hit",
+      c1.get("what am I holding"), [{"skill": "look"}])
+check("cache: case inside the command matters ('HI' vs 'Hi')",
+      (c1.put("write HI on the matrix", [{"skill": "show_text", "text": "HI"}]), c1.get("write Hi on the matrix"))[1], None)
+got = c1.get("what am I holding")
+got[0]["skill"] = "edited"
+check("cache: editing a returned plan doesn't change the cache", c1.get("what am I holding"), [{"skill": "look"}])
+c2 = planner.PlanCache(cache_file)
+c2.use("modelA|v4")
+check("cache: survives a restart", c2.get("what am I holding"), [{"skill": "look"}])
+c3 = planner.PlanCache(cache_file)
+c3.use("modelB|v4")
+check("cache: another model starts empty", c3.get("what am I holding"), None)
+c1.put("clear it", [{"skill": "clear_display"}])
+check("cache: oldest entry dropped past max_entries", c1.get("write HI on the matrix") is not None and len(c1.plans), 2)
+check("cache: clear", (c1.clear(), c1.get("clear it")), (2, None))
+
 # --- matrix ---------------------------------------------------------------------------
 check("matrix: 'Hi' fits without scrolling", matrix.TextScene("Hi").scrolls, False)
 check("matrix: 'Hello' scrolls", matrix.TextScene("Hello").scrolls, True)

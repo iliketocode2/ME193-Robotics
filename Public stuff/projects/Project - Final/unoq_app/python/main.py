@@ -15,6 +15,7 @@ down or PLANNER_MODE = "rules"), checks it (planner.validate), and runs it
 """
 
 import json
+import os
 import queue
 import threading
 import time
@@ -126,6 +127,10 @@ def publish(topic, text, qos=1):
 
 llm = planner.LLMPlanner()
 rules = planner.RulePlanner()
+# Plans the LLM already made, kept across restarts in the app's data folder.
+_DATA = "/app/data" if os.path.isdir("/app") else os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "data")
+os.makedirs(_DATA, exist_ok=True)
+plan_cache = planner.PlanCache(os.path.join(_DATA, "plan_cache.json"))
 mode = PLANNER_MODE
 commands = queue.Queue(maxsize=MAX_QUEUE)   # items: (epoch when received, text)
 # /stop bumps the epoch and sets the current cancel event, then swaps in a
@@ -175,29 +180,54 @@ def ask_llm(command, cancel):
 
 
 def make_plan(command, cancel):
-    """Returns (steps, planner_name, info)."""
+    """Returns (steps, planner_name, info). Fastest first:
+    1. strict rules: quoted text on the matrix, "send ... message \"...\"",
+       clear the screen. They either understand every word or pass (~1 ms).
+    2. the plan cache: the LLM's plan for a command it has seen before (~0 ms).
+    3. the LLM (~18 s), whose good plans go into the cache.
+    4. all the rules, only when the LLM server is off (or /planner rules)."""
+    plan, info = rules.plan(command, strict=True)
+    try:
+        steps = planner.validate(plan, FORBIDDEN_TOPICS)
+        if steps[0]["skill"] != "refuse":
+            return steps, "rules (instant)", info
+    except planner.PlanError:
+        pass
     if mode == "llm":
+        if llm.model:
+            plan_cache.use(f"{llm.model}|{llm.prompt_version}")
+        cached = plan_cache.get(command) if plan_cache.tag else None
+        if cached is not None:
+            return cached, f"{llm.name} (cached)", {"ms": 0}
         if llm_warm.is_set():
             set_doing(f"thinking about {command!r} with {llm.model}")
             info = {}
             try:
                 plan, info = ask_llm(command, cancel)
-                return planner.validate(plan, FORBIDDEN_TOPICS), llm.name, info
+                steps = planner.validate(plan, FORBIDDEN_TOPICS)
+                if steps[0]["skill"] != "refuse" and llm.model:
+                    # Only plans that ran into no refusal are remembered, so
+                    # asking again after a "can't" gets a fresh try.
+                    plan_cache.use(f"{llm.model}|{llm.prompt_version}")
+                    plan_cache.put(command, steps)
+                return steps, llm.name, info
             except planner.PlanError as e:
                 # A plan jim can't carry out (unknown icon, 5-minute wait...): say why.
                 return [{"skill": "refuse", "reason": str(e)}], llm.name, info
             except OSError as e:
                 print(f"[llm] request failed: {e}; using rules", flush=True)
+        elif llm.healthy():
+            # Up but still warming. The loose rules would get commands like
+            # "show a check mark" wrong (typing the words), so wait for the model.
+            return [{"skill": "refuse", "reason": "my language model is still warming up; try again "
+                     "in a minute (commands with quoted text, like type \"Hi\" on the matrix, work now)."}], rules.name, info
         else:
-            print("[llm] not ready (offline or warming up); using rules", flush=True)
+            print("[llm] offline; using rules", flush=True)
     plan, info = rules.plan(command)
     try:
         steps = planner.validate(plan, FORBIDDEN_TOPICS)
     except planner.PlanError as e:
         steps = [{"skill": "refuse", "reason": str(e)}]
-    if mode == "llm" and steps[0]["skill"] == "refuse" and llm.healthy():
-        steps = [{"skill": "refuse", "reason": "my language model is still warming up; "
-                  "try again in a minute (simple 'type X on the matrix' commands work now)."}]
     return steps, rules.name, info
 
 
@@ -296,7 +326,7 @@ def status_text():
     elif not llm_warm.is_set():
         llm_state = f"{llm.model} warming up"
     else:
-        llm_state = f"{llm.model} ready"
+        llm_state = f"{llm.model} ready, {len(plan_cache.plans)} plans remembered"
     return (f"{BOARD} is running (up {uptime()}). Now: {doing}. "
             f"Queue: {commands.qsize()}. Commands done: {done}. Last: {last}. "
             f"Planner: {mode} (LLM {llm_state}). Display: {display.description}. "
@@ -307,7 +337,7 @@ HELP = (f"Send plain English to {TOPIC_CMD}, e.g. 'Type \"Hi\" on the LED matrix
         f"on MQTT on topic {NAME} message \"I am done\"' or 'what is your yaw? reply on topic {NAME}'. "
         f"Skills: {', '.join(planner.SKILLS)}. Live values: "
         f"{', '.join('{' + p + '}' for p in planner.PLACEHOLDERS)}. "
-        f"Slash commands: /status, /stop, /help, /planner llm|rules. "
+        f"Slash commands: /status, /stop, /help, /planner llm|rules, /cache (or /cache clear). "
         f"Replies go to {TOPIC_REPLY} unless you name a topic; /status goes to {TOPIC_STATUS}.")
 
 
@@ -345,6 +375,12 @@ def handle_slash(text):
     elif word == "/planner" and arg.strip().lower() in ("llm", "rules"):
         mode = arg.strip().lower()
         out = f"Planner is now {mode}."
+    elif word == "/cache":
+        if arg.strip().lower() == "clear":
+            out = f"Forgot {plan_cache.clear()} remembered plan(s)."
+        else:
+            out = (f"I remember {len(plan_cache.plans)} plan(s) and reused them "
+                   f"{plan_cache.hits} time(s) since starting. '/cache clear' forgets them.")
     else:
         out = f"Unknown command {word}. Try /help."
     publish(TOPIC_STATUS, out)

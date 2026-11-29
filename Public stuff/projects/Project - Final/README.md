@@ -130,6 +130,42 @@ model outputs ([rescore.py](llm/bench/rescore.py)): **60/62 (97%)**. The same re
 v3's 51/52 exactly. Still wrong: the blue matrix, and "show what I'm holding on the matrix",
 which shows a heart. The cold prompt is longer now: ~3.3 min to warm up.
 
+**Run 5: a faster file format for the same model.** Commands took ~18 s, almost all of it
+the A53 cores writing the plan (2-3 tokens/s). The system prompt is already cached, so
+each command only reads ~16 new tokens. On jim's cores (no dot-product instructions),
+llama-bench showed the Q4_0 file of Qwen3-1.7B running much faster than Q4_K_M. IQ4_NL
+was no faster, and Q8_0 was close to Q4_0 but twice the size:
+
+| Qwen3-1.7B, llama-bench, server stopped | read prompt | write answer |
+|---|---|---|
+| Q4_K_M (in use) | 4.5 tok/s | 2.7 tok/s |
+| Q4_0 | 11.8 tok/s | 3.8 tok/s |
+| IQ4_NL | 4.2 tok/s | 2.6 tok/s |
+| Q8_0 (1.7 GB) | 9.2 tok/s | 3.7 tok/s |
+
+Both files then ran the 62 test commands back to back, with the app running
+([run5_q4_0.log](llm/bench/results/run5_q4_0.log), [run5_q4_k_m.log](llm/bench/results/run5_q4_k_m.log)):
+
+| v4 prompt, app running | correct | median | slowest | cold warm-up | peak RAM |
+|---|---|---|---|---|---|
+| Q4_K_M | **60/62** | 17.6 s | 32.6 s | 195 s | 1432 MB |
+| Q4_0 | 54/62 | 12.8 s | 23.2 s | 75 s | 1889 MB |
+
+Q4_K_M reproduced run 4's 60/62. Q4_0 saves ~5 s per command but gets important commands
+wrong. "What am I holding?" copies an example's part name, so jim refuses it. "How far away
+is the wall?" becomes "The wall is {accel} meters away", a made-up distance. jim stays on
+Q4_K_M. The speed comes from skipping the model instead
+([main.py](unoq_app/python/main.py) `make_plan`):
+
+- **Instant rules:** commands with quoted text ('Type "Hi" on the LED matrix and then send
+  back on MQTT on topic fred message "I am done"'), "clear the screen" and similar are planned
+  by strict regular expressions in ~1 ms, and only when every word is understood. They are 9/9
+  on the test set. The looser rule that turned "show a check mark" into the words "a check
+  mark" is used only when the LLM server is off. Measured on jim: 0.1 s instead of ~18 s.
+- **Plan cache:** the LLM's plan for each command is kept in `data/plan_cache.json` (500
+  entries, survives restarts, emptied when the model or prompt changes). A repeated command
+  runs at once with fresh live values. `/cache` reports it; `/cache clear` empties it.
+
 ## Run it
 
 ```bash
