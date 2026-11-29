@@ -24,6 +24,7 @@ import numpy as np
 import paho.mqtt.client as mqtt
 from arduino.app_utils import App, Bridge, Frame
 
+import ask_server
 import matrix
 import planner
 from imu import Imu
@@ -103,9 +104,15 @@ client.reconnect_delay_set(min_delay=1, max_delay=30)
 mqtt_connected = threading.Event()
 
 
+capture = {"waiter": None}   # the /ask request waiting on the command now running, if any
+
+
 def publish(topic, text, qos=1):
     info = client.publish(topic, text, qos=qos)
     print(f"[mqtt] -> {topic}: {text}", flush=True)
+    w = capture["waiter"]
+    if w is not None and topic not in (TOPIC_LOG, TOPIC_ONLINE, TOPIC_STATUS):
+        w.add(text)                # what the Shortcut will read aloud
     return info
 
 
@@ -219,11 +226,14 @@ def llm_watch():
 
 def worker():
     while True:
-        my_epoch, command = commands.get()
+        my_epoch, command, waiter = commands.get()
         with stop_lock:
             if my_epoch != epoch:
+                if waiter:
+                    waiter.finish("Stopped before I started.")
                 continue          # arrived before a /stop: dropped
             cancel = cancel_event  # /stop will set exactly this event
+        capture["waiter"] = waiter
         t0 = time.monotonic()
         record = {"command": command}
         try:
@@ -238,6 +248,8 @@ def worker():
         except Cancelled:
             record["results"] = ["stopped by /stop"]
             record["ok"] = False
+            if waiter:
+                waiter.add("Stopped.")
         except SkillError as e:   # e.g. "I can't see the part: no camera is connected"
             record["results"] = [f"couldn't: {e}"]
             record["ok"] = False
@@ -251,6 +263,9 @@ def worker():
         with state_lock:
             state["last"] = f"{command!r} -> {'; '.join(record['results'])} ({record['total_ms']} ms)"
             state["done"] += 1
+        capture["waiter"] = None
+        if waiter:
+            waiter.finish()
         set_doing("idle")
 
 
@@ -299,7 +314,9 @@ def stop_everything():
     dropped = 0
     while True:
         try:
-            commands.get_nowait()
+            _, _, w = commands.get_nowait()
+            if w:
+                w.finish("Stopped before I started.")
             dropped += 1
         except queue.Empty:
             break
@@ -308,21 +325,24 @@ def stop_everything():
 
 
 def handle_slash(text):
+    """Answers on the status topic, and returns the answer (for /ask)."""
     global mode
     word, _, arg = text.partition(" ")
     word = word.lower()
     if word == "/status":
-        publish(TOPIC_STATUS, status_text())
+        out = status_text()
     elif word == "/stop":
         dropped = stop_everything()
-        publish(TOPIC_STATUS, f"Stopped. Cleared the display and dropped {dropped} queued command(s).")
+        out = f"Stopped. Cleared the display and dropped {dropped} queued command(s)."
     elif word == "/help":
-        publish(TOPIC_STATUS, HELP)
+        out = HELP
     elif word == "/planner" and arg.strip().lower() in ("llm", "rules"):
         mode = arg.strip().lower()
-        publish(TOPIC_STATUS, f"Planner is now {mode}.")
+        out = f"Planner is now {mode}."
     else:
-        publish(TOPIC_STATUS, f"Unknown command {word}. Try /help.")
+        out = f"Unknown command {word}. Try /help."
+    publish(TOPIC_STATUS, out)
+    return out
 
 
 def on_connect(client, userdata, flags, reason_code, properties):
@@ -363,10 +383,24 @@ def handle_message(msg):
     if len(text) > MAX_COMMAND_CHARS:
         publish(TOPIC_REPLY, f"That command is too long ({len(text)} characters, max {MAX_COMMAND_CHARS}).")
         return
+    enqueue(text)
+
+
+def enqueue(text, waiter=None):
+    """Queue a command (from MQTT, or from /ask with a waiter). Returns the
+    waiter, or the sentence to say if the queue is full."""
     try:
-        commands.put_nowait((epoch, text))
+        commands.put_nowait((epoch, text, waiter))
+        return waiter
     except queue.Full:
-        publish(TOPIC_REPLY, f"I'm busy with {commands.qsize()} commands already; try again soon.")
+        msg = f"I'm busy with {commands.qsize()} commands already; try again soon."
+        publish(TOPIC_REPLY, msg)
+        return msg
+
+
+def ask_submit(text):
+    print(f"[ask] <- {text}", flush=True)
+    return enqueue(text, ask_server.Waiter())
 
 
 client.on_connect = on_connect
@@ -375,6 +409,10 @@ client.on_message = on_message
 client.connect_async(BROKER, PORT, keepalive=30)
 client.loop_start()
 threading.Thread(target=worker, daemon=True, name="worker").start()
+try:
+    ask_server.start(ask_submit, handle_slash)
+except OSError as e:          # port taken: MQTT still works without it
+    print(f"[ask] not started: {e}", flush=True)
 threading.Thread(target=llm_watch, daemon=True, name="llm_watch").start()
 if vision:
     threading.Thread(target=vision.load, daemon=True, name="vision_load").start()

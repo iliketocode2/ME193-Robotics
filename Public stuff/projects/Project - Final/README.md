@@ -158,6 +158,7 @@ From Git Bash, prefix slash commands with `MSYS_NO_PATHCONV=1` (otherwise `/stat
 | `llm/setup_jim.sh`, `llm/llama-server.service` | Board setup and the LLM service |
 | `llm/bench/` | Benchmark: `cases.jsonl` (52 commands; 41-52 held out), `run_bench.py`, `results/` |
 | `vision/` | Part recognition: part list, benchmark, results ([README](vision/README.md)) |
+| `remote/` | Jim Remote page (GitHub Pages), voice clips, iOS Shortcut guide ([README](remote/README.md)) |
 | `tools/` | `deploy.py`, `mqtt_cmd.py` |
 | `tests/test_offline.py` | Rule planner, validation and executor checks with fakes |
 
@@ -169,4 +170,7 @@ From Git Bash, prefix slash commands with `MSYS_NO_PATHCONV=1` (otherwise `/stat
 - [x] Stage 4 (first skills): LED matrix text/icons, IMU values, waits, MQTT replies
 - [x] Part recognition: MobileCLIP-S2 on the board, `{part}`, `remember_part`, `forget_part`, asks when unsure
       (tested with photos in place of camera frames; needs the webcam for a real test)
+- [x] Voice from an iPhone: [Jim Remote page](https://iliketocode2.github.io/jim-remote/) (hold to talk, replies in Will's
+      voice clips) and the "Talk to Jim" Siri Shortcut via the `/ask` endpoint ([remote/](remote)). Not yet tested on a real
+      iPhone or against the real jim.
 - [ ] Build Buddy (the creative layer): build sessions, parametric CAD, wiring guide, voice, CAD lookup

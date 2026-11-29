@@ -250,6 +250,50 @@ for cmd, name in [("remember this as my ESP32-C5", "my ESP32-C5"), ("it's a LEGO
     except planner.PlanError as e:
         check(f"grounding: real name kept ({name})", str(e), "accepted")
 
+# --- /ask endpoint (for the iOS Shortcut), real HTTP on localhost with a fake jim ---------
+import json as _json  # noqa: E402
+import urllib.request  # noqa: E402
+
+import ask_server  # noqa: E402
+
+
+def fake_submit(text):
+    if text == "busy please":
+        return "I'm busy with 5 commands already; try again soon."
+    w = ask_server.Waiter()
+
+    def run():
+        w.add(f"You said {text}.")
+        w.finish()
+    threading.Timer(0.2, run).start()
+    return w
+
+
+srv = ask_server.start(fake_submit, lambda t: f"status for {t}", port=0)
+base = f"http://127.0.0.1:{srv.server_address[1]}"
+
+
+def http(path, body=None, ctype="text/plain"):
+    req = urllib.request.Request(base + path, data=body.encode() if body else None,
+                                 headers={"Content-Type": ctype})
+    try:
+        with urllib.request.urlopen(req, timeout=5) as r:
+            return r.status, r.read().decode()
+    except urllib.error.HTTPError as e:
+        return e.code, e.read().decode()
+
+
+check("ask: GET waits for the command and returns what jim said",
+      http("/ask?text=what%20am%20I%20holding"), (200, "You said what am I holding."))
+check("ask: POST JSON works (what the Shortcut sends)",
+      http("/ask", _json.dumps({"text": "hi"}), "application/json"), (200, "You said hi."))
+check("ask: slash commands answer straight away", http("/ask?text=/status"), (200, "status for /status"))
+check("ask: empty -> 'didn't catch that'", http("/ask?text="), (400, "I didn't catch that. Try again."))
+check("ask: full queue -> says so", http("/ask?text=busy%20please"),
+      (200, "I'm busy with 5 commands already; try again soon."))
+check("ask: health", http("/health"), (200, "ok"))
+srv.shutdown()
+
 # --- matrix ---------------------------------------------------------------------------
 check("matrix: 'Hi' fits without scrolling", matrix.TextScene("Hi").scrolls, False)
 check("matrix: 'Hello' scrolls", matrix.TextScene("Hello").scrolls, True)

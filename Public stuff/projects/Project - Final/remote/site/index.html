@@ -1,0 +1,294 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Jim">
+<title>Jim Remote</title>
+<style>
+  :root {
+    --bg: #f6f5f1; --panel: #ffffff; --ink: #1d1d1b; --muted: #6b6a66; --line: #e2e0da;
+    --accent: #2f6f4f; --accent-ink: #ffffff; --you: #e8efe9; --jim: #ffffff; --warn: #a3452f;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #141413; --panel: #1f1f1d; --ink: #ecebe6; --muted: #9a9993; --line: #33322f;
+      --accent: #5fae86; --accent-ink: #0f1a14; --you: #22302a; --jim: #1f1f1d; --warn: #e08a72;
+    }
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--ink);
+    font: 16px/1.4 -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif; }
+  body { display: flex; flex-direction: column; padding: env(safe-area-inset-top) 16px env(safe-area-inset-bottom); }
+  header { display: flex; align-items: center; justify-content: space-between; padding: 14px 0 8px; }
+  h1 { font-size: 20px; margin: 0; letter-spacing: -0.01em; }
+  .pill { font-size: 13px; color: var(--muted); display: flex; align-items: center; gap: 6px; }
+  .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--muted); }
+  .dot.on { background: var(--accent); } .dot.off { background: var(--warn); }
+  #doing { font-size: 13px; color: var(--muted); min-height: 18px; margin-bottom: 8px; }
+  #log { flex: 1; overflow-y: auto; display: flex; flex-direction: column; gap: 8px; padding-bottom: 8px; }
+  .msg { max-width: 85%; padding: 9px 12px; border-radius: 14px; border: 1px solid var(--line);
+    white-space: pre-wrap; overflow-wrap: anywhere; }
+  .you { align-self: flex-end; background: var(--you); }
+  .jim { align-self: flex-start; background: var(--jim); }
+  .sys { align-self: center; font-size: 13px; color: var(--muted); border: none; padding: 2px; }
+  .meta { display: block; font-size: 11px; color: var(--muted); margin-top: 3px; }
+  #controls { display: grid; gap: 10px; padding: 10px 0 14px; }
+  #talk { width: 100%; height: 72px; border: none; border-radius: 18px; background: var(--accent);
+    color: var(--accent-ink); font-size: 19px; font-weight: 600; touch-action: manipulation; }
+  #talk.listening { filter: brightness(1.15); outline: 4px solid color-mix(in srgb, var(--accent) 40%, transparent); }
+  #talk:disabled { opacity: 0.5; }
+  .row { display: flex; gap: 8px; }
+  .row input { flex: 1; min-width: 0; height: 44px; padding: 0 12px; border-radius: 12px; border: 1px solid var(--line);
+    background: var(--panel); color: var(--ink); font-size: 16px; }
+  .row button { height: 44px; padding: 0 14px; border-radius: 12px; border: 1px solid var(--line);
+    background: var(--panel); color: var(--ink); font-size: 15px; }
+  #stop { color: var(--warn); }
+  #start { position: fixed; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center;
+    gap: 14px; background: var(--bg); padding: 24px; text-align: center; z-index: 5; }
+  #start button { height: 60px; padding: 0 32px; border-radius: 18px; border: none; background: var(--accent);
+    color: var(--accent-ink); font-size: 18px; font-weight: 600; }
+  #start p { color: var(--muted); max-width: 320px; margin: 0; }
+</style>
+</head>
+<body>
+<div id="start">
+  <h1>Jim Remote</h1>
+  <p>Talk to jim, the Arduino UNO Q, and hear its answers. Tap once so your phone allows the microphone and sound.</p>
+  <button id="startBtn">Start</button>
+</div>
+
+<header>
+  <h1>Jim</h1>
+  <div class="pill"><span id="dot" class="dot"></span><span id="conn">connecting…</span></div>
+</header>
+<div id="doing"></div>
+<div id="log" aria-live="polite"></div>
+<div id="controls">
+  <button id="talk">Hold to talk</button>
+  <div class="row">
+    <input id="typed" placeholder="or type a command" enterkeyhint="send" autocomplete="off">
+    <button id="send">Send</button>
+  </div>
+  <div class="row">
+    <button id="status">/status</button>
+    <button id="stop">/stop</button>
+    <button id="mute">Sound on</button>
+  </div>
+</div>
+
+<script src="https://unpkg.com/mqtt@5.10.1/dist/mqtt.min.js"></script>
+<script>
+// ---- settings -----------------------------------------------------------------------
+// The page is served over HTTPS, so it must use the broker's encrypted websocket port
+// (8081). jim itself uses ws://test.mosquitto.org:8080; both ports are the same broker.
+const BROKER = "wss://test.mosquitto.org:8081";
+const NAME = "will";
+const T = { cmd: `ME193/q/${NAME}/cmd`, reply: `ME193/q/${NAME}/reply`, status: `ME193/q/${NAME}/status`,
+            log: `ME193/q/${NAME}/log`, online: `ME193/q/${NAME}/online` };
+const STILL_THINKING_MS = 12000;
+
+// ---- log --------------------------------------------------------------------------------
+const $ = id => document.getElementById(id);
+function add(kind, text, meta) {
+  const d = document.createElement("div");
+  d.className = "msg " + kind;
+  d.textContent = text;
+  if (meta) { const m = document.createElement("span"); m.className = "meta"; m.textContent = meta; d.appendChild(m); }
+  $("log").appendChild(d);
+  $("log").scrollTop = $("log").scrollHeight;
+}
+
+// ---- voice out: Will's recorded clips where they fit, the iPhone voice for the rest ----
+let phrases = {};              // id -> {text, file}
+const clips = {};              // id -> Audio
+let muted = false;
+const sayQueue = [];
+let saying = false;
+
+fetch("phrases.json").then(r => r.json()).then(p => {
+  phrases = p;
+  for (const [id, v] of Object.entries(p)) { const a = new Audio(v.file); a.preload = "auto"; clips[id] = a; }
+}).catch(() => {});
+
+const norm = s => s.toLowerCase().replace(/[^a-z0-9 ]/g, "").replace(/\s+/g, " ").trim();
+
+// Split a reply into [clipId|null, restText] using the recorded phrases.
+function plan(text) {
+  const n = norm(text);
+  for (const [id, v] of Object.entries(phrases)) {
+    const p = norm(v.text);
+    if (n === p) return [id, ""];
+  }
+  const prefixes = [["sorry", /^sorry, i can't do that[:.]?\s*/i], ["unsure", /^i'm not sure\.\s*/i],
+                    ["gotit", /^got it[:.]?\s*/i], ["stopped", /^stopped\.\s*/i]];
+  for (const [id, re] of prefixes) if (phrases[id] && re.test(text)) return [id, text.replace(re, "")];
+  if (/^i can't read part: no camera is connected/i.test(text) && phrases.nocam) return ["nocam", ""];
+  return [null, text];
+}
+
+function say(text) { if (!muted && text) { sayQueue.push(text); pump(); } }
+function sayClip(id) { if (!muted && clips[id]) { sayQueue.push({ clip: id }); pump(); } }
+
+function pump() {
+  if (saying || !sayQueue.length) return;
+  saying = true;
+  const item = sayQueue.shift();
+  const next = () => { saying = false; pump(); };
+  if (typeof item === "object") return playClip(item.clip, next);
+  const [id, rest] = plan(item);
+  if (id) return playClip(id, () => rest ? speakTts(rest, next) : next());
+  speakTts(item, next);
+}
+
+function speakTts(text, done) {
+  if (!("speechSynthesis" in window)) return done();
+  const u = new SpeechSynthesisUtterance(text.replace(/\{|\}/g, ""));
+  u.rate = 1.02;
+  // iOS sometimes never fires onend; without this watchdog one lost event
+  // would silence every later reply. ~3 words a second, plus slack.
+  let finished = false;
+  const once = () => { if (!finished) { finished = true; clearTimeout(guard); done(); } };
+  const guard = setTimeout(once, 2500 + 400 * text.split(/\s+/).length);
+  u.onend = once; u.onerror = once;
+  speechSynthesis.speak(u);
+}
+
+// Same idea for clips: if a clip never ends (stalled load), move on.
+function playClip(id, done) {
+  const a = clips[id];
+  if (!a) return done();
+  let finished = false;
+  const once = () => { if (!finished) { finished = true; clearTimeout(guard); done(); } };
+  const guard = setTimeout(once, ((phrases[id] && phrases[id].seconds) || 4) * 1000 + 2000);
+  a.currentTime = 0;
+  a.onended = once; a.onerror = once;
+  a.play().catch(once);
+}
+
+// ---- MQTT -------------------------------------------------------------------------------
+let client = null;
+let pending = null;            // {text, sentAt, heardReply, timer}
+
+function connect() {
+  client = mqtt.connect(BROKER, { clientId: "jim-remote-" + Math.random().toString(16).slice(2, 10),
+                                  clean: true, reconnectPeriod: 3000, connectTimeout: 10000 });
+  client.on("connect", () => {
+    $("conn").textContent = "broker connected"; $("dot").className = "dot on";
+    client.subscribe([T.reply, T.status, T.log, T.online]);
+  });
+  client.on("reconnect", () => { $("conn").textContent = "reconnecting…"; $("dot").className = "dot"; });
+  client.on("close", () => { $("conn").textContent = "offline"; $("dot").className = "dot off"; });
+  client.on("message", (topic, payload, packet) => {
+    const text = payload.toString();
+    if (topic === T.online) {
+      $("conn").textContent = text === "online" ? "jim online" : "jim offline";
+      $("dot").className = "dot " + (text === "online" ? "on" : "off");
+      return;
+    }
+    if (packet.retain) return;
+    if (topic === T.reply) {
+      add("jim", text);
+      if (pending) pending.heardReply = true;
+      say(text);
+    } else if (topic === T.status) {
+      add("jim", text, "status");
+      if (pending && pending.slash) {
+        if (pending.slash === "/status") {
+          sayClip("status");
+          const now = (text.match(/Now: (.*?)\. Queue/) || [])[1];
+          if (now) say("Right now: " + now.replace(/\(.*?\)/g, ""));
+        } else say(text);
+        finish();
+      }
+    } else if (topic === T.log) {
+      let rec; try { rec = JSON.parse(text); } catch { return; }
+      if (pending && rec.command === pending.text) {
+        const secs = (rec.total_ms / 1000).toFixed(1);
+        add("sys", `${rec.planner || ""} · ${secs}s · ${(rec.results || []).join("; ")}`);
+        if (!pending.heardReply && rec.ok) sayClip("done");
+        finish();
+      }
+    }
+  });
+}
+
+function finish() {
+  if (pending) clearTimeout(pending.timer);
+  pending = null;
+  $("doing").textContent = "";
+}
+
+function send(text) {
+  text = (text || "").trim();
+  if (!text) { sayClip("didnt_catch"); return; }
+  if (!client || !client.connected) { add("sys", "Not connected to the broker yet."); return; }
+  if (pending && !text.startsWith("/")) { sayClip("busy"); add("sys", "Still waiting on: " + pending.text); return; }
+  add("you", text);
+  client.publish(T.cmd, text, { qos: 1 });
+  if (text.startsWith("/")) { pending = { text, slash: text.split(" ")[0].toLowerCase(), timer: setTimeout(finish, 15000) }; return; }
+  pending = { text, sentAt: Date.now(), heardReply: false };
+  sayClip("thinking");
+  $("doing").textContent = "jim is thinking…";
+  pending.timer = setTimeout(() => { if (pending) { sayClip("still"); $("doing").textContent = "still thinking…"; } }, STILL_THINKING_MS);
+}
+
+// ---- voice in: Safari's speech recognition, hold to talk --------------------------------
+const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+let rec = null, heard = "", listening = false;
+
+function startListening() {
+  if (!SR) { add("sys", "This browser has no speech recognition. Type instead."); return; }
+  if (listening) return;
+  heard = "";
+  rec = new SR();
+  rec.lang = "en-US"; rec.interimResults = true; rec.continuous = true;
+  rec.onresult = e => {
+    heard = Array.from(e.results).map(r => r[0].transcript).join(" ");
+    $("talk").textContent = heard || "Listening…";
+  };
+  rec.onerror = e => { if (e.error !== "aborted") add("sys", "Speech recognition: " + e.error); };
+  rec.onend = () => { listening = false; $("talk").classList.remove("listening"); $("talk").textContent = "Hold to talk"; };
+  rec.start();
+  listening = true;
+  $("talk").classList.add("listening"); $("talk").textContent = "Listening…";
+}
+
+function stopListening() {
+  if (!listening || !rec) return;
+  rec.stop();
+  // give the recogniser a moment to deliver its last words
+  setTimeout(() => send(heard), 350);
+}
+
+const talk = $("talk");
+talk.addEventListener("touchstart", e => { e.preventDefault(); startListening(); }, { passive: false });
+talk.addEventListener("touchend", e => { e.preventDefault(); stopListening(); });
+talk.addEventListener("mousedown", startListening);
+talk.addEventListener("mouseup", stopListening);
+
+$("send").onclick = () => { send($("typed").value); $("typed").value = ""; };
+$("typed").addEventListener("keydown", e => { if (e.key === "Enter") $("send").onclick(); });
+$("status").onclick = () => send("/status");
+$("stop").onclick = () => { speechSynthesis.cancel(); sayQueue.length = 0; send("/stop"); };
+$("mute").onclick = () => { muted = !muted; $("mute").textContent = muted ? "Sound off" : "Sound on"; if (muted) speechSynthesis.cancel(); };
+
+// iOS only lets a page play sound and use the mic after a tap, so everything starts here.
+$("startBtn").onclick = () => {
+  $("start").remove();
+  speechSynthesis.speak(new SpeechSynthesisUtterance(""));   // unlocks speech on iOS
+  // Play-and-pause each clip once, muted, so iOS lets the page play it later without a tap.
+  // (Not the greeting: it plays for real right after, and the pause would cut it off.)
+  for (const [id, a] of Object.entries(clips)) {
+    if (id === "greeting") continue;
+    a.muted = true;
+    a.play().then(() => { a.pause(); a.muted = false; }).catch(() => { a.muted = false; });
+  }
+  sayClip("greeting");
+  add("jim", phrases.greeting ? phrases.greeting.text : "Hi, I'm Jim.");
+  connect();
+};
+</script>
+</body>
+</html>

@@ -1,5 +1,5 @@
 name: Jim
 description: "Plain-English commands over MQTT, planned by an on-board LLM (llama.cpp) and run as skills"
 icon: 🤖
-ports: []
+ports: [8095]   # /ask endpoint for the iOS Shortcut (python/ask_server.py)
 bricks: []

@@ -1,0 +1,74 @@
+{
+ "greeting": {
+  "text": "Hi, I'm Jim. What would you like to build today?",
+  "file": "clips/greeting.mp3",
+  "seconds": 2.86,
+  "whisper_match": 1.0
+ },
+ "thinking": {
+  "text": "Let me think.",
+  "file": "clips/thinking.mp3",
+  "seconds": 0.8,
+  "whisper_match": 1.0
+ },
+ "still": {
+  "text": "Still thinking.",
+  "file": "clips/still.mp3",
+  "seconds": 0.89,
+  "whisper_match": 1.0
+ },
+ "done": {
+  "text": "I am done.",
+  "file": "clips/done.mp3",
+  "seconds": 0.73,
+  "whisper_match": 1.0
+ },
+ "sorry": {
+  "text": "Sorry, I can't do that.",
+  "file": "clips/sorry.mp3",
+  "seconds": 1.15,
+  "whisper_match": 1.0
+ },
+ "unsure": {
+  "text": "I'm not sure.",
+  "file": "clips/unsure.mp3",
+  "seconds": 0.77,
+  "whisper_match": 1.0
+ },
+ "gotit": {
+  "text": "Got it.",
+  "file": "clips/gotit.mp3",
+  "seconds": 0.47,
+  "whisper_match": 1.0
+ },
+ "stopped": {
+  "text": "Stopped.",
+  "file": "clips/stopped.mp3",
+  "seconds": 0.6,
+  "whisper_match": 1.0
+ },
+ "status": {
+  "text": "Here is my status.",
+  "file": "clips/status.mp3",
+  "seconds": 1.51,
+  "whisper_match": 1.0
+ },
+ "nocam": {
+  "text": "I can't see anything. No camera is connected.",
+  "file": "clips/nocam.mp3",
+  "seconds": 2.54,
+  "whisper_match": 1.0
+ },
+ "didnt_catch": {
+  "text": "I didn't catch that. Try again.",
+  "file": "clips/didnt_catch.mp3",
+  "seconds": 1.72,
+  "whisper_match": 1.0
+ },
+ "busy": {
+  "text": "I'm still busy with your last command.",
+  "file": "clips/busy.mp3",
+  "seconds": 1.85,
+  "whisper_match": 1.0
+ }
+}
