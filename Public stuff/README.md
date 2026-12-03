@@ -7,6 +7,7 @@
 - [AnnaCode Builder](https://chrisbuerginrogers.github.io/ME193-Robotics/Public%20stuff/AnnaCode/) — neural networks on LEGO hardware
 - [Kernels](https://chrisbuerginrogers.github.io/ME193-Robotics/Public%20stuff/Kernels/) — explore image convolution
 - [LQR & MPC](https://chrisbuerginrogers.github.io/ME193-Robotics/Public%20stuff/LQR-MPC-web/) — steer a line follower, simulated or on the LEGO robot, with LQR and MPC
+- [Flags: how a camera sees color](https://chrisbuerginrogers.github.io/ME193-Robotics/Public%20stuff/flags/vision.html) — live camera, patch grid, and how each patch votes for its color word (the "eyes" of the flag language model; the [striped flags table](https://chrisbuerginrogers.github.io/ME193-Robotics/Public%20stuff/flags/) is the data)
 - [MQTT Debugging console](https://chrisbuerginrogers.github.io/ME193-Robotics/Public%20stuff/Debugging/)
 
 The public-facing part of the ME193 Robotics course code (Fall 2026) — the
