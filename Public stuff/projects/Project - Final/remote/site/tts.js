@@ -13,7 +13,7 @@
 //   const v = await loadVoice({ voice: "medium" | "low", onProgress: (got, total) => {} });
 //   const pcm = await v.synth("Hello there.");   // Float32Array, mono, v.sampleRate Hz
 
-const ORT = "https://cdn.jsdelivr.net/npm/onnxruntime-web@1.27.0/dist/";
+import { getOrt, withOrt } from "./ort.js";   // the ONE runtime the camera's model uses too (memory on iPhone)
 const PHONEMIZE_JS = "https://cdn.jsdelivr.net/npm/@mintplex-labs/piper-tts-web@1.0.5/dist/piper-o91UDS6e.js/+esm";
 const PW = "https://cdn.jsdelivr.net/npm/@diffusionstudio/piper-wasm@1.0.0/build/piper_phonemize";
 const HF = "https://huggingface.co/diffusionstudio/piper-voices/resolve/main/en/en_US/lessac/";
@@ -21,8 +21,9 @@ export const VOICES = {
   medium: HF + "medium/en_US-lessac-medium.onnx",   // 22050 Hz, nicer; synth ~0.5x real time on a desktop
   low: HF + "low/en_US-lessac-low.onnx",            // 16000 Hz, about twice as fast, same download size
 };
-// Sizes for the progress bar when a response has no Content-Length.
-const SIZES = { ortWasm: 13479978, pwWasm: 635212, pwData: 18077249, model: 63201294 };
+// Sizes for the progress bar when a response has no Content-Length. (The runtime's own
+// wasm, ~13 MB, is fetched by ONNX Runtime itself and shared with the camera.)
+const SIZES = { pwWasm: 635212, pwData: 18077249, model: 63201294 };
 
 // Fetch into one preallocated buffer (no 2x peak for the 63 MB model), reporting bytes.
 async function fetchBytes(url, expect, onBytes, signal) {
@@ -58,27 +59,26 @@ export function cleanForSpeech(text) {
 
 export async function loadVoice({ voice = "medium", onProgress = () => {} } = {}) {
   const model = VOICES[voice] || VOICES.medium;
-  const total = SIZES.ortWasm + SIZES.pwWasm + SIZES.pwData + SIZES.model;
+  const total = SIZES.pwWasm + SIZES.pwData + SIZES.model;
   let got = 0, failed = false;
   const bump = n => { got += n; if (!failed) onProgress(Math.min(got, total), total); };
   onProgress(0, total);
 
   // If one download fails, stop the others (no point fetching 60 MB for nothing).
   const ac = new AbortController(), signal = ac.signal;
-  const [ort, phon, cfg, ortWasm, pwWasm, pwData, onnx] = await Promise.all([
-    import(ORT + "ort.wasm.min.mjs"),
+  const [ort, phon, cfg, pwWasm, pwData, onnx] = await Promise.all([
+    getOrt(),
     import(PHONEMIZE_JS),
     fetch(model + ".json", { signal }).then(r => { if (!r.ok) throw new Error("voice config " + r.status); return r.json(); }),
-    fetchBytes(ORT + "ort-wasm-simd-threaded.wasm", SIZES.ortWasm, bump, signal),
     fetchBytes(PW + ".wasm", SIZES.pwWasm, bump, signal),
     fetchBytes(PW + ".data", SIZES.pwData, bump, signal),
     fetchBytes(model, SIZES.model, bump, signal),
   ]).catch(e => { failed = true; ac.abort(); throw e; });
 
-  ort.env.wasm.numThreads = 1;              // no SharedArrayBuffer on GitHub Pages
-  ort.env.wasm.wasmPaths = ORT;
-  ort.env.wasm.wasmBinary = ortWasm;
-  const sess = await ort.InferenceSession.create(onnx, { executionProviders: ["wasm"] });
+  // ort.js already set one thread / no proxy / the wasm files, shared with the camera.
+  let sess;
+  try { sess = await withOrt(() => ort.InferenceSession.create(onnx, { executionProviders: ["wasm"] })); }
+  catch (e) { throw Object.assign(new Error("the voice model didn't load: " + (e && e.message || String(e) || "no reason given")), { cause: e }); }
 
   // One phonemizer for the whole visit. print() gets one JSON line per call to main().
   let onLine = null;
@@ -103,11 +103,11 @@ export async function loadVoice({ voice = "medium", onProgress = () => {} } = {}
   async function run(text) {
     const ids = await phonemize(text);
     if (!ids || !ids.length) return new Float32Array(0);
-    const o = await sess.run({
+    const o = await withOrt(() => sess.run({
       input: new ort.Tensor("int64", BigInt64Array.from(ids, BigInt), [1, ids.length]),
       input_lengths: new ort.Tensor("int64", BigInt64Array.from([BigInt(ids.length)]), [1]),
       scales: new ort.Tensor("float32", Float32Array.from([s.noise_scale, s.length_scale, s.noise_w]), [3]),
-    });
+    }));
     return o.output.data;
   }
 

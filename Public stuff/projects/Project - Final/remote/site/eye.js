@@ -13,9 +13,14 @@
 // resume, handle, state, onState, setKey}. The pure parts (crypto, identify)
 // are exported too, so they can be tested in Node.
 
+import { getOrt, withOrt, errorText, fetchBytes } from "./ort.js";   // the runtime shared with jim's voice
+
 // ---- settings ---------------------------------------------------------------------
-const TF_URL = "https://cdn.jsdelivr.net/npm/@huggingface/transformers@4.3.2";
-const MODEL = "Xenova/mobileclip_s0";
+// MobileCLIP-S0's image encoder, run directly on the page's one ONNX Runtime (ort.js),
+// the same one jim's voice uses. (It used to go through transformers.js, which brought
+// its own runtime; with the voice's that was too much memory for an iPhone, Dec 6.)
+const MODEL_URL = "https://huggingface.co/Xenova/mobileclip_s0/resolve/main/onnx/";
+const MODEL_FILES = { fp16: "vision_model_fp16.onnx", fp32: "vision_model.onnx" };
 // fp16 (22.9 MB) gave the same top-3, in the same order, as fp32 (45.5 MB) on all
 // 73 web samples (71% top-1, 92% top-3). If it won't load, fp32 is tried.
 // NEVER "q8": the quantized MobileCLIP exports are chance-level (4-5% top-1 in
@@ -26,11 +31,16 @@ const DEVICE = "wasm";             // WebGPU in iOS 26 Safari breaks many ONNX m
 const MODEL_MB = { fp16: 22.9, fp32: 45.5 };
 const LABELS_URL = "eye/labels_s0.json";
 const WEB_URL = "eye/web_s0.json";
-const SIDE = 256;                  // the processor's crop size: no resize happens
+const SIDE = 256;                  // MobileCLIP-S0's input: 256x256, RGB / 255, no mean/std (checked
+                                   // against transformers.js's processor: tests/test_eye_web.mjs)
 
 export const SURE_MARGIN = 0.025;  // best part this much above the second: sure
 export const FLOOR = 0.20;         // best part below this: nothing there
-export const MEMORY_SURE = 0.85;   // a taught photo this similar: that's it
+// Taught parts. 0.85 was set on the board's webcam; on the iPhone a part taught a minute
+// earlier came back at 0.75-0.85 (Dec 6 log: "not sure, the Arduino Uno board or ..."
+// right after teaching it). So 0.82, but only if no other taught part is close behind.
+export const MEMORY_SURE = 0.82;   // a taught photo this similar: that's it
+export const MEMORY_GAP = 0.03;    // ...and this far ahead of the next taught part
 export const MEMORY_MAYBE = 0.75;  // this similar: first guess, but ask
 export const LAST_LOOK_SAME = 0.80;
 // Web examples: each part's score by name gets WEB_WEIGHT x (mean similarity of its
@@ -42,7 +52,7 @@ export const LAST_LOOK_SAME = 0.80;
 export const WEB_K = 3;
 export const WEB_WEIGHT = 0.5;
 export const WEB_SURE_MARGIN = 0.04;
-export const TEACH_FRAMES = 3;
+export const TEACH_FRAMES = 5;      // more angles per "this is a ..." (was 3)
 const TEACH_GAP_MS = 300;
 const LAST_LOOK_MS = 120000;
 const MAX_SKEW_MS = 120000;        // drop requests older (or newer) than this
@@ -144,8 +154,10 @@ export function identify(emb, labels, rows, web = null) {
     const s = dot(r.emb, emb), k = r.label.toLowerCase();
     if (Number.isFinite(s) && !(best.has(k) && best.get(k)[1] >= s)) best.set(k, [r.label, s]);
   }
-  const taught = [...best.values()].sort((a, b) => b[1] - a[1])[0] || null;
-  if (taught && taught[1] >= MEMORY_SURE)
+  const ranked = [...best.values()].sort((a, b) => b[1] - a[1]);
+  const taught = ranked[0] || null;
+  const gap = ranked.length > 1 ? taught[1] - ranked[1][1] : 1;
+  if (taught && taught[1] >= MEMORY_SURE && gap >= MEMORY_GAP)
     return { sure: true, label: taught[0], guesses: [taught[0]], how: "taught", score: r3(taught[1]) };
   const maybe = taught && taught[1] >= MEMORY_MAYBE ? taught : null;
 
@@ -205,7 +217,7 @@ const S = {
   queue: [], current: null, seen: new Map(), unreadable: 0, opened: 0, stale: 0, triedFallback: false,
 };
 const listeners = new Set();
-let tf = null, processor = null, model = null, loading = null, debugTimer = null;
+let ort = null, session = null, loading = null, debugTimer = null;
 let embedChain = Promise.resolve();
 
 function state() {
@@ -290,19 +302,16 @@ function loadModel() {
   if (loading) return loading;
   S.model = "loading"; S.mb = 0; emit();
   loading = (async () => {
-    tf = await import(TF_URL);
-    tf.env.allowLocalModels = false;
-    try { tf.env.backends.onnx.wasm.numThreads = 1; } catch {}   // GitHub Pages can't be cross-origin isolated
+    ort = await getOrt();
     const labelsP = fetch(LABELS_URL).then(r => { if (!r.ok) throw new Error("labels " + r.status); return r.json(); });
     // (a timeout, so a fetch that never settles can't hold up "ready")
     const webP = fetch(WEB_URL, AbortSignal.timeout ? { signal: AbortSignal.timeout(20000) } : {}).then(r => { if (!r.ok) throw new Error("HTTP " + r.status); return r.json(); });
     webP.catch(() => {}); labelsP.catch(() => {});   // both handled below; no unhandled rejection if the model fails first
-    processor = await tf.AutoProcessor.from_pretrained(MODEL);
-    try { model = await loadWeights(DTYPE); }
+    try { session = await loadWeights(DTYPE); }
     catch (e) {
-      log(`${DTYPE} model failed (${errText(e)}), trying ${DTYPE_FALLBACK}`);
+      log(`${DTYPE} model failed (${errorText(e)}), trying ${DTYPE_FALLBACK}`);
       S.triedFallback = true;
-      model = await loadWeights(DTYPE_FALLBACK);
+      session = await loadWeights(DTYPE_FALLBACK);
     }
     const L = await labelsP;
     S.labels = { parts: L.parts, reject: L.reject || [], emb: L.emb.map(e => unit(e)) };
@@ -310,7 +319,7 @@ function loadModel() {
     try { S.web = decodeWeb(await webP, S.labels); log(`web examples: ${S.web.emb.length} photos`); }
     catch (e) { S.web = null; log("going without web examples: " + errText(e)); }   // names alone still work
     S.model = "ready"; emit();
-    log(`model ready (${S.dtype}, ${DEVICE})`);
+    log(`model ready (${S.dtype}, ${DEVICE}, ONNX Runtime ${ort.env.versions && ort.env.versions.web})`);
     if (await waitForCamera(5000)) {             // startup sanity check: what does it see?
       const t0 = performance.now();
       try {                                      // (embedFrame switches to fp32 itself if fp16 misbehaves)
@@ -320,44 +329,55 @@ function loadModel() {
     }
   })().catch(e => {
     S.model = "failed"; S.note = errText(e).slice(0, 120); loading = null; emit();
-    log("model failed: " + S.note);
+    log("model failed: " + errorText(e));
   });
   return loading;
 }
 
-const errText = e => (e instanceof Error ? e.message : String(e));
+const errText = e => (e instanceof Error ? (e.message || errorText(e).split(String.fromCharCode(10))[0]) : String(e));
 const fail = (code, why) => Object.assign(new Error(why), { code });   // code = the err sent to jim
 
-function loadWeights(dtype) {
-  const files = {};
+async function loadWeights(dtype) {
   S.dtype = dtype; S.mb = 0; emit();
-  return tf.CLIPVisionModelWithProjection.from_pretrained(MODEL, {
-    dtype, device: DEVICE,
-    progress_callback: p => {
-      if (p.status !== "progress" || !p.file) return;
-      files[p.file] = p.loaded || 0;
-      S.mb = Object.values(files).reduce((a, b) => a + b, 0) / 1e6;
-      emit();
-    },
+  let got = 0, shown = 0;
+  const bytes = await fetchBytes(MODEL_URL + MODEL_FILES[dtype], n => {
+    got += n;
+    if (got - shown > 250000) { shown = got; S.mb = got / 1e6; emit(); }
   });
+  S.mb = got / 1e6; emit();
+  return withOrt(() => ort.InferenceSession.create(bytes, { executionProviders: ["wasm"] }));
 }
 
 const canvas = typeof document !== "undefined" ? document.createElement("canvas") : null;
 if (canvas) { canvas.width = SIDE; canvas.height = SIDE; }
 
-// The centre square of the video, drawn straight at 256x256 (= the processor's
-// shortest edge and crop), so what the dashed square shows is what the model sees.
+// RGBA pixels (canvas ImageData) -> the model's input: float32 [1, 3, side, side], each
+// channel in 0..1 (what transformers.js's MobileCLIP processor makes: rescale 1/255,
+// no normalisation). Pure, so the tests can compare it with the processor.
+export function toModelInput(rgba, side = SIDE) {
+  const hw = side * side, out = new Float32Array(3 * hw);
+  for (let i = 0; i < hw; i++) {
+    out[i] = rgba[4 * i] / 255;
+    out[hw + i] = rgba[4 * i + 1] / 255;
+    out[2 * hw + i] = rgba[4 * i + 2] / 255;
+  }
+  return out;
+}
+
+// The centre square of the video, drawn straight at 256x256 (= the model's input), so
+// what the dashed square shows is what the model sees.
 function grabSquare() {
   const v = S.video, w = v.videoWidth, h = v.videoHeight, s = Math.min(w, h);
   const c = canvas.getContext("2d", { willReadFrequently: true });
   c.drawImage(v, (w - s) / 2, (h - s) / 2, s, s, 0, 0, SIDE, SIDE);
-  return tf.RawImage.fromCanvas(canvas);
+  return c.getImageData(0, 0, SIDE, SIDE).data;
 }
 
 async function embedOnce() {
-  const inputs = await processor(grabSquare());
-  const out = await model(inputs);
-  const raw = out.image_embeds.data;
+  const x = new ort.Tensor("float32", toModelInput(grabSquare()), [1, 3, SIDE, SIDE]);
+  const name = session.inputNames[0];                 // "pixel_values"
+  const out = await withOrt(() => session.run({ [name]: x }));   // never at the same moment as the voice
+  const raw = (out.image_embeds || out[session.outputNames[0]]).data;
   let n2 = 0; for (const x of raw) n2 += x * x;
   if (!Number.isFinite(n2) || n2 === 0) throw new Error("an empty or NaN embedding");
   return unit(raw);                        // image_embeds are NOT unit length
@@ -377,7 +397,7 @@ function embedFrame() {
         log(`${S.dtype} gave "${errText(e)}", switching to ${DTYPE_FALLBACK}`);
         try {
           S.model = "loading"; emit();
-          model = await loadWeights(DTYPE_FALLBACK);
+          session = await loadWeights(DTYPE_FALLBACK);
           S.model = "ready"; emit();
           return await embedOnce();
         } catch (e2) { e = e2; }
@@ -545,7 +565,10 @@ async function run(job) {
     const e = await embedFrame();
     const r = identify(e, S.labels, S.rows, S.web);
     S.lastLook = { emb: e, t: Date.now() };
-    log(`look: ${r.how} ${r.sure ? "sure" : "unsure"} ${r.label || "-"} (${r.score}) [${r.guesses.join(", ")}]`);
+    const taughtTop = S.rows.length ? Math.max(...S.rows.map(row => dot(row.emb, e))).toFixed(3) : "-";
+    log(`look: ${r.how} ${r.sure ? "sure" : "unsure"} ${r.label || "-"} (${r.score}) [${r.guesses.join(", ")}]`
+        + ` | best taught ${taughtTop} | by name ` + rankParts(e, S.labels, S.web).slice(0, 3)
+          .map(([sc, i]) => `${S.labels.parts[i]} ${sc.toFixed(3)}`).join(", "));
     const out = { ok: true, err: null, ...r };
     if (req.photo === "yes" || (req.photo === "if_unsure" && !r.sure)) {
       if (!cameraLive()) throw fail("camera_off", "camera stopped before the photo");

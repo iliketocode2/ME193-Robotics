@@ -148,4 +148,16 @@ ok(`the web photos don't change "nothing there", nor its score`);
   ok("webScores = mean of the WEB_K closest photos of each part");
 }
 
+// toModelInput: RGBA canvas pixels -> [1,3,H,W] in 0..1, channels planar (R plane, G, B),
+// alpha dropped. (Matched exactly against transformers.js's MobileCLIP processor, max
+// difference 0, when eye.js stopped using transformers.js.)
+{
+  const rgba = new Uint8ClampedArray([255, 0, 51, 9, 0, 102, 255, 9, 10, 20, 30, 9, 0, 0, 0, 9]);   // 2x2
+  const x = E.toModelInput(rgba, 2);
+  const want = [1, 0, 10 / 255, 0, 0, 102 / 255, 20 / 255, 0, 51 / 255, 1, 30 / 255, 0];
+  assert.equal(x.length, 12);
+  want.forEach((w, i) => assert.ok(Math.abs(x[i] - w) < 1e-7, `index ${i}`));
+  ok("toModelInput: planar RGB / 255, alpha dropped");
+}
+
 console.log(`\n${n} checks passed`);

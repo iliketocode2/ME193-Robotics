@@ -401,6 +401,9 @@ def validate(plan, forbidden_topics=()):
             if not (skill == "send_message" and step["message"] == WEB_MESSAGE):
                 raise PlanError('I only search the web when you ask me to "look it up"')
         out.append(step)
+    if sum(1 for s in out if s["skill"] == "remember_part") > 1:
+        # "this is a voltage divider and five bolts" became two parts from the same photo
+        raise PlanError('one part at a time, please: hold it up and say "this is a ..."')
     refusals = [s for s in out if s["skill"] == "refuse"]
     if refusals:
         # Half-doing a command is worse than not doing it: refuse wins.
@@ -544,13 +547,21 @@ def _num(text, default=None):
 def _core(command):
     """'Hey Jim, can you tell me what am I holding now please?' -> 'what am i holding'"""
     t = " ".join(command.replace("’", "'").split()).strip().strip(".!?,;: ").strip()
+    t = re.sub(r"\b(\w+)(?:\s+\1\b)+", r"\1", t, flags=re.I)     # "what what am I" -> "what am I" (speech stutter)
     for _ in range(3):
         t = _LEAD.sub("", t).strip()
         t = _TAIL.sub("", t).strip().strip(".!?,;: ")
     return t.lower()
 
 
-_COMPOUND = re.compile(r",|;|\b(?:and|then|also|remember|show|tell|send|type|write|display|wait|run|spin)\b", re.I)
+# A second instruction inside the name ("..., remember it", "... and show a heart"): the
+# LLM's job. A plain "and" is fine: "a voltage divider and five bolts" is one photo.
+_COMPOUND = re.compile(r",|;|\b(?:then|also|remember|show|tell|send|type|write|display|wait|run|spin)\b", re.I)
+# Speech has no punctuation: "a PMSTK maker drive it is a motor driver", "an H bridge
+# circuit board this type of motor driver". The name ends where a new clause starts.
+_CLAUSE = re.compile(r"\s+(?:it\s+is|it's|it|this\s+is|this|which\s+is|which|that\s+is|that's|that|basically|like|kind\s+of|sort\s+of)\s+", re.I)
+_KINDS = ("motor driver", "servo", "stepper", "dc motor", "motor", "sensor", "battery", "breadboard", "resistor",
+          "board", "cable", "wire", "led", "switch", "button", "camera", "wheel", "gear")
 
 
 def _name(raw, need_article=False):
@@ -561,14 +572,22 @@ def _name(raw, need_article=False):
     working" or "that was fast" aren't filed as part names. Anything that looks
     like a second instruction ("..., remember it", "... and show a heart") is
     left to the LLM."""
-    if need_article and not re.match(r"^\s*(?:a|an|my|the)\s+\S", raw, re.I):
+    if need_article and not re.match(r"^\s*(?:a|an|my|the|some|two|three|four|five|six|\d+)\s+\S", raw, re.I):
         return None
-    if _COMPOUND.search(raw):
+    head, *rest = _CLAUSE.split(raw.strip(), maxsplit=1)
+    if _COMPOUND.search(head) or (rest and (
+            re.match(r"(?:and\s+)?(?:then|show|tell|send|type|write|display|wait|run|spin|remember)\b(?!\s+of\b)", rest[0], re.I)
+            or re.search(r"\b(?:then|show|tell|send|write|display|wait|remember)\b", rest[0], re.I))):
         return None
+    if rest:      # "... it is a motor driver": keep what kind of part it is, if that's new
+        kind = next((k for k in _KINDS if re.search(r"\b" + k + r"s?\b", rest[0], re.I)), None)
+        if kind and not re.search(r"\b" + kind + r"s?\b", head, re.I):
+            head = f"{head} {kind}"
+        raw = head
     name = raw.strip().strip("\"'“”.!?,").strip()
     name = re.sub(r"^(?:a|an|the|my|this|one|some)\s+", "", name, flags=re.I).strip()
     words = name.split()
-    if not name or len(words) > 6 or len(name) > MAX_NAME or "?" in raw:
+    if not name or len(words) > 8 or len(name) > MAX_NAME or "?" in raw:
         return None
     if len(words) == 1 and words[0].lower() in _NOT_NAMES:
         return None
@@ -587,8 +606,11 @@ _ID_Q = re.compile(
     r"|^do\s+you\s+know\s+what\s+(?:this|that)\s+is$"
     r"|^(?:what\s+do\s+you\s+see|what\s+can\s+you\s+see)$", re.I)
 _TEACH = re.compile(       # "this is a ...": the name needs an article (see _name)
-    r"^(?:no[,\s]+|actually[,\s]+|nope[,\s]+)*"
-    r"(?:(?:this|it|that)(?:'s|\s+is|\s+was)|this\s+one\s+is|that\s+one\s+(?:is|was)|it'?s"
+    r"^(?:(?:no|nope|actually|wrong|incorrect|not\s+quite|that'?s\s+(?:wrong|not\s+right|incorrect)"
+    r"|that\s+is\s+(?:wrong|not\s+right|incorrect)|you'?re\s+wrong|it'?s\s+not\s+that)[,.!\s]+)*"
+    r"(?:(?:this|it|that)(?:'s|\s+is|\s+was)(?:\s+actually)?|this\s+one\s+is|that\s+one\s+(?:is|was)|it'?s"
+    r"|i'?m\s+(?:currently\s+|now\s+|actually\s+)?(?:looking\s+at|holding|showing\s+you)"
+    r"|i\s+am\s+(?:currently\s+|now\s+|actually\s+)?(?:looking\s+at|holding|showing\s+you)"
     r"|that\s+(?:last\s+)?(?:item|one|thing|part)\s+(?:is|was)"
     r"|this\s+(?:thing|part|item)\s+is)\s+(?P<name>.+)$", re.I)
 _TEACH_AS = re.compile(    # "remember this as HC-SR04", "call it my favorite servo": explicit, no article needed
@@ -645,13 +667,46 @@ def is_stop(command):
     return bool(_STOP_NOW.match(_core(command)))
 
 
+_ID_CUE = re.compile(
+    r"\bwhat\s+(?:am\s+i|i'?m)\s+(?:\w+\s+)?(?:looking\s+at|holding|showing)|\bam\s+i\s+(?:\w+\s+)?(?:looking\s+at|holding)"
+    r"|\bwhat(?:'s|\s+is)\s+(?:this|that|it)\b|\bwhat\s+(?:object|item|thing|part|component)\b"
+    r"|\bwhat\s+do\s+i\s+have\b|\bidentify\b|\brecogni[sz]e\s+(?:this|it|that)\b|\bdo\s+you\s+(?:know|see)\s+what\b", re.I)
+_NOT_ID = re.compile(
+    r"\b(?:show|type|write|display|send|wait|run|spin|motor|servo|build|wire|remember|forget|yaw|pitch|roll|"
+    r"temperature|time|date|matrix|screen|topic|message|done|finished|look\s+it\s+up|google|search)\b"
+    r"|\b(?:this|it|that)(?:'s|\s+is)\s+(?:a|an|my)\b|\bi'?m\s+(?:holding|looking\s+at)\s+(?:a|an|my)\b", re.I)
+_GREETING = re.compile(r"^(?:how\s+are\s+you(?:\s+doing)?|how's\s+it\s+going|what's\s+up|good\s+(?:morning|afternoon|evening)|"
+                       r"hello|hey|hi|yo|sup)$", re.I)
+_THANKS = re.compile(r"^(?:thanks?(?:\s+you)?(?:\s+so\s+much)?|thank\s+you(?:\s+so\s+much)?|cool\s+thanks|great\s+thanks|nice)$", re.I)
+_FILLER_WORDS = set("""yeah yes no nope ok okay right now sure um uh hmm cool great wow and so well alright yep nah
+huh oh what wait actually just like hello hey hi jim please""".split())
+
+
+def _small_talk(command, t):
+    """Greetings, thanks and stray words ("yeah right now"): answered at once instead of
+    ~20 s of the LLM deciding it can't help."""
+    words = re.findall(r"[a-z']+", command.lower())
+    if not t and words:                  # nothing left after "hey jim, please": a greeting
+        t = "hi"
+    if _GREETING.match(t):
+        return "Hi! I'm good. Show me a part and ask what it is, or ask me how to build something."
+    if _THANKS.match(t):
+        return "You're welcome!"
+    if words and len(words) <= 4 and all(w in _FILLER_WORDS for w in words):
+        return "I didn't catch a command. Try \"what am I holding?\" or \"this is a ...\"."
+    return None
+
+
 def intent_plan(command):
     """An instant plan for a whole everyday command, or None (then the plan
     cache or the LLM decides). Returns {"steps": [...]} like the planners."""
     t = _core(command)
+    talk = _small_talk(command, t)
+    if talk:
+        return {"steps": [{"skill": "send_message", "topic": "", "message": talk}]}
     if not t or len(t) > 120:
         return None
-    if _ID_Q.match(t):
+    if _ID_Q.match(t) or (_ID_CUE.search(t) and not _NOT_ID.search(t) and len(t.split()) <= 12):
         return {"steps": [{"skill": "send_message", "topic": "", "message": "That's {part}."}]}
     if _LIST.match(t):
         return {"steps": [{"skill": "send_message", "topic": "", "message": "I know these parts: {known_parts}."}]}

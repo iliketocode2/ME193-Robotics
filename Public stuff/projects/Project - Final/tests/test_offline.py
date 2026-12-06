@@ -331,7 +331,7 @@ check("phone: last_look and known kept", (pv.last_look["label"], pv.known), ("se
 fp, pv = make_phone(look_answer(UNSURE))
 check("phone: unsure -> asks (no web)", run_with(pv, ask),
       ["I'm not sure. It looks like an IMU board or an ESP32 board. What is it? "
-       "Say \"this is a ...\" and I'll remember it."])
+       "Tell me \"this is a ...\"."])
 fp, pv = make_phone(look_answer(NOTHING))
 check("phone: nothing in view -> says so", run_with(pv, ask),
       ["I'm not sure. I don't see a part. Hold it up to the phone camera, inside the square."])
@@ -419,14 +419,14 @@ fp, pv = make_phone(look_answer(UNSURE))
 web = FakeWeb("MPU-6050 breakout")
 check("phone+web: unsure -> question with the web's answer", run_with(pv, ask, web),
       ["I'm not sure. It looks like an IMU board or an ESP32 board. A web search says it's an MPU-6050 "
-       "breakout. What is it? Say \"this is a ...\" and I'll remember it."])
+       "breakout. What is it? Tell me \"this is a ...\"."])
 check("phone+web: asked for a photo only if unsure, sent it on with the guesses",
       (fp.requests[0][1]["photo"], web.calls), ("if_unsure", [(JPEG, ("IMU board", "ESP32 board"))]))
 fp, pv = make_phone(look_answer(UNSURE))
 check("phone+web: lookup fails -> plain question",
       run_with(pv, ask, FakeWeb(error=LookupFailed("the web search timed out"))),
       ["I'm not sure. It looks like an IMU board or an ESP32 board. What is it? "
-       "Say \"this is a ...\" and I'll remember it."])
+       "Tell me \"this is a ...\"."])
 fp, pv = make_phone(look_answer(SURE))
 web = FakeWeb()
 check("phone+web: sure -> no lookup", (run_with(pv, ask, web), web.calls), (["That is a servo motor."], []))
@@ -697,6 +697,31 @@ check("intent: remember ... as (no article needed)", planner.intent_plan("rememb
       {"steps": [{"skill": "remember_part", "name": "HC-SR04"}]})
 check("spoken stop is a /stop", [planner.is_stop(t) for t in ["stop", "Stop!", "jim stop everything", "stop the motors", "stop typing hi"]],
       [True, True, True, True, False])
+# Sentences from the Dec 6 phone log that went to the LLM (20-30 s) or were taught wrong.
+for said in ["What what am I looking at right now", "Am I looking at now what is this",
+             "What am I looking at now what is that", "What object am I looking at right now",
+             "What am I currently looking at", "What is this object"]:
+    check(f"log: {said!r} -> look", planner.intent_plan(said), _ID)
+for said, name in [("This is a PMSTK maker Drive it is a motor driver", "PMSTK maker Drive motor driver"),
+                   ("That is wrong I am currently looking at an H bridge circuit board This Type of motor driver",
+                    "H bridge circuit board motor driver"),
+                   ("This is a voltage divider 3.3 V and five bolts", "voltage divider 3.3 V and five bolts"),
+                   ("no it's an H bridge", "H bridge"), ("I'm holding a servo motor", "servo motor")]:
+    check(f"log: {said[:40]!r} -> remember {name!r} (one part)", planner.intent_plan(said),
+          {"steps": [{"skill": "remember_part", "name": name}]})
+for said in ["Hi Jim how are you?", "Hi!", "thanks", "Yeah right now"]:
+    plan = planner.intent_plan(said)
+    check(f"log: {said!r} answered at once", plan is not None and plan["steps"][0]["skill"] == "send_message", True)
+for said in ["this is my servo it's an SG90 and then show a heart", "what is the time", "show a smiley face",
+             "tell me the yaw and show a heart"]:
+    check(f"intent: {said!r} still goes to the LLM", planner.intent_plan(said), None)
+try:
+    planner.validate({"steps": [{"skill": "remember_part", "name": "a"}, {"skill": "remember_part", "name": "b"}]})
+    check("validate: two parts from one photo refused", "accepted", "PlanError")
+except planner.PlanError:
+    check("validate: two parts from one photo refused", "PlanError", "PlanError")
+check("article: no 'a' before plurals and numbers", [skills._with_article(x) for x in ["five bolts", "jumper wires", "servo motor"]],
+      ["five bolts", "jumper wires", "a servo motor"])
 check("intent: forget", planner.intent_plan("forget my test servo"),
       {"steps": [{"skill": "forget_part", "name": "test servo"}]})
 check("intent: list", planner.intent_plan("what parts do you know?")["steps"][0]["message"],

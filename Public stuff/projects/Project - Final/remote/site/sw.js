@@ -1,16 +1,18 @@
 // sw.js: keeps jim's voice files (about 95 MB from jsDelivr and Hugging Face) in the
 // Cache API, so the second visit loads the voice from the phone in a few seconds.
 // Cache-first for exactly those URLs; everything else (the page itself, MQTT's
-// websocket, the vision model, which transformers.js caches on its own) is untouched.
-// The URLs are versioned (onnxruntime-web@1.27.0 etc.), so a cached copy never goes stale;
+// websocket, the labels) is untouched. The camera's model is cached here too now that eye.js
+// runs it without transformers.js.
+// The URLs are versioned (onnxruntime-web@1.31.0-dev..., piper-wasm@1.0.0, ...), so a cached copy never goes stale;
 // bump CACHE when tts.js changes a URL, and old caches are deleted on activate.
 
-const CACHE = "jim-voice-v1";
+const CACHE = "jim-voice-v3";   // v3: one shared ONNX Runtime (ort.js), and the camera model
 const PREFIXES = [
-  "https://cdn.jsdelivr.net/npm/onnxruntime-web@1.27.0/dist/",
+  "https://cdn.jsdelivr.net/npm/onnxruntime-web@1.31.0-dev.20260914-8d85527a0/dist/",   // ort.js (voice + camera)
   "https://cdn.jsdelivr.net/npm/@mintplex-labs/piper-tts-web@1.0.5/",
   "https://cdn.jsdelivr.net/npm/@diffusionstudio/piper-wasm@1.0.0/",
   "https://huggingface.co/diffusionstudio/piper-voices/resolve/main/en/en_US/lessac/",
+  "https://huggingface.co/Xenova/mobileclip_s0/resolve/main/onnx/",   // eye.js (the camera model)
 ];
 
 self.addEventListener("install", () => self.skipWaiting());

@@ -50,9 +50,14 @@ NO_WEB = "web lookup isn't set up on jim"
 def _with_article(name):
     """"a servo motor", "an ESP32 board", "an LED", "a USB-C cable", "a LEGO motor"."""
     name = name.strip()
-    if re.match(r"^(a|an|the|my|your)\s", name, re.I):
+    if re.match(r"^(a|an|the|my|your|some)\s", name, re.I):
         return name
     first = re.split(r"[\s-]", name)[0]
+    # "five bolts", "2 LEGO wheels", "jumper wires": no "a" (it said "a five bolts", Dec 6)
+    last = name.split()[-1]
+    if (re.match(r"^(?:\d+|two|three|four|five|six|seven|eight|nine|ten|twelve|several|many)$", first, re.I)
+            or (len(last) > 3 and last.endswith("s") and not last.endswith(("ss", "us", "is")) and not last.isupper())):
+        return name
     if first.isupper() and first not in ("LEGO",):        # an acronym, spoken letter by letter
         vowel_sound = first[:1] in "AEFHILMNORSX"
     else:
@@ -152,7 +157,7 @@ class Executor:
             except Exception as e:        # LookupFailed, or anything odd: just leave the hint out
                 print(f"[web] no hint: {e}", flush=True)
             self._check()
-        missing["part"] = ASK + question + " What is it? Say \"this is a ...\" and I'll remember it."
+        missing["part"] = ASK + question + " What is it? Tell me \"this is a ...\"."
 
     def _look_web(self, values, missing):
         """Fill {part_web} ("look it up"): a photo from the phone, named by a
