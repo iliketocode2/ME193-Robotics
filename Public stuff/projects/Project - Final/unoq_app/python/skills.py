@@ -8,7 +8,9 @@ hands it four things:
   publish   publish(topic, text) -> None
   status_fn () -> str, the same text /status sends
 
-so the whole thing can be exercised on a laptop with fakes (see
+and, optionally, the phone camera (phone_vision.PhoneVision, for {part},
+remember_part, forget_part) and the web lookup (web_lookup.WebLookup, for
+{part_web} and for a second opinion when the phone isn't sure). The whole thing can be exercised on a laptop with fakes (see
 tests/test_offline.py).
 
 Live values in text/messages ({yaw}, {time}, ...) are filled in at the
@@ -21,6 +23,7 @@ import threading
 import time
 
 import matrix
+from phone_vision import NoCamera
 
 _PLACEHOLDER = re.compile(r"\{(\w+)\}")
 MAX_SHOWN_TEXT = 80      # ~10 s of scrolling at most
@@ -35,7 +38,9 @@ class SkillError(Exception):
     """A skill couldn't do its job; the message is said to the user."""
 
 
-ASK = "\x00ask:"   # marks a {part} that is a question, not an error
+ASK = "\x00ask:"         # marks a {part} that is a question, not an error
+LOOKUP = "\x00lookup:"   # marks a {part_web} failure: "I can't look it up: <why>."
+NO_WEB = "web lookup isn't set up on jim"
 
 
 def _with_article(name):
@@ -52,10 +57,11 @@ def _with_article(name):
 
 
 class Executor:
-    def __init__(self, display, imu, publish, status_fn, default_topic, vision=None):
+    def __init__(self, display, imu, publish, status_fn, default_topic, vision=None, web=None):
         self.display = display
         self.imu = imu
-        self.vision = vision           # vision.PartVision, or None if it couldn't start
+        self.vision = vision           # phone_vision.PhoneVision, or None
+        self.web = web                 # web_lookup.WebLookup, or None
         self.publish = publish
         self.status_fn = status_fn
         self.default_topic = default_topic
@@ -83,36 +89,102 @@ class Executor:
                 else:
                     values[n] = snap[n]
         if "known_parts" in names:
-            known = self.vision.known_parts() if self.vision else []
+            known = self.vision.known_parts(cancel=self._cancel) if self.vision else []
             values["known_parts"] = ", ".join(known) if known else "none yet (show me a part and tell me what it is)"
         if "part" in names:
             self._look(values, missing)
+        if "part_web" in names:
+            self._look_web(values, missing)
         for n in names - set(values) - set(missing):
             missing[n] = "I have no such sensor"
         return values, missing
 
+    def _web_ready(self):
+        try:
+            return self.web is not None and self.web.available()
+        except Exception:
+            return False
+
     def _look(self, values, missing):
         """Fill {part}. When jim isn't sure, it asks instead of guessing:
-        missing["part"] holds the question, and fill() sends that instead."""
+        missing["part"] holds the question, and fill() sends that instead.
+        If web lookup is set up, an unsure phone also sends its photo, and
+        the web's answer goes into the question as a hint."""
         if self.vision is None:
             missing["part"] = "my vision model isn't available"
             return
-        from vision import NoCamera
+        web = self._web_ready()
         try:
-            r = self.vision.identify()
+            r = self.vision.identify(photo="if_unsure" if web else "no", cancel=self._cancel)
         except NoCamera as e:
             missing["part"] = str(e)
             return
+        except Cancelled:
+            raise
         except Exception as e:
             missing["part"] = f"my camera or vision model failed ({e})"
             return
+        self._check()
         self.last_look = r
+        if r["how"] == "nothing" or not r["guesses"]:
+            missing["part"] = ASK + "I don't see a part. Hold it up to the phone camera, inside the square."
+            return
         if r["sure"]:
             values["part"] = _with_article(r["label"])
-        else:
-            g = [_with_article(x) for x in r["guesses"]]
-            ask = f"{g[0]} or {g[1]}" if len(g) > 1 else g[0]
-            missing["part"] = ASK + f"It looks like {ask}. What is it? Say \"this is a ...\" and I'll remember it."
+            return
+        g = [_with_article(x) for x in r["guesses"]]
+        question = f"It looks like {g[0]} or {g[1]}." if len(g) > 1 else f"It looks like {g[0]}."
+        if web and r.get("jpeg"):
+            try:
+                name = self.web.identify(r["jpeg"], hints=list(r["guesses"]), cancel=self._cancel)
+                if name:
+                    question += f" A web search says it's {_with_article(name)}."
+            except Exception as e:        # LookupFailed, or anything odd: just leave the hint out
+                print(f"[web] no hint: {e}", flush=True)
+            self._check()
+        missing["part"] = ASK + question + " What is it? Say \"this is a ...\" and I'll remember it."
+
+    def _look_web(self, values, missing):
+        """Fill {part_web} ("look it up"): a photo from the phone, named by a
+        web search. Any failure becomes "I can't look it up: <why>."."""
+        if not self._web_ready():
+            why = ""
+            if self.web is not None:
+                try:
+                    why = self.web.why_not()
+                except Exception:
+                    pass
+            missing["part_web"] = LOOKUP + (why or NO_WEB)
+            return
+        if self.vision is None:
+            missing["part_web"] = LOOKUP + "my vision model isn't available"
+            return
+        try:
+            r = self.vision.identify(photo="yes", cancel=self._cancel)
+        except NoCamera as e:
+            missing["part_web"] = LOOKUP + str(e)
+            return
+        except Cancelled:
+            raise
+        except Exception as e:
+            missing["part_web"] = LOOKUP + f"my camera failed ({e})"
+            return
+        self._check()
+        self.last_look = r
+        if not r.get("jpeg"):
+            missing["part_web"] = LOOKUP + "the phone didn't send a photo"
+            return
+        try:
+            name = self.web.identify(r["jpeg"], hints=list(r["guesses"]), cancel=self._cancel)
+        except Exception as e:            # web_lookup.LookupFailed: its message is the reason
+            self._check()
+            missing["part_web"] = LOOKUP + (str(e) or "the web search failed")
+            return
+        self._check()
+        if not name:
+            missing["part_web"] = LOOKUP + "the web search found nothing"
+            return
+        values["part_web"] = _with_article(name)
 
     def fill(self, text, limit, short=False):
         """Fill live values, then cap the length: {status} alone can be
@@ -130,8 +202,15 @@ class Executor:
                 ask = missing.get("part", "")
                 if ask.startswith(ASK):          # not an error: jim is asking about the part
                     return ("??" if short else "I'm not sure. " + ask[len(ASK):])[:limit]
+                failed = missing.get("part_web", "")
+                if failed.startswith(LOOKUP):    # its own sentence, said as is
+                    return ("no web" if short else f"I can't look it up: {failed[len(LOOKUP):]}.")[:limit]
                 if short:
                     return "no " + " ".join(sorted(missing))
+                if "part" in missing:
+                    # The camera is the thing to fix; keep its sentence whole so
+                    # the page recognises it ("I can't read part: the phone camera is off ...").
+                    return f"I can't read part: {missing['part']}."[:limit]
                 why = "; ".join(sorted(set(missing.values())))
                 return f"I can't read {' and '.join(sorted(missing))}: {why}."[:limit]
             text = _PLACEHOLDER.sub(lambda m: str(values[m.group(1)]), text)
@@ -143,9 +222,8 @@ class Executor:
             raise Cancelled()
 
     def _check(self):
-        """Call after anything slow that can't be interrupted (a camera look in
-        fill(), ~1-2 s), so a /stop during it isn't undone by drawing or
-        sending afterwards."""
+        """Call after anything slow (a phone look or a web lookup in fill()),
+        so a /stop during it isn't undone by drawing or sending afterwards."""
         if self._cancel.is_set():
             raise Cancelled()
 
@@ -200,16 +278,20 @@ class Executor:
         if skill == "remember_part":
             if self.vision is None:
                 raise SkillError("my vision model isn't available")
-            from vision import NoCamera
             try:
-                n = self.vision.remember(step["name"])
+                n = self.vision.remember(step["name"], cancel=self._cancel)
             except NoCamera as e:
                 raise SkillError(f"I can't see the part: {e}")
+            self._check()
             msg = f"Got it: that's {_with_article(step['name'])}. I have {n} photo(s) of it now."
             self.publish(self.default_topic, msg)
             return msg
         if skill == "forget_part":
-            n = self.vision.forget(step["name"]) if self.vision else 0
+            try:
+                n = self.vision.forget(step["name"], cancel=self._cancel) if self.vision else 0
+            except NoCamera as e:
+                raise SkillError(f"I can't see the part: {e}")
+            self._check()
             msg = (f"Forgot {step['name']} ({n} photos)." if n
                    else f"I didn't know a part called {step['name']}.")
             self.publish(self.default_topic, msg)

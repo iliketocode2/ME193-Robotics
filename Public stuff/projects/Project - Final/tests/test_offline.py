@@ -2,8 +2,10 @@
 
     my_env/Scripts/python "Public stuff/projects/Project - Final/tests/test_offline.py"
 
-Covers the rule planner (milestone 1), plan validation, and the executor
-with a fake display / IMU / MQTT.
+Covers the rule planner (milestone 1), plan validation, the executor with a
+fake display / IMU / MQTT, and the phone camera protocol with a fake Jim
+Remote page. The eye_crypto tests need the cryptography package and are
+skipped without it.
 """
 
 import sys
@@ -170,35 +172,73 @@ try:
 except skills.Cancelled:
     check("executor: pre-set cancel stops the plan", disp.shown, [])
 
-# --- vision skills with a fake PartVision ------------------------------------------------
-import vision as vision_mod  # noqa: E402  (needs numpy only at import time)
+# --- vision skills with a fake phone camera ---------------------------------------------
+import base64  # noqa: E402
+import json  # noqa: E402
+import re  # noqa: E402
+import time  # noqa: E402
+
+import eye_crypto  # noqa: E402
+import phone_vision  # noqa: E402
+from phone_vision import NoCamera  # noqa: E402
 
 
 class FakeVision:
+    """Stands in for phone_vision.PhoneVision inside the executor."""
+
     def __init__(self, result=None, error=None):
         self.result, self.error, self.taught = result, error, []
 
-    def identify(self):
+    def identify(self, photo="no", **kw):
         if self.error:
             raise self.error
-        return self.result
+        return dict({"how": "by name", "jpeg": None, "score": 0.1}, **self.result)
 
-    def remember(self, name):
+    def remember(self, name, **kw):
         if self.error:
             raise self.error
         self.taught.append(name)
         return 4
 
-    def forget(self, name):
+    def forget(self, name, **kw):
         return 4 if name in self.taught else 0
 
-    def known_parts(self):
+    def known_parts(self, **kw):
         return sorted(set(self.taught))
 
 
-def run_with(vis, steps):
+class LookupFailed(Exception):
+    """Same shape as web_lookup.LookupFailed (skills.py doesn't import web_lookup)."""
+
+
+class FakeWeb:
+    """Stands in for web_lookup.WebLookup."""
+
+    def __init__(self, answer="MPU-6050 breakout", error=None, ready=True, why="", on_call=None):
+        self.answer, self.error, self.ready, self.why, self.on_call = answer, error, ready, why, on_call
+        self.calls = []
+
+    def available(self):
+        return self.ready
+
+    def why_not(self):
+        return self.why
+
+    def identify(self, jpeg_bytes, hints=(), cancel=None):
+        self.calls.append((jpeg_bytes, tuple(hints)))
+        if self.on_call:
+            self.on_call()
+        if self.error:
+            raise self.error
+        return self.answer
+
+    def describe(self):
+        return "Web lookup: fake"
+
+
+def run_with(vis, steps, web=None, cancel=None):
     out = []
-    Executor(disp, FakeImu(None), lambda t, m: out.append(m), lambda: "fine", "r", vis).run(steps)
+    Executor(disp, FakeImu(None), lambda t, m: out.append(m), lambda: "fine", "r", vis, web).run(steps, cancel)
     return out
 
 
@@ -210,9 +250,9 @@ got = run_with(FakeVision({"sure": False, "label": "IMU board", "guesses": ["IMU
 check("vision: unsure -> asks with its two guesses instead of guessing",
       got[0].startswith("I'm not sure. It looks like an IMU board or an ESP32 board. What is it?"), True)
 check("vision: no camera -> says so",
-      run_with(FakeVision(error=vision_mod.NoCamera("no camera is connected")), ask),
-      ["I can't read part: no camera is connected."])
-check("vision: no vision model at all -> says so",
+      run_with(FakeVision(error=NoCamera("the phone camera is off (tap Camera in Jim Remote)")), ask),
+      ["I can't read part: the phone camera is off (tap Camera in Jim Remote)."])
+check("vision: no vision at all -> says so",
       run_with(None, ask), ["I can't read part: my vision model isn't available."])
 fv = FakeVision()
 check("vision: remember_part confirms out loud",
@@ -222,13 +262,278 @@ check("vision: {known_parts} lists taught parts",
       run_with(fv, [{"skill": "send_message", "topic": "", "message": "I know: {known_parts}"}]),
       ["I know: HC-SR04 sensor"])
 try:
-    run_with(FakeVision(error=vision_mod.NoCamera("no camera is connected")),
+    run_with(FakeVision(error=NoCamera("the phone camera is off (tap Camera in Jim Remote)")),
              [{"skill": "remember_part", "name": "servo"}])
     check("vision: remember with no camera raises SkillError", "no error", "SkillError")
 except skills.SkillError as e:
-    check("vision: remember with no camera raises SkillError", str(e), "I can't see the part: no camera is connected")
-check("vision: camera picker skips the board's video encoder/decoder",
-      all("venus" not in n for n in map(str, vision_mod._video_numbers())), True)
+    check("vision: remember with no camera raises SkillError", str(e),
+          "I can't see the part: the phone camera is off (tap Camera in Jim Remote)")
+
+
+# --- PhoneVision against a fake Jim Remote page (Plain codec: JSON, no crypto) ----------
+class FakePhone:
+    """The page at the other end of MQTT. answer(request) returns the fields
+    to add to the response, or None to stay silent. Answers arrive on another
+    thread after `delay`, like paho's network thread."""
+
+    def __init__(self, answer, delay=0.05, known=("servo motor",)):
+        self.answer, self.delay, self.known = answer, delay, list(known)
+        self.requests = []
+        self.pv = None
+        self.wrong_id = False
+
+    def publish(self, topic, payload):
+        req = json.loads(payload)
+        self.requests.append((topic, req))
+        fields = self.answer(req)
+        if fields is None:
+            return
+        resp = {"v": 1, "id": "0" * 16 if self.wrong_id else req["id"], "t": int(time.time() * 1000),
+                "ok": True, "err": None, "known": self.known}
+        resp.update(fields)
+        threading.Timer(self.delay, self.pv.on_response, [json.dumps(resp).encode()]).start()
+
+
+def make_phone(answer, delay=0.05, **kw):
+    fp = FakePhone(answer, delay)
+    fp.pv = phone_vision.PhoneVision(fp.publish, "eye/req", "eye/res", "secret",
+                                     codec=eye_crypto.PlainCodec(), **kw)
+    return fp, fp.pv
+
+
+JPEG = b"\xff\xd8 not really a jpeg \xff\xd9"
+SURE = {"sure": True, "label": "servo motor", "guesses": ["servo motor", "DC motor"], "how": "taught", "score": 0.91}
+UNSURE = {"sure": False, "label": "IMU board", "guesses": ["IMU board", "ESP32 board"], "how": "by name", "score": 0.01}
+NOTHING = {"sure": False, "label": "", "guesses": [], "how": "nothing", "score": 0.0}
+
+
+def look_answer(fields):
+    """A page that answers looks with fields, adding the photo the way the contract says."""
+    def answer(req):
+        if req["op"] != "look":
+            return {}
+        out = dict(fields)
+        if req["photo"] == "yes" or (req["photo"] == "if_unsure" and not fields["sure"]):
+            out["jpeg"] = base64.b64encode(JPEG).decode()
+        return out
+    return answer
+
+
+fp, pv = make_phone(look_answer(SURE))
+check("phone: sure look", run_with(pv, ask), ["That is a servo motor."])
+topic, req = fp.requests[0]
+check("phone: request follows the contract",
+      (topic, req["v"], req["op"], req["photo"], bool(re.fullmatch(r"[0-9a-f]{16}", req["id"])),
+       abs(req["t"] / 1000 - time.time()) < 5, "name" in req),
+      ("eye/req", 1, "look", "no", True, True, False))
+check("phone: last_look and known kept", (pv.last_look["label"], pv.known), ("servo motor", ["servo motor"]))
+
+fp, pv = make_phone(look_answer(UNSURE))
+check("phone: unsure -> asks (no web)", run_with(pv, ask),
+      ["I'm not sure. It looks like an IMU board or an ESP32 board. What is it? "
+       "Say \"this is a ...\" and I'll remember it."])
+fp, pv = make_phone(look_answer(NOTHING))
+check("phone: nothing in view -> says so", run_with(pv, ask),
+      ["I'm not sure. I don't see a part. Hold it up to the phone camera, inside the square."])
+
+for err, said in [("camera_off", "the phone camera is off (tap Camera in Jim Remote)"),
+                  ("model_loading", "the phone's vision model is still loading"),
+                  ("model_failed", "the phone's vision model failed to load")]:
+    fp, pv = make_phone(lambda req, err=err: {"ok": False, "err": err})
+    check(f"phone: err {err}", run_with(pv, ask), [f"I can't read part: {said}."])
+
+TIMEOUT_SAID = ["I can't read part: the phone camera isn't answering (open Jim Remote and tap Camera)."]
+fp, pv = make_phone(lambda req: None, look_s=0.2)
+t0 = time.monotonic()
+got = run_with(pv, ask)
+check("phone: no answer -> timeout sentence", (got, time.monotonic() - t0 < 1.0), (TIMEOUT_SAID, True))
+
+fp, pv = make_phone(look_answer(SURE), look_s=0.3)
+fp.wrong_id = True
+check("phone: answer with a stranger's id is ignored", run_with(pv, ask), TIMEOUT_SAID)
+fp, pv = make_phone(look_answer(SURE), delay=0.5, look_s=0.2)
+check("phone: late answer -> timeout", run_with(pv, ask), TIMEOUT_SAID)
+time.sleep(0.5)                       # the late answer lands now: ignored, no exception
+check("phone: late answer counted as ignored", pv.ignored >= 1, True)
+pv.on_response(b"\x00garbage")        # never raises (it runs on paho's thread)
+pv.on_response(b'{"id": 5}')
+check("phone: garbage answers ignored quietly", pv.ignored >= 3, True)
+
+nokey = phone_vision.PhoneVision(lambda t, p: None, "eye/req", "eye/res", None)
+check("phone: no camera key", run_with(nokey, ask),
+      ["I can't read part: the phone camera isn't set up (no camera key on jim)."])
+check("phone: no camera key, describe", "no camera key" in nokey.describe(), True)
+
+# /stop in the middle of a look: Cancelled within 0.3 s, the phone is told, nothing sent.
+fp, pv = make_phone(lambda req: None)        # the phone never answers; look_s is the real 4 s
+ev = threading.Event()
+threading.Timer(0.1, ev.set).start()
+out = []
+t0 = time.monotonic()
+try:
+    Executor(disp, FakeImu(None), lambda t, m: out.append(m), lambda: "fine", "r", pv).run(ask, ev)
+    check("phone: /stop mid-look -> Cancelled", "finished", "Cancelled")
+except skills.Cancelled:
+    took = time.monotonic() - t0 - 0.1
+    check("phone: /stop mid-look -> Cancelled within 0.3 s", took < 0.3, True)
+check("phone: /stop sends op cancel for the look",
+      [(r["op"], r.get("target")) for _, r in fp.requests],
+      [("look", None), ("cancel", fp.requests[0][1]["id"])])
+check("phone: /stop -> nothing published", out, [])
+
+# /stop while the web lookup runs: nothing is published after it either.
+fp, pv = make_phone(look_answer(UNSURE))
+ev = threading.Event()
+web = FakeWeb(error=LookupFailed("stopped"), on_call=ev.set)
+out = []
+try:
+    Executor(disp, FakeImu(None), lambda t, m: out.append(m), lambda: "fine", "r", pv, web).run(ask, ev)
+    check("phone: /stop during web lookup -> Cancelled", "finished", "Cancelled")
+except skills.Cancelled:
+    check("phone: /stop during web lookup -> Cancelled, nothing sent", out, [])
+
+fp, pv = make_phone(lambda req: {"count": 3} if req["op"] == "teach" else {})
+check("phone: teach count", run_with(pv, [{"skill": "remember_part", "name": "servo motor"}]),
+      ["Got it: that's a servo motor. I have 3 photo(s) of it now."])
+check("phone: teach request carries the name", (fp.requests[0][1]["op"], fp.requests[0][1]["name"]),
+      ("teach", "servo motor"))
+fp, pv = make_phone(lambda req: {"removed": 3} if req["op"] == "forget" else {})
+check("phone: forget", run_with(pv, [{"skill": "forget_part", "name": "servo motor"}]),
+      ["Forgot servo motor (3 photos)."])
+fp, pv = make_phone(lambda req: {"ok": False, "err": "camera_off"}, teach_s=0.2)
+try:
+    run_with(pv, [{"skill": "remember_part", "name": "servo"}])
+    check("phone: teach with camera off -> SkillError", "no error", "SkillError")
+except skills.SkillError as e:
+    check("phone: teach with camera off -> SkillError", str(e),
+          "I can't see the part: the phone camera is off (tap Camera in Jim Remote)")
+
+state = {"silent": False}
+fp, pv = make_phone(lambda req: None if state["silent"] else {}, list_s=0.2)
+check("phone: known_parts asks the phone", pv.known_parts(), ["servo motor"])
+state["silent"] = True
+check("phone: known_parts falls back to the last list", pv.known_parts(), ["servo motor"])
+
+# Unsure + web lookup: the phone sends its photo, the web's name goes into the question.
+fp, pv = make_phone(look_answer(UNSURE))
+web = FakeWeb("MPU-6050 breakout")
+check("phone+web: unsure -> question with the web's answer", run_with(pv, ask, web),
+      ["I'm not sure. It looks like an IMU board or an ESP32 board. A web search says it's an MPU-6050 "
+       "breakout. What is it? Say \"this is a ...\" and I'll remember it."])
+check("phone+web: asked for a photo only if unsure, sent it on with the guesses",
+      (fp.requests[0][1]["photo"], web.calls), ("if_unsure", [(JPEG, ("IMU board", "ESP32 board"))]))
+fp, pv = make_phone(look_answer(UNSURE))
+check("phone+web: lookup fails -> plain question",
+      run_with(pv, ask, FakeWeb(error=LookupFailed("the web search timed out"))),
+      ["I'm not sure. It looks like an IMU board or an ESP32 board. What is it? "
+       "Say \"this is a ...\" and I'll remember it."])
+fp, pv = make_phone(look_answer(SURE))
+web = FakeWeb()
+check("phone+web: sure -> no lookup", (run_with(pv, ask, web), web.calls), (["That is a servo motor."], []))
+
+# {part_web}: "look it up" (strict rule) -> photo -> web search.
+look_up = planner.validate(planner.RulePlanner().plan("look it up", strict=True)[0])
+fp, pv = make_phone(look_answer(SURE))
+check("part_web: ok", run_with(pv, look_up, FakeWeb("SG90 micro servo")),
+      ["A web search says that's an SG90 micro servo."])
+check("part_web: always asks for the photo", fp.requests[0][1]["photo"], "yes")
+check("part_web: no web key",
+      run_with(make_phone(look_answer(SURE))[1], look_up,
+               FakeWeb(ready=False, why="web lookup isn't set up on jim")),
+      ["I can't look it up: web lookup isn't set up on jim."])
+try:
+    import tempfile as _tf  # noqa: E402
+    import web_lookup  # noqa: E402
+    real_web = web_lookup.WebLookup(_tf.mkdtemp())     # no key file here: unavailable
+except ImportError:
+    real_web = None
+if real_web is not None:
+    check("part_web: real WebLookup without a key",
+          run_with(make_phone(look_answer(SURE))[1], look_up, real_web),
+          ["I can't look it up: web lookup isn't set up on jim."])
+    fp, pv = make_phone(look_answer(UNSURE))
+    check("phone+real WebLookup without a key: no photo asked for", (run_with(pv, ask, real_web)[0][:31],
+          fp.requests[0][1]["photo"]), ("I'm not sure. It looks like an ", "no"))
+check("part_web: no web module", run_with(make_phone(look_answer(SURE))[1], look_up, None),
+      ["I can't look it up: web lookup isn't set up on jim."])
+check("part_web: rate limited",
+      run_with(make_phone(look_answer(SURE))[1], look_up,
+               FakeWeb(error=LookupFailed("too many lookups; try again in a minute"))),
+      ["I can't look it up: too many lookups; try again in a minute."])
+check("part_web: phone camera off",
+      run_with(make_phone(lambda req: {"ok": False, "err": "camera_off"})[1], look_up, FakeWeb()),
+      ["I can't look it up: the phone camera is off (tap Camera in Jim Remote)."])
+
+# --- the "look it up" strict rule, and the frozen v4 prompt ------------------------------
+for cmd in ["look it up", "hey jim, what exactly is this?", "can you google this part please",
+            "look it up online", "search the web for it"]:
+    check(f"strict rule: {cmd!r} -> web lookup",
+          planner.RulePlanner().plan(cmd, strict=True)[0]["steps"],
+          [{"skill": "send_message", "topic": "", "message": "A web search says that's {part_web}."}])
+check("strict rule: 'look it up and dance' is left to the LLM",
+      planner.RulePlanner().plan("look it up and dance", strict=True)[0]["steps"][0]["skill"], "refuse")
+check("strict rule: plain 'what is this?' is left to the LLM",
+      planner.RulePlanner().plan("what is this?", strict=True)[0]["steps"][0]["skill"], "refuse")
+
+import hashlib  # noqa: E402
+# Computed before the phone camera work. If this fails, the v4 prompt (or its
+# few-shots) changed: that needs a new PROMPT_VERSION, not a new hash here.
+V4_PROMPT_SHA256 = "a4abc061429da6b11e4774644f1e2a6df23dd3855f215fb45fad522877dad235"
+check("planner: v4 prompt byte-identical",
+      hashlib.sha256(json.dumps(planner.chat_messages("x", "v4")).encode()).hexdigest(), V4_PROMPT_SHA256)
+check("planner: {part_web} is a live value but not in the v4 prompt",
+      ("part_web" in planner.PLACEHOLDERS, "part_web" in planner.PROMPT_PLACEHOLDERS["v4"]), (True, False))
+
+# main.py can't be imported on a laptop (arduino.app_utils), so read its source.
+MAIN_SRC = (Path(__file__).resolve().parent.parent / "unoq_app" / "python" / "main.py").read_text(encoding="utf-8")
+forbidden_line = re.search(r"^FORBIDDEN_TOPICS = \{(.*)\}$", MAIN_SRC, re.M).group(1)
+check("main: eye topics are forbidden, cam topics gone",
+      ("TOPIC_EYE_REQ" in forbidden_line, "TOPIC_EYE_RES" in forbidden_line, "TOPIC_CAM" in MAIN_SRC,
+       'f"ME193/q/{NAME}/eye/req"' in MAIN_SRC, 'f"ME193/q/{NAME}/eye/res"' in MAIN_SRC),
+      (True, True, False, True, True))
+try:
+    planner.validate({"steps": [{"skill": "send_message", "topic": "ME193/q/will/eye/req", "message": "x"}]},
+                     {"ME193/q/will/eye/req", "ME193/q/will/eye/res"})
+    check("validate rejects the eye topic", "accepted", "PlanError")
+except planner.PlanError:
+    check("validate rejects the eye topic", "PlanError", "PlanError")
+
+# --- eye_crypto (AES-GCM); skipped where the cryptography package isn't installed --------
+try:
+    import cryptography  # noqa: F401,E402
+except ImportError:
+    cryptography = None
+if cryptography is None:
+    print("skip eye_crypto tests (no cryptography package here; run with the scratch venv)")
+else:
+    T_REQ = "ME193/q/will/eye/req"
+    key = eye_crypto.derive_key("test-cam-key")
+    check("crypto: HKDF key (known value, the page must derive the same)", key.hex(),
+          "3f0e7ae7d6c2add43f5a1852e6323d8cb6259d167989b22e6c4c6c744240adee")
+    sealed = eye_crypto.seal(key, T_REQ, {"op": "look"}, iv=bytes(range(12)))
+    check("crypto: sealed message (known value)", sealed.hex(),
+          "000102030405060708090a0bc0757db5d963cf15c0cba891b5f58ecb46ad63ac7b23d932e5de43b5ed")
+    check("crypto: round trip", eye_crypto.open_sealed(key, T_REQ, sealed), {"op": "look"})
+    for name, args in [("tampered", (key, T_REQ, sealed[:-1] + bytes([sealed[-1] ^ 1]))),
+                       ("wrong topic (AAD)", (key, "ME193/q/will/eye/res", sealed)),
+                       ("wrong key", (eye_crypto.derive_key("other"), T_REQ, sealed)),
+                       ("too short", (key, T_REQ, b"\x00" * 10))]:
+        try:
+            eye_crypto.open_sealed(*args)
+            check(f"crypto: {name} -> ValueError", "opened", "ValueError")
+        except ValueError:
+            check(f"crypto: {name} -> ValueError", "ValueError", "ValueError")
+    # The whole look through the real codec.
+    box = {}
+
+    def aes_phone(topic, payload):
+        req = eye_crypto.open_sealed(key, topic, payload)
+        resp = dict(SURE, v=1, id=req["id"], t=int(time.time() * 1000), ok=True, err=None, known=[])
+        threading.Timer(0.05, box["pv"].on_response,
+                        [eye_crypto.seal(key, "ME193/q/will/eye/res", resp)]).start()
+    box["pv"] = phone_vision.PhoneVision(aes_phone, T_REQ, "ME193/q/will/eye/res", "test-cam-key")
+    check("crypto: a look through AES-GCM", run_with(box["pv"], ask), ["That is a servo motor."])
+
 check("planner v4: name cleanup",
       planner.validate({"steps": [{"skill": "remember_part", "name": ' "servo motor". '}]}),
       [{"skill": "remember_part", "name": "servo motor"}])
@@ -269,10 +574,7 @@ def fake_submit(text):
     return w
 
 
-srv = ask_server.start(fake_submit, lambda t: f"status for {t}", port=0,
-                       routes={"/labels": lambda q: (200, {"labels": ["servo motor"]}),
-                               "/snap": lambda q: (200, {"top3": [q.get("label")]}) if q.get("label")
-                               else (400, {"error": "add ?label=..."})})
+srv = ask_server.start(fake_submit, lambda t: f"status for {t}", port=0)
 base = f"http://127.0.0.1:{srv.server_address[1]}"
 
 
@@ -295,9 +597,6 @@ check("ask: empty -> 'didn't catch that'", http("/ask?text="), (400, "I didn't c
 check("ask: full queue -> says so", http("/ask?text=busy%20please"),
       (200, "I'm busy with 5 commands already; try again soon."))
 check("ask: health", http("/health"), (200, "ok"))
-check("ask: extra route /labels (JSON)", http("/labels"), (200, '{"labels": ["servo motor"]}'))
-check("ask: /snap passes the query through", http("/snap?label=ESP32%20board"), (200, '{"top3": ["ESP32 board"]}'))
-check("ask: /snap without a label -> 400", http("/snap")[0], 400)
 srv.shutdown()
 
 # --- strict rules + plan cache ----------------------------------------------------------
@@ -330,6 +629,53 @@ check("cache: another model starts empty", c3.get("what am I holding"), None)
 c1.put("clear it", [{"skill": "clear_display"}])
 check("cache: oldest entry dropped past max_entries", c1.get("write HI on the matrix") is not None and len(c1.plans), 2)
 check("cache: clear", (c1.clear(), c1.get("clear it")), (2, None))
+
+# --- review fixes ---------------------------------------------------------------------
+# Two pages: a stray tab with Camera off answers camera_off at once, the real phone
+# answers ok a bit later. The real answer must win.
+class TwoPages(FakePhone):
+    def publish(self, topic, payload):
+        req = json.loads(payload)
+        self.requests.append((topic, req))
+        if req["op"] != "look":
+            return
+        base = {"v": 1, "id": req["id"], "t": int(time.time() * 1000), "known": self.known}
+        stray = dict(base, ok=False, err="camera_off")
+        real = dict(base, ok=True, err=None, **SURE)
+        threading.Timer(0.02, self.pv.on_response, [json.dumps(stray).encode()]).start()
+        threading.Timer(0.6, self.pv.on_response, [json.dumps(real).encode()]).start()
+
+
+tp = TwoPages(None)
+tp.pv = phone_vision.PhoneVision(tp.publish, "eye/req", "eye/res", "secret", codec=eye_crypto.PlainCodec())
+check("a stray camera-off tab doesn't beat the real phone", tp.pv.identify()["label"], "servo motor")
+fp, pv = make_phone(lambda req: {"ok": False, "err": "camera_off"})
+t0 = time.monotonic()
+try:
+    pv.identify()
+    got = "no error"
+except phone_vision.NoCamera as e:
+    got = str(e)
+took = time.monotonic() - t0
+check("only an error answer: said after the grace period, well before the timeout",
+      (got, phone_vision.ERROR_GRACE_S - 0.1 <= took < phone_vision.ERROR_GRACE_S + 1.0),
+      ("the phone camera is off (tap Camera in Jim Remote)", True))
+
+check("camera off + another missing value: the camera sentence is kept whole (page regex)",
+      run_with(FakeVision(error=NoCamera("the phone camera is off (tap Camera in Jim Remote)")),
+               [{"skill": "send_message", "topic": "", "message": "{part} at {yaw}"}]),
+      ["I can't read part: the phone camera is off (tap Camera in Jim Remote)."])
+for label, plan in [
+        ("quoted {part_web} on the matrix", {"steps": [{"skill": "show_text", "text": "{part_web}"}]}),
+        ("{part_web} in another message", {"steps": [{"skill": "send_message", "topic": "x", "message": "it is {part_web}"}]})]:
+    try:
+        planner.validate(plan)
+        check(f"validate refuses {label}", "accepted", "PlanError")
+    except planner.PlanError:
+        check(f"validate refuses {label}", "PlanError", "PlanError")
+check("validate keeps the look-it-up rule's own step",
+      planner.validate({"steps": [{"skill": "send_message", "topic": "", "message": planner.WEB_MESSAGE}]})[0]["message"],
+      planner.WEB_MESSAGE)
 
 # --- matrix ---------------------------------------------------------------------------
 check("matrix: 'Hi' fits without scrolling", matrix.TextScene("Hi").scrolls, False)

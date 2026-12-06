@@ -29,10 +29,15 @@ import urllib.request
 ICONS = ["heart", "smile", "sad", "check", "x",
          "arrow_up", "arrow_down", "arrow_left", "arrow_right"]
 # Live values. v1-v3 prompts were written (and benchmarked) with the first
-# list; v4 adds what the camera sees.
+# list; v4 adds what the camera sees. PLACEHOLDERS_V4 is frozen: it is part
+# of the v4 prompt text, and changing that text would mean a new prompt
+# version (and an empty plan cache).
 PLACEHOLDERS_V1 = ["yaw", "pitch", "roll", "temperature", "accel", "gyro",
                    "time", "date", "status"]
-PLACEHOLDERS = PLACEHOLDERS_V1 + ["part", "known_parts"]
+PLACEHOLDERS_V4 = PLACEHOLDERS_V1 + ["part", "known_parts"]
+# Everything jim can fill in. {part_web} (the photo named by a web search)
+# only comes from a strict rule ("look it up"), never from the LLM.
+PLACEHOLDERS = PLACEHOLDERS_V4 + ["part_web"]
 MAX_NAME = 40
 MAX_STEPS = 6
 MAX_WAIT_S = 30
@@ -163,7 +168,7 @@ SYSTEM_PROMPT_V4 = f"""You plan commands for "jim", an Arduino UNO Q robot. Turn
 - remember_part {{name}}: the user tells you what part they are holding up to the camera; remember it under that name.
 - forget_part {{name}}: forget a part the user taught you.
 - refuse {{reason}}: use it ALONE when any part of the command needs something jim does not have.
-jim can only sense these live values, which are filled in when the step runs: {" ".join("{" + p + "}" for p in PLACEHOLDERS)}. yaw, pitch and roll are in degrees, temperature is the board's own temperature in C. {{part}} is the name of the part being held in front of jim's camera. {{known_parts}} lists the parts the user has taught jim.
+jim can only sense these live values, which are filled in when the step runs: {" ".join("{" + p + "}" for p in PLACEHOLDERS_V4)}. yaw, pitch and roll are in degrees, temperature is the board's own temperature in C. {{part}} is the name of the part being held in front of jim's camera. {{known_parts}} lists the parts the user has taught jim.
 jim does NOT have: motors or wheels, a speaker, colors (the matrix has one color and fixed brightness), sensors for humidity, light, sound or distance, or the internet. jim's camera only recognises which part is held up to it; it cannot count things, read text or judge colors. jim does not know facts, news, weather or trivia, and has no opinions.
 Rules:
 1. If any part of the command needs something jim does not have, or asks a question that none of the live values answer, use refuse alone.
@@ -181,7 +186,7 @@ FEW_SHOT_V4 = FEW_SHOT_V2 + [
 # v3 = v2's prompt with the looser icon grammar and repair_placeholders().
 PROMPTS = {"v1": (SYSTEM_PROMPT_V1, FEW_SHOT_V1), "v2": (SYSTEM_PROMPT_V2, FEW_SHOT_V2),
            "v3": (SYSTEM_PROMPT_V2, FEW_SHOT_V2), "v4": (SYSTEM_PROMPT_V4, FEW_SHOT_V4)}
-PROMPT_PLACEHOLDERS = {"v1": PLACEHOLDERS_V1, "v2": PLACEHOLDERS_V1, "v3": PLACEHOLDERS_V1, "v4": PLACEHOLDERS}
+PROMPT_PLACEHOLDERS = {"v1": PLACEHOLDERS_V1, "v2": PLACEHOLDERS_V1, "v3": PLACEHOLDERS_V1, "v4": PLACEHOLDERS_V4}
 
 
 _ARTICLES = {"a", "an", "the", "my", "your", "this", "it", "is"}
@@ -302,6 +307,12 @@ def validate(plan, forbidden_topics=()):
             step["name"] = name[:MAX_NAME]
         elif skill == "refuse":
             step["reason"] = str(raw.get("reason", "")).strip() or "I can't do that."
+        # {part_web} sends a photo to a web service, so it is only allowed in
+        # the exact step the "look it up" rule makes, never in quoted text or
+        # LLM output ("type \"{part_web}\" on the matrix" would otherwise do it).
+        if "{part_web}" in step.get("text", "") + step.get("message", ""):
+            if not (skill == "send_message" and step["message"] == WEB_MESSAGE):
+                raise PlanError('I only search the web when you ask me to "look it up"')
         out.append(step)
     refusals = [s for s in out if s["skill"] == "refuse"]
     if refusals:
@@ -318,7 +329,18 @@ _SHOW_VERB = r"(?:type|write|show|display|put|print|scroll|spell)"
 _MATRIX = r"(?:the\s+)?(?:led\s+)?(?:matrix|display|screen|leds?)"
 
 _LOOSE = "loose"
+_WEB = "web"
 _RULES = [
+    # "look it up", "google this part", "what exactly is this?": the phone's
+    # photo, named by a web search. Strict, so it runs instantly; anything
+    # else in the command ("look it up and dance") leaves it to the LLM.
+    ("send_message", _WEB, re.compile(
+        r"\b(?:look\s+(?:it|this|that)\s+up(?:\s+online)?"
+        r"|look\s+up\s+(?:it|this|that)(?:\s+(?:part|thing))?"
+        r"|google\s+(?:it|this|that)(?:\s+(?:part|thing))?"
+        r"|search\s+(?:online\s+|the\s+web\s+)?for\s+(?:it|this|that)"
+        r"|what\s+exactly\s+is\s+(?:it|this|that)(?:\s+(?:part|thing))?)\b",
+        re.I)),
     # show_text: quoted text ('type "Hi" on the LED matrix')
     ("show_text", None, re.compile(
         _SHOW_VERB + r"\s+(?:the\s+(?:word|text|message)\s+)?[" + _Q_OPEN + r"](?P<text>[^" + _Q_CLOSE + r"]+)[" + _Q_CLOSE + r"]"
@@ -360,7 +382,9 @@ class RulePlanner:
                     continue
                 taken.append((m.start(), m.end()))
                 step = {"skill": skill}
-                if skill == "show_text":
+                if flag == _WEB:
+                    step.update(topic="", message=WEB_MESSAGE)
+                elif skill == "show_text":
                     step["text"] = m.group("text").strip()
                 elif skill == "send_message":
                     gd = m.groupdict()
@@ -384,6 +408,8 @@ class RulePlanner:
                                f"reply commands{why}."}]}, {"ms": ms}
         return {"steps": steps}, {"ms": ms}
 
+
+WEB_MESSAGE = "A web search says that's {part_web}."
 
 _FILLER = set("""a an the and then also after that finally first next now please pls can could would
 you jim hey hi ok okay i want to me for it on""".split())

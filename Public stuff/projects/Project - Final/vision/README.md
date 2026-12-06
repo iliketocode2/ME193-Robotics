@@ -1,23 +1,138 @@
 # Part recognition: "Hey jim, what am I holding?"
 
-jim recognises parts held up to a USB webcam with **MobileCLIP-S2**, running
-on the UNO Q's CPU through ONNX Runtime, inside the app's container. It knows
-parts two ways:
+jim recognises the part you hold up to **the iPhone's camera**. The phone runs
+**MobileCLIP-S0** (fp32) in Safari through
+[transformers.js](https://huggingface.co/docs/transformers.js), and the board
+asks it for an answer over MQTT. When the phone isn't sure, the board can send
+the photo to **Gemini with Google Search** to get a specific name.
 
-- **By name, with no training.** CLIP-style models map images and text into
-  the same space. jim compares the camera frame with the text embeddings of
-  every part in [parts.py](parts.py) ("a hobby servo motor", "a LEGO
-  Education SPIKE motor", ...). Adding a part = adding a line.
-- **By example.** "This is my HC-SR04 sensor" stores the image embeddings of
-  a few frames under that name, in `/app/data/part_memory.npz` on the board,
-  which redeploys never touch. jim compares against those first. Every
-  taught frame is also saved as a JPEG, so teaching jim builds our own
-  labelled dataset.
+The first version used a USB webcam on the board with MobileCLIP-S2. Its
+benchmark is kept below as history, because it is how the models were chosen.
 
-When jim isn't sure, it asks: "I'm not sure. It looks like an IMU board or an
-ESP32 board. What is it? Say "this is a ..." and I'll remember it."
+> [!NOTE]
+> The phone side has not been tested on a real iPhone yet. Everything marked
+> "untested" below still needs that test.
 
-## Model comparison (measured on jim)
+## How it works now
+
+```
+ iPhone, Jim Remote page (Safari)                       UNO Q "jim"
+ ────────────────────────────────                       ──────────────────────────────
+ rear camera ─► centre square ─► 256x256 canvas          "what am I holding?"
+                  │                                         │
+                  ▼                                         ▼
+       MobileCLIP-S0 vision, fp32, WASM          phone_vision.py: {"op":"look", ...}
+       (transformers.js 4.3.2, 45.5 MB)            sealed with AES-GCM
+                  │                                         │
+       compare with  ─ taught examples (IndexedDB)          │
+                     ─ text embeddings of 26 parts     ME193/q/will/eye/req
+                       + "not a part" labels  ◄──── test.mosquitto.org ◄──┘
+                  │
+       {"sure", "label", "guesses", "how", [jpeg]} ──► ME193/q/will/eye/res ──► board
+                                                                               │
+                                                     not sure + photo + key?   ▼
+                                                     web_lookup.py ─► Gemini 2.5 Flash-Lite
+                                                                      + Google Search
+```
+
+- **The phone does the vision.** The page takes the centre square of the rear
+  camera's video, draws it onto a 256x256 canvas (the model's input size, so the
+  processor doesn't resize again), and embeds it with the MobileCLIP-S0 vision
+  model. The square is drawn on screen so you know where to hold the part.
+- **By name, with no training.** The text embeddings of the 26 parts in
+  [parts.py](parts.py) were computed once with the S0 text model and ship with
+  the page as `remote/site/eye/labels_s0.json` (made by
+  [make_phone_labels.mjs](make_phone_labels.mjs), which checks every row against
+  `bench/results/text_mobileclip_s0.npy`). A few "not a part" labels (an empty
+  hand, a face, a table, a phone, ...) let the phone say "I don't see a part"
+  instead of naming the closest part.
+- **By example.** "This is my HC-SR04 sensor" makes the phone store the
+  embeddings of 3 frames (about 300 ms apart) under that name, in the page's
+  IndexedDB. A look compares against those first: a nearest-neighbour search
+  by cosine similarity. "Forget the HC-SR04" deletes them. The taught examples
+  live on that phone, in that browser.
+- **The board only asks.** `phone_vision.py` publishes a request on
+  `ME193/q/will/eye/req` and waits (4 s, 8 s if it asked for a photo) for the
+  answer on `ME193/q/will/eye/res`. Every error sentence ("the phone camera is
+  off", "the vision model is still loading") is built on the board.
+- **Both topics are encrypted.** The broker is public, so anyone subscribed to
+  `#` would see the messages. Each message is a random 12-byte IV followed by
+  AES-GCM-256 ciphertext. The key comes from the camera key in
+  `data/cam_key.txt` on the board (HKDF-SHA256), which you type into the phone
+  once. The topic is bound in as associated data, the phone drops requests older
+  than 120 s or with an id it has seen, and the board ignores answers it didn't
+  ask for. Both topics are on the planner's forbidden list, so a command can't
+  publish to them.
+- **Web lookup when unsure.** If the phone isn't sure, it attaches a JPEG
+  (about 512 px, quality 0.6, re-encoded from the canvas, so no EXIF or
+  location). The board sends that to Gemini through
+  [web_lookup.py](../unoq_app/python/web_lookup.py) and adds the answer to its
+  question: "I'm not sure. It looks like an IMU board or an ESP32 board. A web
+  search says it's an MPU-6050 breakout. What is it? ...". "Look it up" asks
+  for a lookup directly. The main [README](../README.md#web-lookup-gemini) has
+  the key setup and privacy note.
+
+### When the phone answers and when it asks
+
+Thresholds in `remote/site/eye.js`:
+
+| Constant | Value | Meaning |
+|---|---|---|
+| `MEMORY_SURE` | 0.85 | a taught example this similar: sure |
+| `MEMORY_MAYBE` | 0.75 | a taught example this similar: offered as the first guess |
+| `SURE_MARGIN` | 0.025 | best part minus second-best part, by name |
+| `FLOOR` | 0.20 | below this, no part is in view |
+
+The margin was re-checked for S0 on the board benchmark's saved scores
+(similarities are stored to 3 decimals, so the margins are approximate):
+
+| S0 fp32: answer only if margin is at least | Answers | Correct when answering |
+|---|---|---|
+| 0 (always answer) | 100% | 75% |
+| 0.02 | 56% | 93% |
+| **0.025 (used)** | **52%** | **95%** |
+| 0.03 | 47% | 97% |
+
+S0 has to ask about half the time on these photos, more often than S2 did. In
+10 of S0's 18 errors the right part was the second guess, which is why the
+question offers two guesses. The memory thresholds (0.85 / 0.75) were set for
+S2 and haven't been checked with S0 on real phone frames (untested).
+
+### Why S0 on the phone
+
+- **Download size.** The page downloads the model once and Safari caches it.
+  S0's fp32 vision model is 45.5 MB. S2's is 143 MB, which is slow on a phone
+  and risks Safari killing the tab.
+- **Accuracy.** S0 is 11 points behind S2 on the board benchmark (75% vs 86%
+  top-1, same 92% top-3). Taught examples close most of that gap for the parts
+  we actually use, and the web lookup covers the rest.
+- **Same numbers in the browser library.** A laptop run of transformers.js
+  (Node.js, CPU, the same 73 photos, same text embeddings) gave S0 fp32 71%
+  top-1 / 92% top-3, at a median 25 ms per image. The 4-point difference from
+  the board's 75% is probably the image resize; the ranking of models didn't
+  change. The script was a throwaway experiment and isn't in the repo.
+
+### Why not int8 (or Roboflow)
+
+- **int8 is broken for MobileCLIP.** transformers.js loads the 8-bit
+  (`_quantized`) file by default on WASM, because it's the smallest (11.8 MB for
+  S0). It scores at chance: 4% top-1 on the board with ONNX Runtime, and 4.1%
+  in the laptop transformers.js run. So `eye.js` sets `dtype: "fp32"`
+  explicitly, as a constant. S0 fp16 (22.9 MB) matched fp32 in the laptop run
+  (71% top-1), but fp16 on iPhone Safari's WASM backend is untested, so fp32 is
+  the default.
+- **Roboflow was considered and not used.** Its browser library (inferencejs)
+  runs object detectors (YOLO-style, RF-DETR), not CLIP-style models, so it
+  can't name parts it was never trained on. A detector needs 30-50 labelled
+  boxes per class, training on the free tier can take up to 24 hours, and the
+  browser key can't be revoked. That doesn't fit "show it a part 3 times and
+  it knows it", or a 2-day deadline.
+
+## History: the board webcam benchmark (measured on jim)
+
+Before the phone, jim used a USB webcam and ran the model on the board.
+`unoq_app/python/vision.py` still contains that code, but `main.py` no longer
+imports it. It is the fallback plan if the phone camera can't be made to work.
 
 [bench/vision_bench.py](bench/vision_bench.py), run in the app's own Docker
 image with Qwen3-1.7B loaded. The test set is 73 Wikimedia Commons photos of
@@ -42,23 +157,20 @@ jim never needs the text model at run time.
   make int8 fast, and MobileCLIP's re-parameterised convolutions apparently
   don't survive this quantisation. CLIP's int8 export is fine. Lesson: a
   smaller file is not automatically a better model, so measure.
-- **S2 over S0:** +11 points top-1 for 0.85 s more per look, which is small
-  next to the LLM's ~15 s per command.
+- **S2 over S0 (on the board):** +11 points top-1 for 0.85 s more per look,
+  which is small next to the LLM's ~15 s per command. On the phone the
+  download size decided it the other way.
 
-### When to ask instead of guess
-
-The margin (best minus second-best similarity) is a good confidence signal
-for S2:
+The margin table for S2 on the board:
 
 | Answer only if margin is at least | Answers | Correct when answering |
 |---|---|---|
 | 0 (always answer) | 100% | 86% |
 | 0.01 | 81% | 88% |
-| **0.02 (used)** | **62%** | **96%** |
+| **0.02 (used on the board)** | **62%** | **96%** |
 | 0.03 | 52% | 97% |
 
-Below 0.02 jim asks, offering its top two guesses. In 7 of the 10 errors the
-right answer was the second guess.
+In 7 of S2's 10 errors the right answer was the second guess.
 
 ## The bug worth telling
 
@@ -67,24 +179,33 @@ similar to every other ("dog" vs "cat": 1.00). The cause: the token sequences
 were padded with the end-of-text token, and these exports pick the sentence
 embedding at the position of the largest token id, which *is* the end-of-text
 token. Padding with it moved that position into the padding. Padding with 0
-fixed it ("dog" vs "cat" 0.92, "dog" vs "circuit board" 0.65).
+fixed it ("dog" vs "cat" 0.92, "dog" vs "circuit board" 0.65). The phone labels
+are made the same way, and `make_phone_labels.mjs` fails if they drift from
+the benchmark's embeddings.
 
 ## Caveats
 
-- Commons photos are not our webcam: different lighting, backgrounds and
-  framing. The 0.02 threshold and the memory thresholds (0.85 sure, 0.75
-  maybe) must be re-checked on our own photos.
+- Commons photos are not phone camera frames: different lighting, backgrounds
+  and framing. The S0 thresholds must be re-checked on our own photos.
 - Some Commons "errors" are fair (a Raspberry Pi Pico labelled Raspberry
   Pi, an Arduino with a stepper motor on it).
-- CLIP sees the whole frame, so hold one part, centred, on a plain background.
+- CLIP sees the whole square, so hold one part, centred, on a plain background.
+- iOS Safari may not let the camera and the microphone run together. The page
+  can pause the camera while hold-to-talk listens (off by default; `?pause=1`
+  turns it on). Untested on a real iPhone.
 
 ## Files
 
 | File | What |
 |---|---|
-| [parts.py](parts.py) | parts known by name, with phrases and templates |
-| [pack_text_embeddings.py](pack_text_embeddings.py) | ships the text embeddings to `unoq_app/python/assets/` |
+| [parts.py](parts.py) | parts known by name, with phrases and templates, and the "not a part" labels |
+| [make_phone_labels.mjs](make_phone_labels.mjs) | writes `remote/site/eye/labels_s0.json` (S0 text embeddings for the phone) |
+| [../remote/site/eye.js](../remote/site/eye.js) | the phone side: camera, model, taught examples, encrypted requests |
+| [../unoq_app/python/phone_vision.py](../unoq_app/python/phone_vision.py) | the board side: look / remember / forget requests to the phone |
+| [../unoq_app/python/eye_crypto.py](../unoq_app/python/eye_crypto.py) | key derivation and AES-GCM for the eye topics |
+| [../unoq_app/python/web_lookup.py](../unoq_app/python/web_lookup.py) | Gemini (+ Google Search) lookup, with a Claude fallback |
+| [pack_text_embeddings.py](pack_text_embeddings.py) | ships the S2 text embeddings to `unoq_app/python/assets/` (board webcam version) |
 | [bench/fetch_web_samples.py](bench/fetch_web_samples.py) | downloads the Commons test set (not committed; manifest has sources and licences) |
 | [bench/vision_bench.py](bench/vision_bench.py) | the benchmark above |
-| [bench/check_app_vision.py](bench/check_app_vision.py) | runs the app's own `vision.py` on photos inside the container |
-| [../unoq_app/python/vision.py](../unoq_app/python/vision.py) | camera, model, memory, identify / remember / forget |
+| [bench/check_app_vision.py](bench/check_app_vision.py) | runs the old `vision.py` on photos inside the container |
+| [../unoq_app/python/vision.py](../unoq_app/python/vision.py) | the old board webcam version (not imported; fallback plan) |

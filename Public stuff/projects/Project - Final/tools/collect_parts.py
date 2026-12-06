@@ -1,5 +1,10 @@
 #!/usr/bin/env python3
-"""Photograph your parts with jim's webcam, for the accuracy test and threshold tuning.
+"""RETIRED (Dec 2026): jim no longer has a webcam. The camera is now the iPhone
+running Jim Remote (remote/site/eye.js), and the board's /snap route this tool
+called is gone. Tune the phone's thresholds with the page's ?debug=1 overlay
+instead. Kept for the record of how the board-webcam photos were collected.
+
+Photograph your parts with jim's webcam, for the accuracy test and threshold tuning.
 
     python tools/collect_parts.py            (from the "Project - Final" folder)
     python tools/collect_parts.py --eval     score the photos afterwards

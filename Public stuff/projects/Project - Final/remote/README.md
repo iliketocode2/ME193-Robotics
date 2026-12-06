@@ -15,26 +15,90 @@ so the phone talks to jim over the network instead. There are two ways:
 jim's brain is the same for both: a command from the page or the Shortcut goes
 through the same queue, planner and skills as one typed into MQTT.
 
-## Camera view
+## The phone is jim's camera
 
-The **Camera** button shows what jim's webcam sees, with a dashed square
-marking what the recognition model looks at (the centre crop). The frames come
-over MQTT, because a github.io page can't load plain-HTTP images from jim's
-home network:
+jim has no camera of its own any more. When you ask "what am I holding?", jim
+asks the page, and the page looks through the phone's back camera:
 
-- While the panel is open, the page publishes "on" to `ME193/q/will/cam/watch`
-  every 5 s.
-- jim then publishes 320×240 JPEGs (about 7 KB each, 3 per second) to
-  `ME193/q/will/cam`, and stops 15 s after the last "on", so closing the tab
-  stops the feed.
-- When jim can't send frames, it says why on `ME193/q/will/cam/info`.
-- The broker is public, so anyone subscribed to that topic sees the frames
-  while the view is open.
+1. Tap **Camera**. The first time, the page asks for the camera key (on jim:
+   `cat ~/ArduinoApps/jim/data/cam_key.txt`) and Safari asks for the camera.
+   The panel shows the video with a dashed square: the model only sees what's
+   inside it. The status line under it says what's happening ("loading model
+   12/23 MB", "ready", ...). Tap the status line to type the key again.
+2. jim publishes an encrypted request on `ME193/q/will/eye/req` ("look",
+   "teach", "forget", "list" or "cancel"). [site/eye.js](site/eye.js) runs
+   MobileCLIP-S0's image encoder in Safari (transformers.js 4.3.2 from
+   jsDelivr, WebAssembly, fp16, with fp32 as a fallback; never the q8 file,
+   which is chance-level), compares the frame with the 26 part names and 11
+   "not a part" phrases in [site/eye/labels_s0.json](site/eye/labels_s0.json),
+   and answers on `ME193/q/will/eye/res`.
+3. jim turns the answer into a sentence ("That is an ESP32 board.", "I'm not
+   sure. It looks like ...", "I don't see a part ..."). All wording, error
+   sentences included, is made on jim.
 
-The app owns the camera (Linux allows one reader), and the video feed,
-"what am I holding?" and the photo collector share its frames. That ownership
-is what fixed the collector's "no camera connected": it used to open the camera
-as a second program.
+Parts you teach ("this is my HC-SR04") are saved as image embeddings in this
+phone's browser (IndexedDB), not on jim. A different phone or browser starts
+with no taught parts.
+
+**Encryption.** The broker is public, so every request and answer is sealed
+with AES-256-GCM. The key is HKDF-SHA256 of the camera key (salt `jim-eye`,
+info `v1`); the message is a 12-byte random IV followed by the ciphertext and
+tag, and the topic is the additional data. The phone ignores requests more
+than 2 minutes old or seen before. The camera key stays in the browser
+(localStorage) and never goes over MQTT. The board side is
+[eye_crypto.py](../unoq_app/python/eye_crypto.py); a test vector made in
+Node's WebCrypto and in Python's `cryptography` comes out byte for byte the
+same.
+
+**Photos.** A photo leaves the phone only when jim asks for one to look a
+part up on the web (when it's unsure, or "look it up"): a JPEG of at most
+512 px, re-encoded on a canvas so it carries no location data, sent encrypted.
+
+**The model download** is 23 MB (fp16) plus the WebAssembly runtime, cached by
+the browser after the first time. Open the page a few minutes before a demo.
+While it loads, jim says "the phone's vision model is still loading". Embedding
+one frame took about 0.3 s on a desktop's single WebAssembly thread; expect
+0.6 to 1.2 s on a phone.
+
+**Pause the camera while I talk.** iOS may not like the camera and speech
+recognition running at once (unproven). If talking breaks, tick this box
+under the video (or open the page with `?pause=1`): the camera stops while
+you hold the talk button and starts again when you let go.
+
+**Debug:** `?debug=1` shows the live top-3 scores and milliseconds per frame
+on the video, once a second.
+
+**Keep only one Jim Remote page started.** Every started page with the
+camera key hears jim's requests. A page with Camera off stays out of
+teach/forget/list and answers a look only late, after 1.2 s, so the phone
+that has Camera on wins. Still, two pages with Camera on would both answer,
+and taught parts live in whichever browser did the teaching.
+
+**Before trying it on the iPhone,** check the CDN import on a desktop: open
+the page in Chrome with `?debug=1`, enter the key, tap Camera, and watch the
+model load and the top-3 change as you hold things up. Then run
+[tools/eye_cli.py](../tools/eye_cli.py) `look --key <cam key>` from a
+laptop (a venv with paho-mqtt and cryptography) to check the whole encrypted
+round trip without jim.
+
+**Safari may wipe the page's storage.** If the page isn't visited for 7 days,
+Safari can delete its data: the taught parts (IndexedDB), the camera key
+(localStorage) and the cached model. Open the page within a week of a demo,
+and expect to teach parts and type the key again after a long break.
+
+To remake the label embeddings after changing [vision/parts.py](../vision/parts.py),
+run [vision/make_phone_labels.mjs](../vision/make_phone_labels.mjs) (instructions
+at its top). It refuses to write the file unless the 26 part rows match the
+bench's `text_mobileclip_s0.npy` (cosine ≥ 0.999).
+
+## Files in site/
+
+| File | What |
+|---|---|
+| `index.html` | the whole page: voice in and out, MQTT, camera panel |
+| `eye.js` | the camera, the vision model, taught parts, the encrypted eye/req and eye/res messages |
+| `eye/labels_s0.json` | text embeddings of the part names and "not a part" phrases (S0, 512-d) |
+| `phrases.json`, `clips/` | Will's voice clips for jim's fixed phrases |
 
 ## Why the page needs the encrypted broker port
 
@@ -90,3 +154,11 @@ cd "C:/Users/goldm/GitHub Projects/jim-remote" && git add -A && git commit -m ".
   the real jim: "I am done" in 26 s.
 - **Not yet:** the microphone on a real iPhone, and both paths against the
   real jim (it was offline while these were built).
+- Phone camera (eye.js), in Node only: the encryption matches eye_crypto.py
+  byte for byte, tampered or wrong-topic messages are rejected, and
+  identify() behaves as specified on made-up embeddings. The S0 model with
+  labels_s0.json gets 71% top-1 on the 73 web photos with the page's
+  centre-square crop, fp16 and fp32 alike, and the "not a part" phrases
+  didn't turn any of them into "I don't see a part". **Not yet on an
+  iPhone:** camera permission, model download and speed in Safari, and the
+  camera together with speech recognition.

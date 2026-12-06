@@ -6,6 +6,8 @@
   ME193/q/will/status   /status answers
   ME193/q/will/log      one JSON record per command (plan, results, timings)
   ME193/q/will/online   retained "online" / "offline" (MQTT last will)
+  ME193/q/will/eye/req  jim -> phone camera (Jim Remote): "what do you see?" (encrypted)
+  ME193/q/will/eye/res  phone camera -> jim: the answer (encrypted; see phone_vision.py)
 
 A command goes into a queue. The worker thread turns it into a plan
 (planner.py: LLM with a JSON grammar, or regex rules if the LLM server is
@@ -14,8 +16,6 @@ down or PLANNER_MODE = "rules"), checks it (planner.validate), and runs it
 /status and /stop work even while the model is busy.
 """
 
-import hashlib
-import hmac
 import json
 import os
 import queue
@@ -32,6 +32,7 @@ import ask_server
 import matrix
 import planner
 from imu import Imu
+from phone_vision import PhoneVision
 from skills import Cancelled, Executor, SkillError, describe
 
 # --- configuration -------------------------------------------------------------
@@ -44,12 +45,8 @@ TOPIC_REPLY = f"ME193/q/{NAME}/reply"
 TOPIC_STATUS = f"ME193/q/{NAME}/status"
 TOPIC_LOG = f"ME193/q/{NAME}/log"
 TOPIC_ONLINE = f"ME193/q/{NAME}/online"
-TOPIC_CAM = f"ME193/q/{NAME}/cam"              # JPEG frames, only while someone is watching
-TOPIC_CAM_WATCH = f"ME193/q/{NAME}/cam/watch"  # the Jim Remote page sends a signed "on" every few seconds
-TOPIC_CAM_INFO = f"ME193/q/{NAME}/cam/info"    # why there are no frames (no camera, ...)
-CAM_WATCH_S = 15              # keep streaming this long after the last "on"
-CAM_FPS = 3                   # small and slow: it goes through a public broker
-CAM_W, CAM_H, CAM_QUALITY = 320, 240, 60
+TOPIC_EYE_REQ = f"ME193/q/{NAME}/eye/req"     # requests to the phone camera
+TOPIC_EYE_RES = f"ME193/q/{NAME}/eye/res"     # its answers
 PLANNER_MODE = "llm"          # "llm" (falls back to rules if the server is down) or "rules"
 MAX_COMMAND_CHARS = 500
 MAX_QUEUE = 5
@@ -143,16 +140,57 @@ epoch = 0
 cancel_event = threading.Event()
 state = {"doing": "idle", "since": time.monotonic(), "last": "nothing yet", "done": 0}
 state_lock = threading.Lock()
-FORBIDDEN_TOPICS = {TOPIC_CMD, TOPIC_STATUS, TOPIC_LOG, TOPIC_ONLINE, TOPIC_CAM, TOPIC_CAM_WATCH, TOPIC_CAM_INFO}
+FORBIDDEN_TOPICS = {TOPIC_CMD, TOPIC_STATUS, TOPIC_LOG, TOPIC_ONLINE, TOPIC_EYE_REQ, TOPIC_EYE_RES}
+
+# --- the phone camera ----------------------------------------------------------------
+# jim's camera is the phone running Jim Remote (phone_vision.py). They talk
+# through the public broker, so every message is encrypted with a key
+# derived from this shared secret (eye_crypto.py). The secret lives only on
+# the board (data/ survives deploys and is not in git); the page asks for it
+# once and keeps it in the phone's browser. It never goes over MQTT.
+CAM_KEY_FILE = os.path.join(_DATA, "cam_key.txt")
+
+
+def load_cam_key():
+    """The key, or None (phone camera disabled) if the file can't be read or made."""
+    try:
+        try:
+            with open(CAM_KEY_FILE) as f:
+                key = f.read().strip()
+            if key:
+                return key
+        except FileNotFoundError:
+            pass
+        key = secrets.token_urlsafe(9)
+        fd = os.open(CAM_KEY_FILE, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w") as f:
+            f.write(key + "\n")
+        print(f"[cam] made a new camera key in {CAM_KEY_FILE}", flush=True)
+        return key
+    except OSError as e:
+        print(f"[cam] no camera key ({e!r}); the phone camera is disabled", flush=True)
+        return None
+
+
+CAM_KEY = load_cam_key()
+
+
+def publish_eye(topic, payload):
+    """Sealed bytes to the phone. Not publish(): an /ask caller must not hear them."""
+    client.publish(topic, payload, qos=0)
+    print(f"[eye] -> {topic} ({len(payload)} bytes)", flush=True)
+
+
+phone = PhoneVision(publish_eye, TOPIC_EYE_REQ, TOPIC_EYE_RES, CAM_KEY)
 
 try:
-    import vision as vision_mod
-    vision = vision_mod.PartVision()      # the model itself loads in the background (below)
-except Exception as e:                   # missing assets/packages: everything else still works
-    print(f"[vision] disabled: {e!r}", flush=True)
-    vision = None
+    import web_lookup
+    web = web_lookup.WebLookup(_DATA)    # "look it up": the phone's photo, named by a web search
+except Exception as e:                   # missing module/package: everything else still works
+    print(f"[web] lookup disabled: {e!r}", flush=True)
+    web = None
 
-executor = Executor(display, imu, publish, lambda: status_text(), TOPIC_REPLY, vision)
+executor = Executor(display, imu, publish, lambda: status_text(), TOPIC_REPLY, phone, web)
 
 
 def set_doing(text):
@@ -291,14 +329,14 @@ def worker():
             record["results"] = executor.run(steps, cancel)
             record["ok"] = True
         except Cancelled:
-            # /stop already cleared the matrix, but a step that was mid-look
-            # (identify() can't be interrupted) may have drawn after that.
+            # /stop already cleared the matrix; clear again in case a step
+            # drew in the instant between the /stop and noticing it.
             display.clear()
             record["results"] = ["stopped by /stop"]
             record["ok"] = False
             if waiter:
                 waiter.add("Stopped.")
-        except SkillError as e:   # e.g. "I can't see the part: no camera is connected"
+        except SkillError as e:   # e.g. "I can't see the part: the phone camera is off ..."
             record["results"] = [f"couldn't: {e}"]
             record["ok"] = False
             publish(TOPIC_REPLY, f"Sorry, {e}.")
@@ -342,7 +380,8 @@ def status_text():
     return (f"{BOARD} is running (up {uptime()}). Now: {doing}. "
             f"Queue: {commands.qsize()}. Commands done: {done}. Last: {last}. "
             f"Planner: {mode} (LLM {llm_state}). Display: {display.description}. "
-            f"{imu.describe()}. {vision.describe() if vision else 'Vision disabled'}.")
+            f"{imu.describe()}. {phone.describe()}. "
+            f"{web.describe() if web else 'Web lookup: not installed'}.")
 
 
 HELP = (f"Send plain English to {TOPIC_CMD}, e.g. 'Type \"Hi\" on the LED matrix and then send back "
@@ -402,7 +441,7 @@ def handle_slash(text):
 def on_connect(client, userdata, flags, reason_code, properties):
     print(f"[mqtt] connected ({reason_code}); listening on {TOPIC_CMD}", flush=True)
     client.subscribe(TOPIC_CMD, qos=0)
-    client.subscribe(TOPIC_CAM_WATCH, qos=0)
+    client.subscribe(TOPIC_EYE_RES, qos=0)
     client.publish(TOPIC_ONLINE, "online", qos=1, retain=True)
     mqtt_connected.set()
 
@@ -428,8 +467,8 @@ def on_message(client, userdata, msg):
 def handle_message(msg):
     if msg.retain:
         return  # a stale command someone left on the broker, not a new one
-    if msg.topic == TOPIC_CAM_WATCH:
-        cam_watch(msg.payload)
+    if msg.topic == TOPIC_EYE_RES:
+        phone.on_response(msg.payload)   # binary and encrypted: not text
         return
     text = msg.payload.decode("utf-8", errors="replace").strip()
     print(f"[mqtt] <- {msg.topic}: {text}", flush=True)
@@ -461,115 +500,6 @@ def ask_submit(text):
     return enqueue(text, ask_server.Waiter())
 
 
-# --- video feed (for the Jim Remote page) and the photo collector ---------------------
-
-cam = {"until": 0.0, "seen": {}, "last_reject": 0.0}   # seen: {t: monotonic when accepted}
-
-# The watch topic is on a public broker, so "turn the camera on" has to be
-# signed. The key lives only on the board (data/ survives deploys and is not
-# in git); the page asks for it once and keeps it in the phone's browser.
-# A watch message is "<ms since 1970>.<hex HMAC-SHA256(key, 'watch:<ms>')>".
-# The key itself never goes over MQTT. A message is accepted once, and only
-# within CAM_CLOCK_SLACK_S of the board's clock, so a recorded one is useless
-# a couple of minutes later (even across a restart, when the seen-set is empty).
-CAM_KEY_FILE = os.path.join(_DATA, "cam_key.txt")
-CAM_CLOCK_SLACK_S = 120       # phone and board clocks (both on NTP) may disagree by this much
-
-
-def load_cam_key():
-    """The key, or None (camera feed disabled) if the file can't be read or made."""
-    try:
-        try:
-            with open(CAM_KEY_FILE) as f:
-                key = f.read().strip()
-            if key:
-                return key
-        except FileNotFoundError:
-            pass
-        key = secrets.token_urlsafe(9)
-        fd = os.open(CAM_KEY_FILE, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-        with os.fdopen(fd, "w") as f:
-            f.write(key + "\n")
-        print(f"[cam] made a new camera key in {CAM_KEY_FILE}", flush=True)
-        return key
-    except OSError as e:
-        print(f"[cam] no camera key ({e!r}); the camera feed is disabled", flush=True)
-        return None
-
-
-CAM_KEY = load_cam_key()
-
-
-def cam_watch(payload):
-    def reject(why):
-        print(f"[cam] watch refused: {why}", flush=True)
-        if time.monotonic() - cam["last_reject"] > 5:          # don't let anyone flood cam/info
-            cam["last_reject"] = time.monotonic()
-            client.publish(TOPIC_CAM_INFO, f"camera refused: {why}", qos=0)
-
-    if CAM_KEY is None:
-        return reject("the camera feed is disabled on jim (no key file)")
-    try:
-        t_text, _, sig = payload.decode("ascii").strip().partition(".")
-        t = int(t_text)
-    except (UnicodeDecodeError, ValueError):
-        return reject("the camera key is missing (old page?)")
-    want = hmac.new(CAM_KEY.encode(), f"watch:{t}".encode(), hashlib.sha256).hexdigest()
-    if not hmac.compare_digest(sig.lower(), want):
-        return reject("wrong camera key")
-    now = time.monotonic()
-    seen = cam["seen"]
-    for old in [k for k, at in seen.items() if now - at > 2 * CAM_CLOCK_SLACK_S]:
-        del seen[old]                     # too old to pass the clock check anyway
-    if t in seen:
-        return reject("replayed message")
-    if abs(t / 1000 - time.time()) > CAM_CLOCK_SLACK_S:
-        return reject(f"the phone's clock and mine disagree by more than {CAM_CLOCK_SLACK_S} s")
-    seen[t] = now
-    cam["until"] = now + CAM_WATCH_S
-
-
-def cam_stream():
-    """While the page's camera panel is open, publish small JPEG frames. Uses the
-    same camera owner as "what am I holding?", so they never fight over the camera."""
-    import cv2
-    last_info = 0.0
-    while True:
-        if vision is None or time.monotonic() > cam["until"] or not mqtt_connected.is_set():
-            time.sleep(0.3)
-            continue
-        t = time.monotonic()
-        try:
-            frame = vision.camera.latest_bgr()
-            small = cv2.resize(frame, (CAM_W, CAM_H), interpolation=cv2.INTER_AREA)
-            ok, jpg = cv2.imencode(".jpg", small, [cv2.IMWRITE_JPEG_QUALITY, CAM_QUALITY])
-            if ok:
-                client.publish(TOPIC_CAM, jpg.tobytes(), qos=0)
-        except Exception as e:                    # NoCamera, unplugged mid-stream, ...
-            if time.monotonic() - last_info > 2:
-                client.publish(TOPIC_CAM_INFO, str(e), qos=0)
-                last_info = time.monotonic()
-        time.sleep(max(0.0, 1.0 / CAM_FPS - (time.monotonic() - t)))
-
-
-def snap_route(q):
-    label = (q.get("label") or "").strip()
-    if vision is None:
-        return 503, {"error": "vision is disabled"}
-    if not label:
-        return 400, {"error": "add ?label=..."}
-    try:
-        return 200, vision.collect(label)
-    except Exception as e:
-        return 503, {"error": str(e)}
-
-
-def labels_route(q):
-    if vision is None:
-        return 503, {"error": "vision is disabled"}
-    return 200, {"labels": vision.labels, "ready": vision.ready(), "status": vision.status}
-
-
 client.on_connect = on_connect
 client.on_disconnect = on_disconnect
 client.on_message = on_message
@@ -577,13 +507,10 @@ client.connect_async(BROKER, PORT, keepalive=30)
 client.loop_start()
 threading.Thread(target=worker, daemon=True, name="worker").start()
 try:
-    ask_server.start(ask_submit, handle_slash, routes={"/snap": snap_route, "/labels": labels_route})
+    ask_server.start(ask_submit, handle_slash)
 except OSError as e:          # port taken: MQTT still works without it
     print(f"[ask] not started: {e}", flush=True)
 threading.Thread(target=llm_watch, daemon=True, name="llm_watch").start()
-if vision:
-    threading.Thread(target=vision.load, daemon=True, name="vision_load").start()
-    threading.Thread(target=cam_stream, daemon=True, name="cam_stream").start()
 
 # Boot sign: a check mark until the first command arrives.
 display.show(matrix.icon_frame("check"))

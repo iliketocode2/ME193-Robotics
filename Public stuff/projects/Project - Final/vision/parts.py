@@ -42,3 +42,11 @@ PARTS = [
 TEMPLATES = ["a photo of {}.", "a close-up photo of {} on a table.", "{}, electronics part."]
 
 LABELS = [label for label, _ in PARTS]
+
+# Things that are NOT a part. The phone's model compares the frame against these
+# too: if one of them wins, jim says "I don't see a part" instead of guessing.
+# One phrase each, one template (make_phone_labels.mjs).
+REJECT = ["an empty table", "a wall", "a person's face", "an empty hand", "a phone", "a laptop",
+          "a keyboard", "a coffee mug", "a water bottle", "a pen", "a book"]
+
+REJECT_TEMPLATE = "a photo of {}."

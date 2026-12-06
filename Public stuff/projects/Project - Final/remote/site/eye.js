@@ -1,0 +1,567 @@
+// eye.js: the phone is jim's camera.
+//
+// jim asks over MQTT ("what am I holding?" -> op "look"); this module looks
+// through the phone's back camera, runs MobileCLIP-S0's image encoder in the
+// browser (transformers.js, WebAssembly), and answers. Parts you teach jim
+// ("this is my HC-SR04") are stored here, in this browser's IndexedDB, as image
+// embeddings. Every request and answer is encrypted with a key made from the
+// camera key (see the envelope below), because the broker is public.
+//
+// The page loads this as a module; it sets window.jimEye = {start, stop, pause,
+// resume, handle, state, onState, setKey}. The pure parts (crypto, identify)
+// are exported too, so they can be tested in Node.
+
+// ---- settings ---------------------------------------------------------------------
+const TF_URL = "https://cdn.jsdelivr.net/npm/@huggingface/transformers@4.3.2";
+const MODEL = "Xenova/mobileclip_s0";
+// fp16 (22.9 MB) gave the same top-3, in the same order, as fp32 (45.5 MB) on all
+// 73 web samples (71% top-1, 92% top-3). If it won't load, fp32 is tried.
+// NEVER "q8": the quantized MobileCLIP exports are chance-level (4-5% top-1 in
+// this project's bench, on the board and in ORT-web WASM alike).
+export const DTYPE = "fp16";
+export const DTYPE_FALLBACK = "fp32";
+const DEVICE = "wasm";             // WebGPU in iOS 26 Safari breaks many ONNX models
+const MODEL_MB = { fp16: 22.9, fp32: 45.5 };
+const LABELS_URL = "eye/labels_s0.json";
+const SIDE = 256;                  // the processor's crop size: no resize happens
+
+export const SURE_MARGIN = 0.025;  // best part this much above the second: sure
+export const FLOOR = 0.20;         // best part below this: nothing there
+export const MEMORY_SURE = 0.85;   // a taught photo this similar: that's it
+export const MEMORY_MAYBE = 0.75;  // this similar: first guess, but ask
+export const LAST_LOOK_SAME = 0.80;
+export const TEACH_FRAMES = 3;
+const TEACH_GAP_MS = 300;
+const LAST_LOOK_MS = 120000;
+const MAX_SKEW_MS = 120000;        // drop requests older (or newer) than this
+const CAMERA_WAIT_MS = 2500;       // a request while the camera is (re)starting waits this long
+const MAX_QUEUE = 4;
+const JPEG_LONG_SIDE = 512;
+const JPEG_QUALITY = 0.6;
+const JPEG_MAX_B64 = 100000;      // keep the answer well under what the broker passes
+const MAX_NAME = 40;
+const OFF_ERROR_DELAY_MS = 1200;   // Camera off on this page: error answers wait this long
+
+// ---- envelope: iv(12) || AES-256-GCM(ciphertext || tag), AAD = topic ---------------------
+// K = HKDF-SHA256(ikm = utf8(cam_key), salt = "jim-eye", info = "v1", 32 bytes).
+// Same as unoq_app/python/eye_crypto.py.
+const enc = new TextEncoder(), dec = new TextDecoder();
+
+export async function deriveKey(camKey, subtle = globalThis.crypto.subtle) {
+  const ikm = await subtle.importKey("raw", enc.encode(camKey), "HKDF", false, ["deriveKey"]);
+  return subtle.deriveKey({ name: "HKDF", hash: "SHA-256", salt: enc.encode("jim-eye"), info: enc.encode("v1") },
+                          ikm, { name: "AES-GCM", length: 256 }, false, ["encrypt", "decrypt"]);
+}
+
+export async function seal(key, topic, obj, iv = null) {
+  iv = iv || globalThis.crypto.getRandomValues(new Uint8Array(12));
+  const ct = new Uint8Array(await globalThis.crypto.subtle.encrypt(
+    { name: "AES-GCM", iv, additionalData: enc.encode(topic) }, key, enc.encode(JSON.stringify(obj))));
+  const out = new Uint8Array(12 + ct.length);
+  out.set(iv, 0); out.set(ct, 12);
+  return out;                      // a Uint8Array: mqtt.js publishes it as binary
+}
+
+export async function openSealed(key, topic, data) {
+  data = data instanceof Uint8Array ? data : new Uint8Array(data);
+  if (data.length < 12 + 16) throw new Error("message too short");
+  const plain = await globalThis.crypto.subtle.decrypt(
+    { name: "AES-GCM", iv: data.slice(0, 12), additionalData: enc.encode(topic) }, key, data.slice(12));
+  const obj = JSON.parse(dec.decode(plain));
+  if (!obj || typeof obj !== "object" || Array.isArray(obj)) throw new Error("not a JSON object");
+  return obj;
+}
+
+// ---- recognition (pure) ---------------------------------------------------------------
+export function dot(a, b) { let s = 0; for (let i = 0; i < a.length; i++) s += a[i] * b[i]; return s; }
+export function unit(v) {
+  let n = 0; for (const x of v) n += x * x; n = Math.sqrt(n) || 1;
+  const out = new Float32Array(v.length); for (let i = 0; i < v.length; i++) out[i] = v[i] / n; return out;
+}
+const r3 = x => Math.round(x * 1000) / 1000;
+
+// labels = {parts:[...], reject:[...], emb:[Float32Array per part, then per reject]}
+// rows   = [{label, emb}] taught photos. emb is unit length.
+export function identify(emb, labels, rows) {
+  const nothing = score => ({ sure: false, label: "", guesses: [], how: "nothing", score: r3(score) });
+  if (!Number.isFinite(dot(emb, emb))) return nothing(0);
+  // 1. parts you taught (best photo per label; "My servo" and "my servo" are one label)
+  const best = new Map();                    // lowercase -> [label as taught, best sim]
+  for (const r of rows) {
+    const s = dot(r.emb, emb), k = r.label.toLowerCase();
+    if (Number.isFinite(s) && !(best.has(k) && best.get(k)[1] >= s)) best.set(k, [r.label, s]);
+  }
+  const taught = [...best.values()].sort((a, b) => b[1] - a[1])[0] || null;
+  if (taught && taught[1] >= MEMORY_SURE)
+    return { sure: true, label: taught[0], guesses: [taught[0]], how: "taught", score: r3(taught[1]) };
+  const maybe = taught && taught[1] >= MEMORY_MAYBE ? taught : null;
+
+  // 2. parts by name, and things that aren't parts
+  const P = labels.parts.length;
+  const sims = labels.emb.map((e, i) => [dot(e, emb), i]);
+  const parts = sims.slice(0, P).sort((a, b) => b[0] - a[0]);
+  const rejectTop = sims.slice(P).reduce((m, x) => Math.max(m, x[0]), -Infinity);
+  const top = parts.length ? parts[0][0] : -Infinity;
+  const margin = parts.length > 1 ? top - parts[1][0] : parts.length ? top : 0;
+  if ((rejectTop > top || top < FLOOR) && !maybe) return nothing(margin);
+
+  // 3. best part by name; a "maybe" taught part goes first and makes it a question
+  let guesses = parts.slice(0, 2).map(x => labels.parts[x[1]]);
+  if (maybe) guesses = [maybe[0], ...guesses.filter(g => g.toLowerCase() !== maybe[0].toLowerCase())].slice(0, 2);
+  return { sure: margin >= SURE_MARGIN && !maybe, label: guesses[0], guesses, how: "by name",
+           score: r3(maybe ? maybe[1] : margin) };
+}
+
+export function topK(emb, labels, k = 3) {
+  const names = [...labels.parts, ...labels.reject.map(r => "(" + r + ")")];
+  return labels.emb.map((e, i) => [names[i], dot(e, emb)]).sort((a, b) => b[1] - a[1]).slice(0, k);
+}
+
+export function knownLabels(rows) {
+  const seen = new Map();
+  for (const r of rows) if (!seen.has(r.label.toLowerCase())) seen.set(r.label.toLowerCase(), r.label);
+  return [...seen.values()].sort((a, b) => a.localeCompare(b));
+}
+
+// Is this request well-formed and fresh? Returns an error code, "stale" (too old or
+// too new: ignore it, but count it, the phone's clock may be off), "drop" (ignore it
+// silently: malformed id or replayed) or null.
+export function checkRequest(req, now, seen) {
+  if (!req || req.v !== 1 || typeof req.id !== "string" || !/^[0-9a-f]{16}$/.test(req.id)) return "drop";
+  if (typeof req.t !== "number" || !Number.isFinite(req.t)) return "drop";
+  if (Math.abs(req.t - now) > MAX_SKEW_MS) return "stale";
+  if (seen.has(req.id)) return "drop";
+  seen.set(req.id, now);
+  for (const [id, t] of seen) if (now - t > 2 * MAX_SKEW_MS) seen.delete(id);
+  if (!["look", "teach", "forget", "list", "cancel"].includes(req.op)) return "bad_request";
+  if (req.op === "teach" || req.op === "forget") {
+    // length in code points, like Python's len() on the board
+    if (typeof req.name !== "string" || !req.name.trim() || [...req.name].length > MAX_NAME) return "bad_request";
+  }
+  if (req.op === "cancel" && typeof req.target !== "string") return "bad_request";
+  return null;
+}
+
+// ---- everything below needs a browser ------------------------------------------------------
+const S = {
+  wanted: false, paused: false, camera: "off", model: "idle", note: "",
+  video: null, stream: null, overlay: null, mb: 0, dtype: DTYPE,
+  key: null, keyStr: null, rows: [], labels: null, lastLook: null,
+  queue: [], current: null, seen: new Map(), unreadable: 0, opened: 0, stale: 0, triedFallback: false,
+};
+const listeners = new Set();
+let tf = null, processor = null, model = null, loading = null, debugTimer = null;
+let embedChain = Promise.resolve();
+
+function state() {
+  return { camera: S.camera, model: S.model, paused: S.paused, note: S.note, mb: S.mb,
+           known: knownLabels(S.rows), unreadable: S.unreadable, stale: S.stale, text: statusText() };
+}
+function statusText() {
+  if (S.camera === "error") return S.note || "camera blocked";
+  if (!S.wanted) return "camera off";
+  if (S.paused) return "camera paused while you talk";
+  if (S.model === "loading") return `loading model ${Math.round(S.mb)}/${MODEL_MB[S.dtype].toFixed(0)} MB…`;
+  if (S.model === "failed") return "the vision model failed to load: " + S.note;
+  if (S.camera !== "live") return "starting camera…";
+  if (S.model !== "ready") return "camera on";
+  const n = knownLabels(S.rows).length;
+  // Blame the key only while nothing has opened: once one request has, unreadable
+  // messages are someone else's noise on the public broker.
+  const bad = S.unreadable && !S.opened ? ` · ${S.unreadable} request(s) unreadable: wrong camera key? tap to change` : "";
+  const old = S.stale ? ` · ${S.stale} old request${S.stale === 1 ? "" : "s"} ignored: check the phone's clock` : "";
+  return `ready · hold the part inside the square · ${n} taught part${n === 1 ? "" : "s"}${bad}${old}`;
+}
+function emit() { const s = state(); for (const f of listeners) { try { f(s); } catch {} } }
+function onState(f) { listeners.add(f); f(state()); return () => listeners.delete(f); }
+function log(s) { if (S.overlay) S.overlay.dataset.log = s; try { window.dbg?.("eye: " + s); } catch {} }
+
+// ---- camera -------------------------------------------------------------------------
+function cameraLive() {
+  const tr = S.stream && S.stream.getVideoTracks()[0];
+  return !!(tr && tr.readyState === "live" && !tr.muted && S.video && S.video.readyState >= 2 && S.video.videoWidth);
+}
+
+function stopTracks() {
+  if (S.stream) for (const tr of S.stream.getTracks()) { tr.onended = null; tr.stop(); }
+  S.stream = null;
+  if (S.video) S.video.srcObject = null;
+}
+
+let camGen = 0;
+async function startCamera() {
+  const gen = ++camGen;
+  stopTracks();                    // iOS: a second getUserMedia ends the first track anyway
+  S.camera = "starting"; emit();
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: "environment" } }, audio: false });
+    if (gen !== camGen || !S.wanted || S.paused) { for (const tr of stream.getTracks()) tr.stop(); return; }
+    S.stream = stream;
+    const tr = stream.getVideoTracks()[0];
+    tr.onended = () => { log("camera track ended"); if (S.wanted && !S.paused) startCamera(); };
+    tr.onmute = tr.onunmute = () => { S.camera = cameraLive() ? "live" : "starting"; emit(); };
+    S.video.srcObject = stream;
+    await S.video.play().catch(() => {});
+    await new Promise(res => { if (S.video.readyState >= 2) res(); else S.video.onloadeddata = () => res(); });
+    if (gen !== camGen) return;
+    S.camera = "live"; S.note = ""; emit();
+    log(`camera ${S.video.videoWidth}x${S.video.videoHeight}`);
+  } catch (e) {
+    if (gen !== camGen) return;
+    S.camera = "error";
+    S.note = e && e.name === "NotAllowedError" ? "camera blocked: allow it in Settings → Safari → Camera, then reload"
+                                                : "camera failed: " + (e && (e.message || e.name));
+    emit();
+  }
+}
+
+async function waitForCamera(ms) {
+  const end = Date.now() + ms;
+  while (!cameraLive() && S.wanted && Date.now() < end) await new Promise(r => setTimeout(r, 100));
+  if (cameraLive() && S.camera !== "live") { S.camera = "live"; emit(); }
+  return cameraLive();
+}
+
+if (typeof document !== "undefined") {
+  document.addEventListener("visibilitychange", () => {
+    // After the tab was in the background iOS mutes or ends the track, and a black
+    // frame can still look "live", so always get a fresh one.
+    if (document.visibilityState === "visible" && S.wanted && !S.paused) startCamera();
+  });
+}
+
+// ---- model --------------------------------------------------------------------------
+function loadModel() {
+  if (loading) return loading;
+  S.model = "loading"; S.mb = 0; emit();
+  loading = (async () => {
+    tf = await import(TF_URL);
+    tf.env.allowLocalModels = false;
+    try { tf.env.backends.onnx.wasm.numThreads = 1; } catch {}   // GitHub Pages can't be cross-origin isolated
+    const labelsP = fetch(LABELS_URL).then(r => { if (!r.ok) throw new Error("labels " + r.status); return r.json(); });
+    processor = await tf.AutoProcessor.from_pretrained(MODEL);
+    try { model = await loadWeights(DTYPE); }
+    catch (e) {
+      log(`${DTYPE} model failed (${errText(e)}), trying ${DTYPE_FALLBACK}`);
+      S.triedFallback = true;
+      model = await loadWeights(DTYPE_FALLBACK);
+    }
+    const L = await labelsP;
+    S.labels = { parts: L.parts, reject: L.reject || [], emb: L.emb.map(e => unit(e)) };
+    if (S.labels.emb.length !== S.labels.parts.length + S.labels.reject.length) throw new Error("labels file is inconsistent");
+    S.model = "ready"; emit();
+    log(`model ready (${S.dtype}, ${DEVICE})`);
+    if (await waitForCamera(5000)) {             // startup sanity check: what does it see?
+      const t0 = performance.now();
+      try {                                      // (embedFrame switches to fp32 itself if fp16 misbehaves)
+        const e = await embedFrame();
+        log(`first look ${Math.round(performance.now() - t0)} ms (${S.dtype}): ` + topK(e, S.labels).map(([n, s]) => `${n} ${s.toFixed(3)}`).join(", "));
+      } catch (e) { log("first look failed: " + errText(e)); }
+    }
+  })().catch(e => {
+    S.model = "failed"; S.note = errText(e).slice(0, 120); loading = null; emit();
+    log("model failed: " + S.note);
+  });
+  return loading;
+}
+
+const errText = e => (e instanceof Error ? e.message : String(e));
+const fail = (code, why) => Object.assign(new Error(why), { code });   // code = the err sent to jim
+
+function loadWeights(dtype) {
+  const files = {};
+  S.dtype = dtype; S.mb = 0; emit();
+  return tf.CLIPVisionModelWithProjection.from_pretrained(MODEL, {
+    dtype, device: DEVICE,
+    progress_callback: p => {
+      if (p.status !== "progress" || !p.file) return;
+      files[p.file] = p.loaded || 0;
+      S.mb = Object.values(files).reduce((a, b) => a + b, 0) / 1e6;
+      emit();
+    },
+  });
+}
+
+const canvas = typeof document !== "undefined" ? document.createElement("canvas") : null;
+if (canvas) { canvas.width = SIDE; canvas.height = SIDE; }
+
+// The centre square of the video, drawn straight at 256x256 (= the processor's
+// shortest edge and crop), so what the dashed square shows is what the model sees.
+function grabSquare() {
+  const v = S.video, w = v.videoWidth, h = v.videoHeight, s = Math.min(w, h);
+  const c = canvas.getContext("2d", { willReadFrequently: true });
+  c.drawImage(v, (w - s) / 2, (h - s) / 2, s, s, 0, 0, SIDE, SIDE);
+  return tf.RawImage.fromCanvas(canvas);
+}
+
+async function embedOnce() {
+  const inputs = await processor(grabSquare());
+  const out = await model(inputs);
+  const raw = out.image_embeds.data;
+  let n2 = 0; for (const x of raw) n2 += x * x;
+  if (!Number.isFinite(n2) || n2 === 0) throw new Error("an empty or NaN embedding");
+  return unit(raw);                        // image_embeds are NOT unit length
+}
+
+// One frame -> unit embedding, one at a time. Throws fail("camera_off") or
+// fail("model_failed"). If fp16 throws or gives garbage on this phone, the fp32
+// weights are loaded once and the frame is tried again.
+function embedFrame() {
+  const run = embedChain.then(async () => {
+    if (!cameraLive()) throw fail("camera_off", "camera not live");
+    try { return await embedOnce(); }
+    catch (e) {
+      if (!cameraLive()) throw fail("camera_off", "camera stopped: " + errText(e));
+      if (!S.triedFallback && S.dtype !== DTYPE_FALLBACK) {
+        S.triedFallback = true;
+        log(`${S.dtype} gave "${errText(e)}", switching to ${DTYPE_FALLBACK}`);
+        try {
+          S.model = "loading"; emit();
+          model = await loadWeights(DTYPE_FALLBACK);
+          S.model = "ready"; emit();
+          return await embedOnce();
+        } catch (e2) { e = e2; }
+      }
+      S.model = "failed"; S.note = errText(e).slice(0, 120); emit();
+      log("model failed: " + S.note);
+      throw fail("model_failed", S.note);
+    }
+  });
+  embedChain = run.catch(() => {});
+  return run;
+}
+
+// -> base64 JPEG, or null (no photo: encoder failed, or still too big after 4 tries)
+async function jpegBase64() {
+  const v = S.video, w = v.videoWidth, h = v.videoHeight;
+  let side = JPEG_LONG_SIDE, q = JPEG_QUALITY;
+  for (let i = 0; i < 4; i++) {    // shrink until it's under JPEG_MAX_B64 (normally the first try)
+    const k = Math.min(1, side / Math.max(w, h));
+    const c = document.createElement("canvas");
+    c.width = Math.round(w * k); c.height = Math.round(h * k);
+    c.getContext("2d").drawImage(v, 0, 0, c.width, c.height);   // a canvas re-encode carries no EXIF
+    const blob = await new Promise(res => c.toBlob(res, "image/jpeg", q));
+    if (!blob) return null;
+    const b = new Uint8Array(await blob.arrayBuffer());
+    let s = ""; for (let j = 0; j < b.length; j += 0x8000) s += String.fromCharCode.apply(null, b.subarray(j, j + 0x8000));
+    const out = btoa(s);
+    if (out.length <= JPEG_MAX_B64) return out;
+    side = Math.round(side * 0.75); q = Math.max(0.4, q - 0.1);
+  }
+  return null;
+}
+
+// ---- taught parts: IndexedDB "jimEye", store "rows" {label, emb, tid, t} -------------------
+let dbP = null;
+function db() {
+  if (dbP) return dbP;
+  dbP = new Promise(res => {
+    try {
+      const rq = indexedDB.open("jimEye", 1);
+      rq.onupgradeneeded = () => rq.result.createObjectStore("rows", { keyPath: "id", autoIncrement: true });
+      rq.onsuccess = () => res(rq.result);
+      rq.onerror = () => res(null);
+    } catch { res(null); }
+  });
+  return dbP;
+}
+async function store(mode, f) {
+  const d = await db();
+  if (!d) return null;             // private browsing etc.: memory only
+  return new Promise(res => {
+    const tx = d.transaction("rows", mode), st = tx.objectStore("rows");
+    const out = f(st);
+    tx.oncomplete = () => res(out && out.result);
+    tx.onerror = tx.onabort = () => res(null);
+  });
+}
+let memoryP = null;
+function loadMemory() {
+  if (!memoryP) memoryP = store("readonly", st => st.getAll()).then(all => {
+    S.rows = (all || []).map(r => ({ ...r, emb: r.emb instanceof Float32Array ? r.emb : new Float32Array(r.emb) }));
+    emit();
+  });
+  return memoryP;
+}
+async function addRows(rows) {
+  S.rows.push(...rows);
+  await store("readwrite", st => {
+    for (const r of rows) {        // the row's id, so forget/cancel can delete it later
+      const rq = st.put({ label: r.label, emb: r.emb, tid: r.tid, t: r.t });
+      rq.onsuccess = () => { r.id = rq.result; };
+    }
+  });
+  emit();
+}
+async function removeRows(test) {
+  const gone = S.rows.filter(test);
+  S.rows = S.rows.filter(r => !test(r));
+  await store("readwrite", st => {   // by content, not id: a row still being saved has no id yet
+    const c = st.openCursor();
+    c.onsuccess = () => { const cur = c.result; if (cur) { if (test(cur.value)) cur.delete(); cur.continue(); } };
+  });
+  emit();
+  return gone.length;
+}
+
+// ---- requests -----------------------------------------------------------------------
+function setKey(camKey) {
+  camKey = (camKey || "").trim() || null;
+  if (camKey === S.keyStr) return;
+  S.keyStr = camKey; S.key = camKey ? deriveKey(camKey) : null; S.unreadable = 0; S.opened = 0; emit();
+}
+
+// payload: the eye/req message (bytes); topic: the topic it came on (the AAD);
+// publish(topic, Uint8Array): sends the encrypted answer on .../eye/res.
+async function handle(payload, topic, publish) {
+  if (!S.key) { log("request ignored: no camera key on this phone"); return; }
+  let req;
+  try { req = await openSealed(await S.key, topic, payload); }
+  catch { S.unreadable++; emit(); log("request couldn't be decrypted (wrong camera key?)"); return; }
+  S.opened++;
+  const resTopic = topic.replace(/\/req$/, "/res");
+  const reply = async obj => {
+    // A page with Camera off answers errors late, so the phone that IS on wins the race
+    // (jim prefers an ok answer that comes within ~1.5 s).
+    if (!obj.ok && !S.wanted) await new Promise(r => setTimeout(r, OFF_ERROR_DELAY_MS));
+    try { publish(resTopic, await seal(await S.key, resTopic, { v: 1, id: req.id, t: Date.now(), known: knownLabels(S.rows), ...obj })); }
+    catch (e) { log("couldn't send the answer: " + e); }
+  };
+  const bad = checkRequest(req, Date.now(), S.seen);
+  if (bad === "stale") { S.stale++; emit(); return log(`request dropped: its time is ${Math.round((req.t - Date.now()) / 1000)} s from this phone's`); }
+  if (bad === "drop") return log("request dropped (malformed or repeated)");
+  if (req.op === "cancel" && !bad) return cancel(req.target);
+  // Camera off: stay out of list/teach/forget entirely (another page may hold the
+  // taught parts), and only answer a look, late.
+  if (!S.wanted && req.op !== "look") return log(`${req.op} ignored: Camera is off on this page`);
+  if (bad) return reply({ ok: false, err: bad });
+  if (S.queue.length >= MAX_QUEUE) return reply({ ok: false, err: "busy" });
+  S.queue.push({ req, reply, aborted: false });
+  if (!S.current) pump();
+}
+
+async function cancel(target) {
+  S.queue = S.queue.filter(j => j.req.id !== target);
+  if (S.current && S.current.req.id === target) S.current.aborted = true;
+  const n = await removeRows(r => r.tid === target);           // a teach that already saved
+  log(`cancelled ${target}` + (n ? `, removed ${n} photo(s)` : ""));
+}
+
+async function pump() {
+  while (S.queue.length) {
+    const job = S.current = S.queue.shift();
+    try {
+      const res = await run(job);
+      if (!job.aborted && res) await job.reply(res);
+    } catch (e) {
+      log(`${job.req.op} failed: ${errText(e)}`);
+      const err = e && e.code ? e.code : cameraLive() ? "model_failed" : "camera_off";
+      if (!job.aborted) await job.reply({ ok: false, err });
+    }
+  }
+  S.current = null;
+}
+
+async function ready() {           // -> null or an error code
+  if (!S.wanted || S.camera === "error") return "camera_off";
+  if (!(await waitForCamera(CAMERA_WAIT_MS))) return "camera_off";
+  if (S.model === "failed") return "model_failed";
+  if (S.model !== "ready") return "model_loading";
+  return null;
+}
+
+async function run(job) {
+  const { req } = job;
+  await loadMemory();
+  if (req.op === "list") return { ok: true, err: null };
+  if (req.op === "forget") {
+    const name = req.name.trim().toLowerCase();
+    return { ok: true, err: null, removed: await removeRows(r => r.label.toLowerCase() === name) };
+  }
+  const err = await ready();
+  if (err) return { ok: false, err };
+
+  if (req.op === "look") {
+    const e = await embedFrame();
+    const r = identify(e, S.labels, S.rows);
+    S.lastLook = { emb: e, t: Date.now() };
+    log(`look: ${r.how} ${r.sure ? "sure" : "unsure"} ${r.label || "-"} (${r.score}) [${r.guesses.join(", ")}]`);
+    const out = { ok: true, err: null, ...r };
+    if (req.photo === "yes" || (req.photo === "if_unsure" && !r.sure)) {
+      if (!cameraLive()) throw fail("camera_off", "camera stopped before the photo");
+      const jpeg = await jpegBase64();
+      if (jpeg) out.jpeg = jpeg; else log("photo left out (encoder failed or over 100 KB)");
+    }
+    return out;
+  }
+
+  // teach: a few frames ~300 ms apart, plus the frame jim was just unsure about if
+  // it shows the same thing (it could have been a different part)
+  const name = req.name.trim();
+  const embs = [];
+  for (let i = 0; i < TEACH_FRAMES; i++) {
+    if (i) await new Promise(r => setTimeout(r, TEACH_GAP_MS));
+    if (job.aborted) return null;
+    embs.push(await embedFrame());        // throws camera_off / model_failed
+  }
+  const L = S.lastLook;
+  if (L && Date.now() - L.t < LAST_LOOK_MS && dot(L.emb, embs[0]) >= LAST_LOOK_SAME) embs.push(L.emb);
+  if (job.aborted) return null;
+  const t = Date.now();
+  await addRows(embs.map(emb => ({ label: name, emb, tid: req.id, t })));
+  const count = S.rows.filter(r => r.label.toLowerCase() === name.toLowerCase()).length;
+  log(`taught "${name}": ${embs.length} photo(s), ${count} in all`);
+  return { ok: true, err: null, count };
+}
+
+// ---- debug overlay (?debug=1): live top-3 every ~1 s --------------------------------------
+function debugLoop() {
+  clearInterval(debugTimer); debugTimer = null;
+  if (!S.overlay || !S.wanted) return;
+  debugTimer = setInterval(async () => {
+    if (S.model !== "ready" || !cameraLive() || S.current || document.visibilityState !== "visible") return;
+    try {
+      const t0 = performance.now(), e = await embedFrame(), ms = Math.round(performance.now() - t0);
+      const r = identify(e, S.labels, S.rows);
+      S.overlay.textContent = topK(e, S.labels).map(([n, s]) => `${s.toFixed(3)} ${n}`).join("\n")
+        + `\n${ms} ms · ${r.how}${r.sure ? " sure" : ""} ${r.label}`;
+    } catch (err) { S.overlay.textContent = "embed failed: " + err; }
+  }, 1000);
+}
+
+// ---- public API -----------------------------------------------------------------------
+// start({video, key, overlay}): turn the camera on (asks permission the first time)
+// and load the model if it isn't yet. overlay: an element for the debug readout.
+async function start(opts = {}) {
+  if (opts.video) S.video = opts.video;
+  if ("key" in opts) setKey(opts.key);
+  if ("overlay" in opts) S.overlay = opts.overlay;
+  S.wanted = true; S.paused = false;
+  loadMemory();
+  const cam = startCamera();
+  loadModel();
+  debugLoop();
+  await cam;
+}
+
+function stop() {
+  S.wanted = false; S.paused = false; camGen++;
+  stopTracks(); S.camera = "off";
+  clearInterval(debugTimer); debugTimer = null;
+  emit();
+}
+
+// While the mic is listening (only if the page's "pause camera while I talk" is on).
+function pause() {
+  if (!S.wanted || S.paused) return;
+  S.paused = true; camGen++; stopTracks(); S.camera = "off"; emit();
+}
+function resume() {
+  if (!S.wanted || !S.paused) return;
+  S.paused = false; startCamera();
+}
+
+if (typeof window !== "undefined") {
+  window.jimEye = { start, stop, pause, resume, handle, state, onState, setKey };
+  window.dispatchEvent(new Event("jimeye"));
+}

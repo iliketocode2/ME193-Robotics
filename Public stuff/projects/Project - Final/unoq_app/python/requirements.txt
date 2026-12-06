@@ -2,4 +2,6 @@ paho-mqtt>=2.0,<3
 numpy
 onnxruntime
 pillow
+# cryptography (phone link), google-genai and anthropic (web lookup) come with the
+# App Lab base image too (checked in the app venv, Dec 2026); not listed so uv leaves them alone.
 # OpenCV comes with the App Lab base image (a pinned custom build); listing it here makes uv fail.

@@ -9,8 +9,8 @@ answer aloud. So:
 queues the command exactly like a message on ME193/q/will/cmd, waits for it
 to finish, and answers with what jim said while running it (plain text).
 Slash commands (/status, /stop, /help) answer straight away.
-GET /health answers "ok". Extra routes (e.g. /snap and /labels for the
-photo collector, tools/collect_parts.py) are passed in by main.py.
+GET /health answers "ok". main.py can pass in extra GET routes (it passes
+none now that the board's webcam and its /snap photo collector are gone).
 
 Plain HTTP on the local network only: the phone and jim must be on the same
 Wi-Fi (or jim on the phone's hotspot). Anyone on that network can send jim

@@ -5,8 +5,10 @@ Due Dec 8, 10:30am. 30 points (works / creative / looks great, 10 each).
 Jim is an Arduino UNO Q (4 GB) that takes plain-English commands over MQTT,
 plans them with a small language model running on the board itself
 (llama.cpp, no cloud), and carries them out with a fixed set of skills:
-the LED matrix, an MPU-6050 IMU, MQTT replies, and a webcam that recognises
-the part you hold up and learns new ones ([vision/](vision)).
+the LED matrix, an MPU-6050 IMU, and MQTT replies. It also recognises the part
+you hold up to an iPhone and learns new ones: the phone runs a small vision
+model in Safari, and when it isn't sure, the board can ask Gemini with Google
+Search ([vision/](vision)).
 
 ## Assignment requirements and where they're met
 
@@ -17,7 +19,7 @@ the part you hold up and learns new ones ([vision/](vision)).
 | Run commands through an LLM, with skills | [planner.py](unoq_app/python/planner.py) (prompt + JSON-schema grammar) → [skills.py](unoq_app/python/skills.py) |
 | Return requested info (yaw etc.) or "I am done" | `send_message` skill with live values (`{yaw}`, `{temperature}`, ...) filled in when the step runs |
 | Knows its limits | `refuse` skill, plan validation, honest "I can't read yaw: no IMU is connected" instead of made-up numbers |
-| Compare two or more models | [llm/bench](llm/bench) (6 LLMs on the board, 62 test commands) and [vision/](vision) (6 vision models) |
+| Compare two or more models | [llm/bench](llm/bench) (6 LLMs on the board, 62 test commands) and [vision/](vision) (3 vision models, MobileCLIP-S0, MobileCLIP-S2 and CLIP ViT-B/32, each at fp32 and int8: 6 versions) |
 
 ## How it works
 
@@ -34,11 +36,19 @@ the part you hold up and learns new ones ([vision/](vision)).
                                                    │      ├─► validate(): known skills, sane values,
                                                    │      │     no command/system topics
                                                    │      └─► executor: show_text, show_icon, clear_display,
-                                                   │            reset_yaw, wait, send_message, refuse
+                                                   │            reset_yaw, wait, send_message, refuse,
+                                                   │            look, remember_part, forget_part (phone camera, below)
                                                    │
                                                    └─ Bridge ─► STM32 sketch: LED matrix frames,
                                                                 MPU-6050 at 100 Hz (Qwiic or SDA/SCL)
  replies ◄── ME193/q/will/reply (or the topic the command names), /status, /log (JSON per command)
+
+ iPhone, Jim Remote page (Safari)                            UNO Q "jim"
+ ────────────────────────────────                            ─────────────────────────────────────
+ camera ─► MobileCLIP-S0 fp32     ◄── ME193/q/will/eye/req ◄── phone_vision.py (look / teach / forget)
+           + taught examples      ──► ME193/q/will/eye/res ──►   │   both topics AES-GCM encrypted
+                                                                 └─► not sure + photo: web_lookup.py
+                                                                       ─► Gemini 2.5 Flash-Lite + Google Search
 ```
 
 Design decisions, each from a measurement:
@@ -53,6 +63,73 @@ Design decisions, each from a measurement:
   server starts, and uses the rule planner until that finishes.
 - **The safety path doesn't depend on the model.** `/stop` cancels the running plan (even
   mid-LLM-call), drops the queue, and blanks the matrix from the MQTT thread.
+
+## Phone camera and web lookup
+
+The part recognition moved from a USB webcam on the board to the iPhone that
+already runs the [Jim Remote page](remote). Details and measurements are in
+[vision/README.md](vision/README.md). In short:
+
+- **The phone runs the vision model.** MobileCLIP-S0, fp32 (45.5 MB, downloaded
+  once and cached by Safari), through transformers.js 4.3.2 on WASM. It compares
+  the centre square of the camera view with text embeddings of 26 parts and with
+  the examples you taught it ("this is my HC-SR04"), which it keeps in the page's
+  IndexedDB.
+- **The board asks, the phone answers.** `phone_vision.py` publishes a request on
+  `ME193/q/will/eye/req`; the page answers on `ME193/q/will/eye/res`. Both are
+  encrypted with AES-GCM using a key derived from `data/cam_key.txt`, which you
+  type into the page once. The broker is public, so without this anyone could
+  read the answers or send fake requests.
+- **Gemini names what the phone can't.** When the phone isn't sure, it sends
+  back a small photo and the board asks Gemini (with Google Search) for a
+  specific name: "A web search says it's an MPU-6050 breakout." "Look it up"
+  asks for one directly. Without a key, jim just asks you what the part is, as
+  before.
+- **Why fp32:** transformers.js loads the 8-bit model by default, and the 8-bit
+  MobileCLIP models score at chance (4% top-1 on our test set, on the board and
+  in transformers.js).
+- **Roboflow was considered and not used.** Its browser library runs object
+  detectors, which need 30-50 labelled boxes per part and a training run that
+  can take up to 24 hours on the free tier, and its browser key can't be
+  revoked. A CLIP-style model can name parts it was never trained on and learns
+  a new one from 3 frames.
+
+### Web lookup (Gemini)
+
+[web_lookup.py](unoq_app/python/web_lookup.py) calls Gemini through the
+`google-genai` SDK, which is already in the board's app image (2.34.0). The
+default model is `gemini-2.5-flash-lite`, the one model whose Google Search
+grounding is on the free tier (500 grounded requests a day, per Google's
+pricing page in Dec 2026). It first asks with the Google Search tool and, on any
+error, once more without it. jim allows one lookup at a time, at least 5 s
+apart, at most 40 a day, and gives up after 10 s ("I can't look it up: the web
+search timed out."). `/stop` abandons a lookup at once.
+
+To turn it on, make a free API key in Google AI Studio
+(<https://aistudio.google.com/apikey>) and put it on the board:
+
+```bash
+ssh arduino@<board-ip> 'umask 077; cat > ~/ArduinoApps/jim/data/gemini_key.txt'
+# paste the key, press Enter, then Ctrl-D
+```
+
+The key is read at each lookup, so no restart is needed; `/status` shows
+whether web lookup is on. `data/` is never deployed or committed. Optional
+files in the same folder: `gemini_model.txt` (another model name) and
+`anthropic_key.txt` (a Claude Haiku 5.5 fallback if Gemini fails).
+
+> [!IMPORTANT]
+> **Privacy.** On Gemini's free tier, Google may use what you send, photos
+> included, to improve its products. Photos leave the phone only for a web
+> lookup (when the phone is unsure and a key is set, or when you say "look it
+> up"). They cross the public broker encrypted, are about 512 px, and are
+> re-encoded from a canvas, so they carry no EXIF or location data. Don't hold
+> anything private up to the camera.
+>
+> Commands themselves are not signed: anyone who publishes "look it up" to
+> `ME193/q/will/cmd` while your Camera is on makes the phone take a photo and
+> jim send it to the lookup service (capped at 40 a day, one every 5 s). Turn
+> Camera off in Jim Remote when you aren't using it.
 
 ## Model comparison
 
@@ -120,7 +197,8 @@ commands.
 
 **Still wrong in v3:** "make the LED matrix blue" shows the word "blue" instead of refusing.
 
-**Run 4: adding the camera (prompt v4).** jim gained `{part}`, `{known_parts}`, `remember_part`
+**Run 4: adding the camera (prompt v4).** (This was the board webcam; the phone camera
+kept the same skills and prompt, so these results still apply.) jim gained `{part}`, `{known_parts}`, `remember_part`
 and `forget_part`, and 10 new test commands (#53-62). Qwen3-1.7B scored 59/62. One new failure
 was dangerous: "turn on the camera and take a picture" became `remember_part("HC-SR04 sensor")`,
 a name copied from a prompt example. Without a check, jim would have stored whatever was in front
@@ -182,6 +260,7 @@ python tools/mqtt_cmd.py --listen
 
 # tests that need no board
 python tests/test_offline.py
+python tests/test_web_lookup.py
 ```
 
 From Git Bash, prefix slash commands with `MSYS_NO_PATHCONV=1` (otherwise `/status` becomes a Windows path).
@@ -193,10 +272,14 @@ From Git Bash, prefix slash commands with `MSYS_NO_PATHCONV=1` (otherwise `/stat
 | `unoq_app/` | The App Lab app (`python/` runs in Docker on the board, `sketch/` on the STM32) |
 | `llm/setup_jim.sh`, `llm/llama-server.service` | Board setup and the LLM service |
 | `llm/bench/` | Benchmark: `cases.jsonl` (52 commands; 41-52 held out), `run_bench.py`, `results/` |
-| `vision/` | Part recognition: part list, benchmark, results ([README](vision/README.md)) |
-| `remote/` | Jim Remote page (GitHub Pages), voice clips, iOS Shortcut guide ([README](remote/README.md)) |
-| `tools/` | `deploy.py`, `mqtt_cmd.py` |
-| `tests/test_offline.py` | Rule planner, validation and executor checks with fakes |
+| `unoq_app/python/phone_vision.py`, `eye_crypto.py` | Board side of the phone camera: requests to the phone, AES-GCM for the eye topics |
+| `unoq_app/python/web_lookup.py` | Gemini + Google Search lookup (Claude fallback), with rate limits |
+| `unoq_app/python/vision.py` | The old board webcam version; not imported, kept as a fallback plan |
+| `vision/` | Part recognition: part list, phone labels, benchmark, results ([README](vision/README.md)) |
+| `remote/` | Jim Remote page (GitHub Pages) with the phone camera (`site/eye.js`), voice clips, iOS Shortcut guide ([README](remote/README.md)) |
+| `tools/` | `deploy.py`, `mqtt_cmd.py`, `eye_cli.py` (talks to the phone camera like the board does, for testing the page) |
+| `tests/test_offline.py` | Rule planner, validation, executor and phone-camera checks with fakes |
+| `tests/test_web_lookup.py` | Web lookup with a fake Gemini client: setup, retries, rate limits, timeout, `/stop` |
 
 ## Status
 
@@ -204,8 +287,12 @@ From Git Bash, prefix slash commands with `MSYS_NO_PATHCONV=1` (otherwise `/stat
 - [x] Stage 2: on-board LLM (llama.cpp), model benchmark
 - [x] Stage 3: JSON-schema grammar, plan validation, refusals
 - [x] Stage 4 (first skills): LED matrix text/icons, IMU values, waits, MQTT replies
-- [x] Part recognition: MobileCLIP-S2 on the board, `{part}`, `remember_part`, `forget_part`, asks when unsure
-      (tested with photos in place of camera frames; needs the webcam for a real test)
+- [x] Part recognition, first version: MobileCLIP-S2 on the board with a USB webcam, `{part}`, `remember_part`,
+      `forget_part`, asks when unsure (tested with photos in place of camera frames)
+- [ ] Part recognition on the iPhone: MobileCLIP-S0 fp32 in Safari, taught examples on the phone, encrypted
+      eye/req and eye/res. Code and offline tests done; not yet tested on a real iPhone
+- [ ] Web lookup: Gemini 2.5 Flash-Lite with Google Search on the board. Offline tests with a fake client pass;
+      never called with a real key yet
 - [x] Voice from an iPhone: [Jim Remote page](https://iliketocode2.github.io/jim-remote/) (hold to talk, replies in Will's
       voice clips) and the "Talk to Jim" Siri Shortcut via the `/ask` endpoint ([remote/](remote)). Not yet tested on a real
       iPhone or against the real jim.

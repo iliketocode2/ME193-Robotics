@@ -64,16 +64,19 @@
   #start button { height: 60px; padding: 0 32px; border-radius: 18px; border: none; background: var(--accent);
     color: var(--accent-ink); font-size: 18px; font-weight: 600; }
   #start p { color: var(--muted); max-width: 320px; margin: 0; }
-  /* camera view: what jim's webcam sees (frames come over MQTT while this is open) */
+  /* camera view: the phone's back camera is jim's eye (eye.js). The box takes the video's
+     shape (set from its size in camLayout), so the dashed square is exactly the centre
+     square the model looks at. */
   #campanel { margin-bottom: 8px; }
-  /* width from the height limit, so the box is always exactly 4:3 like the frames and the
-     dashed square lines up with the picture (a wide, short box put it in the wrong place) */
   .camwrap { position: relative; width: min(100%, calc(32vh * 4 / 3)); aspect-ratio: 4 / 3; background: #000;
     border-radius: 12px; overflow: hidden; margin: 0 auto; }
-  .camwrap img { width: 100%; height: 100%; object-fit: contain; display: block; }
+  .camwrap video { width: 100%; height: 100%; object-fit: contain; display: block; }
   .cropbox { position: absolute; top: 0; bottom: 0; left: 12.5%; right: 12.5%;
     border: 2px dashed rgba(255, 255, 255, 0.75); border-radius: 4px; pointer-events: none; }
+  #eyedebug { position: absolute; left: 4px; top: 4px; margin: 0; padding: 3px 5px; border-radius: 6px;
+    font: 10px/1.3 ui-monospace, Menlo, monospace; color: #fff; background: rgba(0, 0, 0, 0.55); pointer-events: none; }
   #caminfo { font-size: 12px; color: var(--muted); margin-top: 4px; text-align: center; }
+  .camopts { font-size: 12px; color: var(--muted); text-align: center; margin-top: 2px; }
   #debug { font: 11px/1.35 ui-monospace, Menlo, monospace; white-space: pre-wrap; max-height: 22vh; overflow-y: auto;
     border-top: 1px solid var(--line); padding: 6px 0; color: var(--muted); -webkit-user-select: text; user-select: text; }
 </style>
@@ -91,8 +94,10 @@
 </header>
 <div id="doing"></div>
 <div id="campanel" hidden>
-  <div class="camwrap"><img id="camimg" alt="jim's camera"><div class="cropbox"></div></div>
-  <div id="caminfo">waiting for jim's camera…</div>
+  <div class="camwrap"><video id="camvideo" playsinline muted autoplay></video><div class="cropbox"></div>
+    <pre id="eyedebug" hidden></pre></div>
+  <div id="caminfo">camera off</div>
+  <label class="camopts"><input type="checkbox" id="eyepause"> pause the camera while I talk</label>
 </div>
 <div id="log" aria-live="polite"></div>
 <div id="controls">
@@ -111,6 +116,7 @@
 <pre id="debug" hidden></pre>
 
 <script src="https://unpkg.com/mqtt@5.10.1/dist/mqtt.min.js"></script>
+<script type="module" src="eye.js"></script>
 <script>
 // ---- settings -----------------------------------------------------------------------
 // The page is served over HTTPS, so it must use the broker's encrypted websocket port
@@ -119,7 +125,7 @@ const BROKER = "wss://test.mosquitto.org:8081";
 const NAME = "will";
 const T = { cmd: `ME193/q/${NAME}/cmd`, reply: `ME193/q/${NAME}/reply`, status: `ME193/q/${NAME}/status`,
             log: `ME193/q/${NAME}/log`, online: `ME193/q/${NAME}/online`,
-            cam: `ME193/q/${NAME}/cam`, camWatch: `ME193/q/${NAME}/cam/watch`, camInfo: `ME193/q/${NAME}/cam/info` };
+            eyeReq: `ME193/q/${NAME}/eye/req`, eyeRes: `ME193/q/${NAME}/eye/res` };
 const STILL_THINKING_MS = 12000;
 const MIC_SETTLE_MS = 200;      // after silencing jim, let iOS switch the audio session before listening
 const MIC_START_TIMEOUT_MS = 1500;   // no "mic started" by then: restart the recogniser
@@ -207,12 +213,15 @@ const PREFIXES = [
   ["gotit", /^got it[:.]?\s*/i, true],                    // "that's a servo motor..."
   ["stopped", /^stopped\.\s*/i, false],                   // "Cleared the display..." is on screen
 ];
+// jim can't use the phone camera: the "can't see" clip, then the reason (what to tap).
+const NOCAM = /^(?:sorry, )?i can't (?:read part|look it up|see the part)[:,].*phone camera (?:is off|isn't answering|isn't set up)/i;
+const NOCAM_HEAD = /^(?:sorry, )?i can't (?:read part|look it up|see the part)[:,]\s*/i;
 function plan(text) {
   const n = norm(text);
   for (const [id, v] of Object.entries(phrases)) if (n === norm(v.text)) return [id, ""];
+  if (NOCAM.test(text) && phrases.nocam) return ["nocam", text.replace(NOCAM_HEAD, "")];
   for (const [id, re, readRest] of PREFIXES)
     if (phrases[id] && re.test(text)) return [id, readRest ? text.replace(re, "") : ""];
-  if (/^i can't read part: no camera is connected/i.test(text) && phrases.nocam) return ["nocam", ""];
   return [null, text];
 }
 
@@ -305,26 +314,18 @@ function connect() {
                                   clean: true, reconnectPeriod: 3000, connectTimeout: 10000 });
   client.on("connect", () => {
     $("conn").textContent = "broker connected"; $("dot").className = "dot on";
-    client.subscribe([T.reply, T.status, T.log, T.online]);
-    if (camOn) camStart();
+    client.subscribe([T.reply, T.status, T.log, T.online, T.eyeReq]);
     dbg("mqtt connected");
   });
   client.on("reconnect", () => { $("conn").textContent = "reconnecting…"; $("dot").className = "dot"; });
   client.on("close", () => { $("conn").textContent = "offline"; $("dot").className = "dot off"; });
   client.on("message", (topic, payload, packet) => {
-    if (topic === T.cam) return camFrame(payload);
-    const text = payload.toString();
-    if (topic === T.camInfo) {
-      $("caminfo").textContent = "jim: " + text;
-      // Ask for the key again next time Camera is pressed. Only when no frame has arrived
-      // yet: anyone can make jim say "wrong camera key" by sending a bad one, and that
-      // mustn't erase a key that works.
-      if (camOn && !camLast && /wrong camera key/.test(text)) {
-        try { localStorage.removeItem(CAM_KEY_STORE); } catch {}
-        camStop(); camOn = false; $("cam").textContent = "Camera";
-      }
+    if (topic === T.eyeReq) {                  // jim wants the camera: binary, encrypted
+      if (packet.retain || !window.jimEye) return;
+      jimEye.handle(new Uint8Array(payload), topic, (t, bytes) => client.publish(t, bytes, { qos: 1 }));
       return;
     }
+    const text = payload.toString();
     if (topic === T.online) {
       $("conn").textContent = text === "online" ? "jim online" : "jim offline";
       $("dot").className = "dot " + (text === "online" ? "on" : "off");
@@ -468,6 +469,7 @@ function startListening() {
   committed = ""; sessionText = ""; micTries = 0;
   audioMode("play-and-record");
   $("talk").classList.add("listening"); $("talk").textContent = "Listening… release to send";
+  if (eyePause && camOn) withEye(eye => eye.pause());   // only if "pause the camera while I talk" is on
   showMemo();
   // Open the mic only after jim's audio has stopped, or it hears jim (feedback loop).
   startTimer = setTimeout(() => { startTimer = null; openMic(); }, MIC_SETTLE_MS);
@@ -480,6 +482,7 @@ function stopListening() {
   if (startTimer) { clearTimeout(startTimer); startTimer = null; }
   clearTimeout(micTimer);
   listening = false;                        // no more restarts
+  if (camOn) withEye(eye => eye.resume());  // back on before jim asks for a look (no-op if not paused)
   if (rec) { try { rec.stop(); } catch {} }
   // Wait for the last session to hand over its words (at most 1 s), then send.
   Promise.race([recEnded, new Promise(r => setTimeout(r, 1000))]).then(() => {
@@ -543,15 +546,16 @@ function memoHeard(text) {
 
 function hideMemo() { if (anim) cancelAnimationFrame(anim); if (memo) memo.remove(); memo = null; }
 
-// ---- camera view ---------------------------------------------------------------------------
-// jim only streams while someone says "on" (every 5 s); it stops 15 s after the last one,
-// so closing the tab also stops the feed. Frames are ~12 KB JPEGs at ~3 per second.
-// The broker is public, so each "on" is signed with the camera key from jim's
-// data/cam_key.txt: "<ms>.<HMAC-SHA256(key, 'watch:<ms>')>". The key stays in
-// this browser (localStorage) and never goes over MQTT.
-let camOn = false, camBeat = null, camUrl = null, camFrames = [], camLast = 0;
-let camGen = 0;                // bumped by camStop, so a beat still signing afterwards doesn't send
+// ---- camera: the phone is jim's eye (eye.js) --------------------------------------------------
+// When jim needs to see ("what am I holding?"), it sends an encrypted request on eye/req;
+// eye.js looks through this phone's back camera, runs the vision model in the browser and
+// answers on eye/res. Requests and answers are sealed with a key made from the camera key in
+// jim's data/cam_key.txt, because the broker is public. The key stays in this browser
+// (localStorage) and never goes over MQTT. Parts you teach jim are stored in this browser too.
 const CAM_KEY_STORE = "jimCamKey";
+const EYE_ON_STORE = "jimEyeOn";       // "1": Camera was on last time, turn it on at Start
+const EYE_PAUSE_STORE = "jimEyePause"; // "1": stop the camera while the mic listens
+let camOn = false;
 
 function camKey() {
   let key = null;
@@ -562,61 +566,69 @@ function camKey() {
   }
   return key || null;
 }
+function storedCamKey() { try { return localStorage.getItem(CAM_KEY_STORE); } catch { return null; } }
 
-async function camSign(key) {
-  const enc = new TextEncoder(), t = Date.now();
-  const k = await crypto.subtle.importKey("raw", enc.encode(key), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
-  const sig = new Uint8Array(await crypto.subtle.sign("HMAC", k, enc.encode("watch:" + t)));
-  return t + "." + Array.from(sig, b => b.toString(16).padStart(2, "0")).join("");
+// eye.js is a module, so it may arrive a moment after this script
+function withEye(f) {
+  if (window.jimEye) return f(window.jimEye);
+  window.addEventListener("jimeye", () => f(window.jimEye), { once: true });
 }
 
-function camStart() {
-  if (!client || !client.connected) return;
-  const key = camKey();
-  if (!key) { $("caminfo").textContent = "no camera key: jim won't stream without it"; return; }
-  if (!crypto.subtle) { $("caminfo").textContent = "this page needs https (or localhost) to sign camera requests"; return; }
-  client.subscribe([T.cam, T.camInfo]);
-  const gen = ++camGen;
-  const beat = async () => {
-    try {
-      const msg = await camSign(key);
-      if (gen !== camGen || !camOn) return;        // closed while signing: don't wake jim's camera
-      client.publish(T.camWatch, msg, { qos: 0 });
-    } catch (e) { dbg("cam sign failed: " + e); }
-  };
-  beat();
-  clearInterval(camBeat);
-  camBeat = setInterval(beat, 5000);
+const pauseParam = (location.search.match(/[?&]pause=([01])/) || [])[1];
+if (pauseParam) { try { localStorage.setItem(EYE_PAUSE_STORE, pauseParam); } catch {} }
+let eyePause = false;
+try { eyePause = localStorage.getItem(EYE_PAUSE_STORE) === "1"; } catch {}
+$("eyepause").checked = eyePause;
+$("eyepause").onchange = () => {
+  eyePause = $("eyepause").checked;
+  try { localStorage.setItem(EYE_PAUSE_STORE, eyePause ? "1" : "0"); } catch {}
+};
+
+// The box takes the video's shape, and the dashed square is its centre square.
+function camLayout() {
+  const v = $("camvideo"), w = v.videoWidth, h = v.videoHeight;
+  if (!w || !h) return;
+  const wrap = document.querySelector(".camwrap"), box = document.querySelector(".cropbox");
+  wrap.style.aspectRatio = `${w} / ${h}`;
+  wrap.style.width = `min(100%, calc(32vh * ${w} / ${h}))`;
+  const x = w > h ? (1 - h / w) / 2 * 100 : 0, y = h > w ? (1 - w / h) / 2 * 100 : 0;
+  Object.assign(box.style, { left: x + "%", right: x + "%", top: y + "%", bottom: y + "%" });
 }
+$("camvideo").addEventListener("loadedmetadata", camLayout);
+$("camvideo").addEventListener("resize", camLayout);
 
-function camStop() {
-  camGen++;
-  clearInterval(camBeat); camBeat = null;
-  if (client && client.connected) client.unsubscribe([T.cam, T.camInfo]);
-}
-
-function camFrame(payload) {
-  const url = URL.createObjectURL(new Blob([payload], { type: "image/jpeg" }));
-  const img = $("camimg");
-  img.onload = () => { if (camUrl && camUrl !== url) URL.revokeObjectURL(camUrl); camUrl = url; };
-  img.src = url;
-  const now = Date.now();
-  camFrames = camFrames.filter(t => now - t < 3000); camFrames.push(now); camLast = now;
-  $("caminfo").textContent = `live · ${(camFrames.length / 3).toFixed(1)} fps · ${(payload.length / 1024).toFixed(0)} KB · `
-    + "the dashed square is what jim's model looks at";
-}
-
-setInterval(() => {                              // say so when frames stop coming
-  if (camOn && camLast && Date.now() - camLast > 4000) $("caminfo").textContent = "no frames from jim for a few seconds…";
-}, 2000);
-
-$("cam").onclick = () => {
-  camOn = !camOn;
+function camSet(on) {
+  if (on) {
+    if (!window.isSecureContext || !crypto.subtle) { $("caminfo").textContent = "the camera needs this page on https"; return; }
+    const key = camKey();
+    if (!key) { $("caminfo").textContent = "no camera key: jim's requests can't be read without it"; return; }
+    camOn = true;
+    withEye(eye => eye.start({ video: $("camvideo"), key, overlay: DEBUG ? $("eyedebug") : null }));
+  } else {
+    camOn = false;
+    withEye(eye => eye.stop());
+  }
+  try { localStorage.setItem(EYE_ON_STORE, camOn ? "1" : "0"); } catch {}
   $("campanel").hidden = !camOn;
   $("cam").textContent = camOn ? "Camera ✓" : "Camera";
-  if (camOn) { camLast = 0; $("caminfo").textContent = "waiting for jim's camera…"; camStart(); } else camStop();
   scrollLog();
+}
+$("cam").onclick = () => camSet(!camOn);
+
+// Tap the status line to type the camera key again (e.g. after jim got a new one).
+// The prompt opens blank on purpose: the screen may be on a projector.
+$("caminfo").onclick = () => {
+  const key = (prompt("Camera key (on jim: cat ~/ArduinoApps/jim/data/cam_key.txt)") || "").trim();
+  if (!key) return;
+  try { localStorage.setItem(CAM_KEY_STORE, key); } catch {}
+  withEye(eye => eye.setKey(key));
 };
+
+if (DEBUG) $("eyedebug").hidden = false;
+withEye(eye => {
+  eye.setKey(storedCamKey());          // so jim hears "camera is off" rather than nothing
+  eye.onState(s => { if (camOn || s.camera === "error") $("caminfo").textContent = s.text; });
+});
 
 // ---- buttons ------------------------------------------------------------------------------
 const talk = $("talk");
@@ -654,6 +666,9 @@ $("startBtn").onclick = async () => {
   audioMode("playback");
   pickVoice();
   connect();
+  let eyeWasOn = false;
+  try { eyeWasOn = localStorage.getItem(EYE_ON_STORE) === "1"; } catch {}
+  if (eyeWasOn && storedCamKey()) camSet(true);
   await phrasesReady;
   add("jim", phrases.greeting ? phrases.greeting.text : "Hi, I'm Jim.");
   await loadClips();
