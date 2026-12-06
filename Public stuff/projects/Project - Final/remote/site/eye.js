@@ -4,7 +4,9 @@
 // through the phone's back camera, runs MobileCLIP-S0's image encoder in the
 // browser (transformers.js, WebAssembly), and answers. Parts you teach jim
 // ("this is my HC-SR04") are stored here, in this browser's IndexedDB, as image
-// embeddings. Every request and answer is encrypted with a key made from the
+// embeddings. It also ships ~300 web photos of the 26 parts as image embeddings
+// (eye/web_s0.json, made by vision/make_web_examples.mjs), which sharpen the guess
+// by name. Every request and answer is encrypted with a key made from the
 // camera key (see the envelope below), because the broker is public.
 //
 // The page loads this as a module; it sets window.jimEye = {start, stop, pause,
@@ -23,6 +25,7 @@ export const DTYPE_FALLBACK = "fp32";
 const DEVICE = "wasm";             // WebGPU in iOS 26 Safari breaks many ONNX models
 const MODEL_MB = { fp16: 22.9, fp32: 45.5 };
 const LABELS_URL = "eye/labels_s0.json";
+const WEB_URL = "eye/web_s0.json";
 const SIDE = 256;                  // the processor's crop size: no resize happens
 
 export const SURE_MARGIN = 0.025;  // best part this much above the second: sure
@@ -30,6 +33,15 @@ export const FLOOR = 0.20;         // best part below this: nothing there
 export const MEMORY_SURE = 0.85;   // a taught photo this similar: that's it
 export const MEMORY_MAYBE = 0.75;  // this similar: first guess, but ask
 export const LAST_LOOK_SAME = 0.80;
+// Web examples: each part's score by name gets WEB_WEIGHT x (mean similarity of its
+// WEB_K closest web photos). Tuned on the web photos (leave-one-out), then checked once
+// on the 73 held-out test photos: top-1 71% -> 77%, top-3 92% -> 95%, sure-and-wrong 2 -> 1.
+// The margin for "sure" is wider with them (scores spread more): at 0.04 jim was sure more
+// often AND wrong less often than without web examples at 0.025. "Nothing there" is still
+// decided by the names alone, so the web photos can't make jim see a part in an empty frame.
+export const WEB_K = 3;
+export const WEB_WEIGHT = 0.5;
+export const WEB_SURE_MARGIN = 0.04;
 export const TEACH_FRAMES = 3;
 const TEACH_GAP_MS = 300;
 const LAST_LOOK_MS = 120000;
@@ -80,9 +92,50 @@ export function unit(v) {
 }
 const r3 = x => Math.round(x * 1000) / 1000;
 
+// eye/web_s0.json -> {lab: [part index per photo], emb: [unit Float32Array per photo]}.
+// Throws if it doesn't fit these labels (then the page just goes without it).
+export function decodeWeb(J, labels) {
+  const P = labels.parts.length, D = labels.emb[0].length;
+  if (!J || JSON.stringify(J.parts) !== JSON.stringify(labels.parts)) throw new Error("web examples are for other part names");
+  if (J.dim !== D || J.q !== "int8/row") throw new Error("web examples have the wrong format");
+  const bin = atob(J.emb), n = J.lab.length;
+  if (bin.length !== n * D) throw new Error("web examples are truncated");
+  const q = new Int8Array(n * D);
+  for (let i = 0; i < q.length; i++) q[i] = bin.charCodeAt(i) << 24 >> 24;
+  const count = new Array(P).fill(0), lab = [], emb = [];
+  for (let j = 0; j < n; j++) {
+    const c = J.lab[j];
+    if (!Number.isInteger(c) || c < 0 || c >= P) throw new Error("web examples have a bad label");
+    count[c]++; lab.push(c); emb.push(unit(q.subarray(j * D, (j + 1) * D)));
+  }
+  const thin = count.findIndex(c => c < WEB_K);
+  if (thin >= 0) throw new Error(`web examples: only ${count[thin]} photo(s) of ${labels.parts[thin]}`);
+  return { lab, emb };
+}
+
+// Per part: the mean similarity of its WEB_K closest web photos.
+export function webScores(emb, web, P) {
+  const top = Array.from({ length: P }, () => []);
+  for (let j = 0; j < web.emb.length; j++) {
+    const t = top[web.lab[j]], s = dot(web.emb[j], emb);
+    if (t.length < WEB_K) { t.push(s); t.sort((a, b) => b - a); }
+    else if (s > t[WEB_K - 1]) { t[WEB_K - 1] = s; t.sort((a, b) => b - a); }
+  }
+  return top.map(t => (t.length ? t.reduce((a, b) => a + b, 0) / t.length : 0));
+}
+
+// Parts best first: [[score, part index]]. By name, plus the web examples if there are any.
+export function rankParts(emb, labels, web = null) {
+  const P = labels.parts.length;
+  const w = web ? webScores(emb, web, P) : null;
+  return labels.emb.slice(0, P).map((e, i) => [dot(e, emb) + (w ? WEB_WEIGHT * w[i] : 0), i])
+    .sort((a, b) => b[0] - a[0]);
+}
+
 // labels = {parts:[...], reject:[...], emb:[Float32Array per part, then per reject]}
 // rows   = [{label, emb}] taught photos. emb is unit length.
-export function identify(emb, labels, rows) {
+// web    = decodeWeb(...) or null
+export function identify(emb, labels, rows, web = null) {
   const nothing = score => ({ sure: false, label: "", guesses: [], how: "nothing", score: r3(score) });
   if (!Number.isFinite(dot(emb, emb))) return nothing(0);
   // 1. parts you taught (best photo per label; "My servo" and "my servo" are one label)
@@ -96,19 +149,21 @@ export function identify(emb, labels, rows) {
     return { sure: true, label: taught[0], guesses: [taught[0]], how: "taught", score: r3(taught[1]) };
   const maybe = taught && taught[1] >= MEMORY_MAYBE ? taught : null;
 
-  // 2. parts by name, and things that aren't parts
+  // 2. parts by name, and things that aren't parts (by name only: see WEB_WEIGHT)
   const P = labels.parts.length;
-  const sims = labels.emb.map((e, i) => [dot(e, emb), i]);
-  const parts = sims.slice(0, P).sort((a, b) => b[0] - a[0]);
-  const rejectTop = sims.slice(P).reduce((m, x) => Math.max(m, x[0]), -Infinity);
-  const top = parts.length ? parts[0][0] : -Infinity;
-  const margin = parts.length > 1 ? top - parts[1][0] : parts.length ? top : 0;
-  if ((rejectTop > top || top < FLOOR) && !maybe) return nothing(margin);
+  const sims = labels.emb.map(e => dot(e, emb));
+  const rejectTop = sims.slice(P).reduce((m, x) => Math.max(m, x), -Infinity);
+  const byName = sims.slice(0, P).sort((a, b) => b - a);
+  const top = P ? byName[0] : -Infinity;
+  if ((rejectTop > top || top < FLOOR) && !maybe)        // score: the margin by name, as before
+    return nothing(P > 1 ? byName[0] - byName[1] : P ? byName[0] : 0);
+  const parts = rankParts(emb, labels, web);
+  const margin = parts.length > 1 ? parts[0][0] - parts[1][0] : parts.length ? parts[0][0] : 0;
 
   // 3. best part by name; a "maybe" taught part goes first and makes it a question
   let guesses = parts.slice(0, 2).map(x => labels.parts[x[1]]);
   if (maybe) guesses = [maybe[0], ...guesses.filter(g => g.toLowerCase() !== maybe[0].toLowerCase())].slice(0, 2);
-  return { sure: margin >= SURE_MARGIN && !maybe, label: guesses[0], guesses, how: "by name",
+  return { sure: margin >= (web ? WEB_SURE_MARGIN : SURE_MARGIN) && !maybe, label: guesses[0], guesses, how: "by name",
            score: r3(maybe ? maybe[1] : margin) };
 }
 
@@ -146,7 +201,7 @@ export function checkRequest(req, now, seen) {
 const S = {
   wanted: false, paused: false, camera: "off", model: "idle", note: "",
   video: null, stream: null, overlay: null, mb: 0, dtype: DTYPE,
-  key: null, keyStr: null, rows: [], labels: null, lastLook: null,
+  key: null, keyStr: null, rows: [], labels: null, web: null, lastLook: null,
   queue: [], current: null, seen: new Map(), unreadable: 0, opened: 0, stale: 0, triedFallback: false,
 };
 const listeners = new Set();
@@ -239,6 +294,9 @@ function loadModel() {
     tf.env.allowLocalModels = false;
     try { tf.env.backends.onnx.wasm.numThreads = 1; } catch {}   // GitHub Pages can't be cross-origin isolated
     const labelsP = fetch(LABELS_URL).then(r => { if (!r.ok) throw new Error("labels " + r.status); return r.json(); });
+    // (a timeout, so a fetch that never settles can't hold up "ready")
+    const webP = fetch(WEB_URL, AbortSignal.timeout ? { signal: AbortSignal.timeout(20000) } : {}).then(r => { if (!r.ok) throw new Error("HTTP " + r.status); return r.json(); });
+    webP.catch(() => {}); labelsP.catch(() => {});   // both handled below; no unhandled rejection if the model fails first
     processor = await tf.AutoProcessor.from_pretrained(MODEL);
     try { model = await loadWeights(DTYPE); }
     catch (e) {
@@ -249,6 +307,8 @@ function loadModel() {
     const L = await labelsP;
     S.labels = { parts: L.parts, reject: L.reject || [], emb: L.emb.map(e => unit(e)) };
     if (S.labels.emb.length !== S.labels.parts.length + S.labels.reject.length) throw new Error("labels file is inconsistent");
+    try { S.web = decodeWeb(await webP, S.labels); log(`web examples: ${S.web.emb.length} photos`); }
+    catch (e) { S.web = null; log("going without web examples: " + errText(e)); }   // names alone still work
     S.model = "ready"; emit();
     log(`model ready (${S.dtype}, ${DEVICE})`);
     if (await waitForCamera(5000)) {             // startup sanity check: what does it see?
@@ -483,7 +543,7 @@ async function run(job) {
 
   if (req.op === "look") {
     const e = await embedFrame();
-    const r = identify(e, S.labels, S.rows);
+    const r = identify(e, S.labels, S.rows, S.web);
     S.lastLook = { emb: e, t: Date.now() };
     log(`look: ${r.how} ${r.sure ? "sure" : "unsure"} ${r.label || "-"} (${r.score}) [${r.guesses.join(", ")}]`);
     const out = { ok: true, err: null, ...r };
@@ -522,9 +582,11 @@ function debugLoop() {
     if (S.model !== "ready" || !cameraLive() || S.current || document.visibilityState !== "visible") return;
     try {
       const t0 = performance.now(), e = await embedFrame(), ms = Math.round(performance.now() - t0);
-      const r = identify(e, S.labels, S.rows);
-      S.overlay.textContent = topK(e, S.labels).map(([n, s]) => `${s.toFixed(3)} ${n}`).join("\n")
-        + `\n${ms} ms · ${r.how}${r.sure ? " sure" : ""} ${r.label}`;
+      const r = identify(e, S.labels, S.rows, S.web);
+      const web = S.web ? "\nwith web photos: " + rankParts(e, S.labels, S.web).slice(0, 2)
+        .map(([s, i]) => `${S.labels.parts[i]} ${s.toFixed(3)}`).join(", ") : "";
+      S.overlay.textContent = topK(e, S.labels).map(([n, s]) => `${s.toFixed(3)} ${n}`).join("\n") + web
+        + `\n${ms} ms · ${r.how}${r.sure ? " sure" : ""} ${r.label} (${r.score})`;
     } catch (err) { S.overlay.textContent = "embed failed: " + err; }
   }, 1000);
 }

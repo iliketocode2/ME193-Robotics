@@ -45,8 +45,9 @@ Search ([vision/](vision)).
 
  iPhone, Jim Remote page (Safari)                            UNO Q "jim"
  ────────────────────────────────                            ─────────────────────────────────────
- camera ─► MobileCLIP-S0 fp32     ◄── ME193/q/will/eye/req ◄── phone_vision.py (look / teach / forget)
+ camera ─► MobileCLIP-S0 fp16     ◄── ME193/q/will/eye/req ◄── phone_vision.py (look / teach / forget)
            + taught examples      ──► ME193/q/will/eye/res ──►   │   both topics AES-GCM encrypted
+           + 297 web photos
                                                                  └─► not sure + photo: web_lookup.py
                                                                        ─► Gemini 2.5 Flash-Lite + Google Search
 ```
@@ -70,11 +71,12 @@ The part recognition moved from a USB webcam on the board to the iPhone that
 already runs the [Jim Remote page](remote). Details and measurements are in
 [vision/README.md](vision/README.md). In short:
 
-- **The phone runs the vision model.** MobileCLIP-S0, fp32 (45.5 MB, downloaded
-  once and cached by Safari), through transformers.js 4.3.2 on WASM. It compares
-  the centre square of the camera view with text embeddings of 26 parts and with
-  the examples you taught it ("this is my HC-SR04"), which it keeps in the page's
-  IndexedDB.
+- **The phone runs the vision model.** MobileCLIP-S0, fp16 (22.9 MB, downloaded
+  once and cached by Safari; fp32 as a fallback), through transformers.js 4.3.2
+  on WASM. It compares the centre square of the camera view with text embeddings
+  of 26 parts, with 297 web photos of those parts (77% top-1 on our test photos,
+  up from 71% by name alone), and with the examples you taught it ("this is my
+  HC-SR04"), which it keeps in the page's IndexedDB and checks first.
 - **The board asks, the phone answers.** `phone_vision.py` publishes a request on
   `ME193/q/will/eye/req`; the page answers on `ME193/q/will/eye/res`. Both are
   encrypted with AES-GCM using a key derived from `data/cam_key.txt`, which you
@@ -85,9 +87,10 @@ already runs the [Jim Remote page](remote). Details and measurements are in
   specific name: "A web search says it's an MPU-6050 breakout." "Look it up"
   asks for one directly. Without a key, jim just asks you what the part is, as
   before.
-- **Why fp32:** transformers.js loads the 8-bit model by default, and the 8-bit
-  MobileCLIP models score at chance (4% top-1 on our test set, on the board and
-  in transformers.js).
+- **Why fp16, never 8-bit:** transformers.js loads the 8-bit model by default, and
+  the 8-bit MobileCLIP models score at chance (4% top-1 on our test set, on the
+  board and in transformers.js). fp16 ranked all 73 test photos exactly like fp32
+  at half the download.
 - **Roboflow was considered and not used.** Its browser library runs object
   detectors, which need 30-50 labelled boxes per part and a training run that
   can take up to 24 hours on the free tier, and its browser key can't be
@@ -261,6 +264,7 @@ python tools/mqtt_cmd.py --listen
 # tests that need no board
 python tests/test_offline.py
 python tests/test_web_lookup.py
+node tests/test_eye_web.mjs        # web examples on the phone page (Node 18+, no packages)
 ```
 
 From Git Bash, prefix slash commands with `MSYS_NO_PATHCONV=1` (otherwise `/status` becomes a Windows path).
@@ -280,6 +284,7 @@ From Git Bash, prefix slash commands with `MSYS_NO_PATHCONV=1` (otherwise `/stat
 | `tools/` | `deploy.py`, `mqtt_cmd.py`, `eye_cli.py` (talks to the phone camera like the board does, for testing the page) |
 | `tests/test_offline.py` | Rule planner, validation, executor and phone-camera checks with fakes |
 | `tests/test_web_lookup.py` | Web lookup with a fake Gemini client: setup, retries, rate limits, timeout, `/stop` |
+| `tests/test_eye_web.mjs` | The phone page's web examples file and how `identify()` uses it |
 
 ## Status
 
@@ -289,8 +294,10 @@ From Git Bash, prefix slash commands with `MSYS_NO_PATHCONV=1` (otherwise `/stat
 - [x] Stage 4 (first skills): LED matrix text/icons, IMU values, waits, MQTT replies
 - [x] Part recognition, first version: MobileCLIP-S2 on the board with a USB webcam, `{part}`, `remember_part`,
       `forget_part`, asks when unsure (tested with photos in place of camera frames)
-- [ ] Part recognition on the iPhone: MobileCLIP-S0 fp32 in Safari, taught examples on the phone, encrypted
+- [ ] Part recognition on the iPhone: MobileCLIP-S0 fp16 in Safari, taught examples on the phone, encrypted
       eye/req and eye/res. Code and offline tests done; not yet tested on a real iPhone
+- [x] Web examples: 297 hand-checked web photos of the 26 parts ship with the page (top-1 71% -> 77%,
+      top-3 92% -> 95% on the 73 test photos; `node tests/test_eye_web.mjs`)
 - [ ] Web lookup: Gemini 2.5 Flash-Lite with Google Search on the board. Offline tests with a fake client pass;
       never called with a real key yet
 - [x] Voice from an iPhone: [Jim Remote page](https://iliketocode2.github.io/jim-remote/) (hold to talk, replies in Will's

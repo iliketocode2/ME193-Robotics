@@ -30,7 +30,10 @@ asks the page, and the page looks through the phone's back camera:
    MobileCLIP-S0's image encoder in Safari (transformers.js 4.3.2 from
    jsDelivr, WebAssembly, fp16, with fp32 as a fallback; never the q8 file,
    which is chance-level), compares the frame with the 26 part names and 11
-   "not a part" phrases in [site/eye/labels_s0.json](site/eye/labels_s0.json),
+   "not a part" phrases in [site/eye/labels_s0.json](site/eye/labels_s0.json)
+   and with 297 web photos of those parts in
+   [site/eye/web_s0.json](site/eye/web_s0.json) (see
+   [vision/README.md](../vision/README.md#web-examples-trained-on-web-photos)),
    and answers on `ME193/q/will/eye/res`.
 3. jim turns the answer into a sentence ("That is an ESP32 board.", "I'm not
    sure. It looks like ...", "I don't see a part ..."). All wording, error
@@ -98,6 +101,7 @@ bench's `text_mobileclip_s0.npy` (cosine ≥ 0.999).
 | `index.html` | the whole page: voice in and out, MQTT, camera panel |
 | `eye.js` | the camera, the vision model, taught parts, the encrypted eye/req and eye/res messages |
 | `eye/labels_s0.json` | text embeddings of the part names and "not a part" phrases (S0, 512-d) |
+| `eye/web_s0.json` | image embeddings of 297 web photos of the parts (S0 fp16, int8; optional: without it the page works by name) |
 | `phrases.json`, `clips/` | Will's voice clips for jim's fixed phrases |
 
 ## Why the page needs the encrypted broker port
@@ -159,6 +163,8 @@ cd "C:/Users/goldm/GitHub Projects/jim-remote" && git add -A && git commit -m ".
   identify() behaves as specified on made-up embeddings. The S0 model with
   labels_s0.json gets 71% top-1 on the 73 web photos with the page's
   centre-square crop, fp16 and fp32 alike, and the "not a part" phrases
-  didn't turn any of them into "I don't see a part". **Not yet on an
+  didn't turn any of them into "I don't see a part". With the web examples
+  (web_s0.json) it's 77% top-1 and 95% top-3; the page decodes that file the
+  same way in Chromium (checked) as in Node. **Not yet on an
   iPhone:** camera permission, model download and speed in Safari, and the
   camera together with speech recognition.

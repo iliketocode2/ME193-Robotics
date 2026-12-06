@@ -6,6 +6,7 @@ __pycache__/
 *.gguf
 # Stand-in web photos (third-party licences; manifest.json says where each came from)
 vision/bench/web_samples/
+vision/bench/web_train/
 # Your own part photos and the learned-part memory stay local
 vision/data/
 *.onnx

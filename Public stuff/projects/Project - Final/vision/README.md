@@ -1,7 +1,7 @@
 # Part recognition: "Hey jim, what am I holding?"
 
 jim recognises the part you hold up to **the iPhone's camera**. The phone runs
-**MobileCLIP-S0** (fp32) in Safari through
+**MobileCLIP-S0** (fp16, fp32 as a fallback) in Safari through
 [transformers.js](https://huggingface.co/docs/transformers.js), and the board
 asks it for an answer over MQTT. When the phone isn't sure, the board can send
 the photo to **Gemini with Google Search** to get a specific name.
@@ -21,12 +21,13 @@ benchmark is kept below as history, because it is how the models were chosen.
  rear camera ─► centre square ─► 256x256 canvas          "what am I holding?"
                   │                                         │
                   ▼                                         ▼
-       MobileCLIP-S0 vision, fp32, WASM          phone_vision.py: {"op":"look", ...}
-       (transformers.js 4.3.2, 45.5 MB)            sealed with AES-GCM
+       MobileCLIP-S0 vision, fp16, WASM          phone_vision.py: {"op":"look", ...}
+       (transformers.js 4.3.2, 22.9 MB)            sealed with AES-GCM
                   │                                         │
        compare with  ─ taught examples (IndexedDB)          │
                      ─ text embeddings of 26 parts     ME193/q/will/eye/req
                        + "not a part" labels  ◄──── test.mosquitto.org ◄──┘
+                     ─ 297 web photos of the 26 parts
                   │
        {"sure", "label", "guesses", "how", [jpeg]} ──► ME193/q/will/eye/res ──► board
                                                                                │
@@ -46,6 +47,13 @@ benchmark is kept below as history, because it is how the models were chosen.
   `bench/results/text_mobileclip_s0.npy`). A few "not a part" labels (an empty
   hand, a face, a table, a phone, ...) let the phone say "I don't see a part"
   instead of naming the closest part.
+- **By name, sharpened with web photos.** The page also ships 297 web photos of
+  the 26 parts, as image embeddings only (`remote/site/eye/web_s0.json`, 199 KB).
+  Each part's score by name gets a bonus: half the mean similarity of its 3
+  closest web photos. It's "training on the internet" without retraining the
+  model, so the phone needs no new download. See
+  [Web examples](#web-examples-trained-on-web-photos) for how they were picked
+  and measured.
 - **By example.** "This is my HC-SR04 sensor" makes the phone store the
   embeddings of 3 frames (about 300 ms apart) under that name, in the page's
   IndexedDB. A look compares against those first: a nearest-neighbour search
@@ -82,6 +90,13 @@ Thresholds in `remote/site/eye.js`:
 | `MEMORY_MAYBE` | 0.75 | a taught example this similar: offered as the first guess |
 | `SURE_MARGIN` | 0.025 | best part minus second-best part, by name |
 | `FLOOR` | 0.20 | below this, no part is in view |
+| `WEB_WEIGHT`, `WEB_K` | 0.5, 3 | web bonus: 0.5 x mean similarity of the 3 closest web photos of that part |
+| `WEB_SURE_MARGIN` | 0.04 | the margin used instead of `SURE_MARGIN` when the web photos are loaded |
+
+"No part in view" (`FLOOR` and the "not a part" labels) is decided by the names
+alone, so the web photos can't make jim see a part in an empty frame. If
+`web_s0.json` doesn't load or doesn't match the labels, the page logs it and
+works by name only, as before.
 
 The margin was re-checked for S0 on the board benchmark's saved scores
 (similarities are stored to 3 decimals, so the margins are approximate):
@@ -101,8 +116,8 @@ S2 and haven't been checked with S0 on real phone frames (untested).
 ### Why S0 on the phone
 
 - **Download size.** The page downloads the model once and Safari caches it.
-  S0's fp32 vision model is 45.5 MB. S2's is 143 MB, which is slow on a phone
-  and risks Safari killing the tab.
+  S0's fp16 vision model is 22.9 MB (fp32: 45.5 MB). S2's is 72 MB in fp16 and
+  143 MB in fp32, which is slow on a phone and risks Safari killing the tab.
 - **Accuracy.** S0 is 11 points behind S2 on the board benchmark (75% vs 86%
   top-1, same 92% top-3). Taught examples close most of that gap for the parts
   we actually use, and the web lookup covers the rest.
@@ -117,16 +132,86 @@ S2 and haven't been checked with S0 on real phone frames (untested).
 - **int8 is broken for MobileCLIP.** transformers.js loads the 8-bit
   (`_quantized`) file by default on WASM, because it's the smallest (11.8 MB for
   S0). It scores at chance: 4% top-1 on the board with ONNX Runtime, and 4.1%
-  in the laptop transformers.js run. So `eye.js` sets `dtype: "fp32"`
-  explicitly, as a constant. S0 fp16 (22.9 MB) matched fp32 in the laptop run
-  (71% top-1), but fp16 on iPhone Safari's WASM backend is untested, so fp32 is
-  the default.
+  in the laptop transformers.js run. So `eye.js` sets `dtype: "fp16"`
+  explicitly, as a constant. S0 fp16 (22.9 MB) gave the same top-3, in the same
+  order, as fp32 on all 73 photos. If fp16 fails or gives garbage on a phone,
+  the page switches to fp32 (45.5 MB) once. fp16 on iPhone Safari's WASM
+  backend is untested.
 - **Roboflow was considered and not used.** Its browser library (inferencejs)
   runs object detectors (YOLO-style, RF-DETR), not CLIP-style models, so it
   can't name parts it was never trained on. A detector needs 30-50 labelled
   boxes per class, training on the free tier can take up to 24 hours, and the
   browser key can't be revoked. That doesn't fit "show it a part 3 times and
   it knows it", or a 2-day deadline.
+
+## Web examples (trained on web photos)
+
+Before you teach jim your own parts, it already knows each of the 26 parts from
+web photos as well as by name.
+
+**What it is.** The phone runs the same model; nothing is retrained. 297 web
+photos of the parts were run through the same S0 vision model (fp16, the
+phone's preprocessing) and their embeddings ship with the page in
+`remote/site/eye/web_s0.json`: 199 KB, int8, each row scaled to fill -127..127
+and re-normalised on the phone (cosine with the float version is at least
+0.999). For each look, every part gets `score by name + 0.5 x (mean similarity
+of its 3 closest web photos)`. Your own taught photos are still checked first
+and still win.
+
+**Where the photos came from.** `bench/fetch_web_train.py` searched Openverse
+(openly licensed, mostly Flickr) and Wikimedia Commons with 2-8 phrases per
+part, 30-60 results each. Search results are noisy (the "DC motor" search
+returned trucks and trees, and "motor driver" returned driving licences), so I
+looked at a contact sheet of every part and kept only the photos that clearly
+show the part: 297 of 1,045, 8-17 per part. 6 more were dropped because they
+were near-copies of test photos (cosine >= 0.93), so the test below stays fair.
+Only the embeddings are committed; the photos and their manifest (source page,
+creator and licence of each) stay local, like the test set.
+
+**How the numbers were picked.** On the 297 web photos, leave-one-out
+(excluding each photo's own near-copies), I compared four ways to score: the
+mean photo per part, the single closest photo, the mean of the 3 closest, and
+Tip-Adapter's kernel. Weights from 0.02 to 3 were tried. "Mean of the 3
+closest" at weight 0.5 was best on top-3 (99.3%) and close to best on top-1
+(84.5%, from 69.2% by name). It also depends less on any one photo than "the
+single closest" does. The margin for "sure" was then picked on the same photos:
+
+| Leave-one-out, 297 web photos | sure | sure and right | sure and wrong |
+|---|---|---|---|
+| by name, margin 0.025 (before) | 41% | 107 | 14 |
+| + web photos, margin 0.025 | 72% | 197 | 17 |
+| **+ web photos, margin 0.04 (used)** | **63%** | **176** | **10** |
+| + web photos, margin 0.06 | 50% | 143 | 6 |
+
+**The check.** Then, once, on the 73 test photos (`bench/web_samples`, not used
+for any choice above), with the page's own `identify()` reading the int8 file:
+
+| 73 held-out test photos | top-1 | top-3 | sure and right | sure and wrong |
+|---|---|---|---|---|
+| by name only (before) | 71.2% | 91.8% | 35 | 2 |
+| **+ web photos** | **76.7%** | **94.5%** | **37** | **1** |
+
+The gain on the test set (+5.5 points) is smaller than on the web photos
+themselves, and 73 photos is a small test: each photo is 1.4 points. The
+remaining errors are mostly look-alikes: LEGO motor vs LEGO hub (all 4 test
+photos of old LEGO motors), USB-C vs USB cable, jumper wires vs breadboard.
+`make_web_examples.mjs` re-runs this check every time it writes the file and
+refuses if top-1 or top-3 gets worse.
+
+**Limits.** These are web photos: product shots and hobby photos, mostly well
+lit, with the part filling the frame. The phone sees a part in your hand, at an
+angle, in your room. That gap is the same one the "by name" scores already have,
+but the gain on real phone frames is unmeasured. Teaching your own demo parts
+("this is a ...") is still the most reliable way, and it overrides all of this.
+
+**Rebuilding** (after changing parts.py or the photos):
+
+```
+python vision/bench/fetch_web_train.py --sheet      # photos + contact sheets
+# look at web_train/sheet_*.jpg, list bad photos in web_train/rejected.txt
+node vision/make_web_examples.mjs                    # from a folder with transformers.js 4.3.2
+node tests/test_eye_web.mjs
+```
 
 ## History: the board webcam benchmark (measured on jim)
 
@@ -200,6 +285,10 @@ the benchmark's embeddings.
 |---|---|
 | [parts.py](parts.py) | parts known by name, with phrases and templates, and the "not a part" labels |
 | [make_phone_labels.mjs](make_phone_labels.mjs) | writes `remote/site/eye/labels_s0.json` (S0 text embeddings for the phone) |
+| [bench/fetch_web_train.py](bench/fetch_web_train.py) | downloads web photos of the parts (Openverse + Commons) for the web examples; not committed, manifest has sources and licences |
+| `bench/web_train/rejected.txt` | photos checked by eye and left out (local, with the photos) |
+| [make_web_examples.mjs](make_web_examples.mjs) | writes `remote/site/eye/web_s0.json`; refuses if the test score gets worse |
+| [../tests/test_eye_web.mjs](../tests/test_eye_web.mjs) | checks for the web examples file and how `identify()` uses it (`node tests/test_eye_web.mjs`) |
 | [../remote/site/eye.js](../remote/site/eye.js) | the phone side: camera, model, taught examples, encrypted requests |
 | [../unoq_app/python/phone_vision.py](../unoq_app/python/phone_vision.py) | the board side: look / remember / forget requests to the phone |
 | [../unoq_app/python/eye_crypto.py](../unoq_app/python/eye_crypto.py) | key derivation and AES-GCM for the eye topics |
