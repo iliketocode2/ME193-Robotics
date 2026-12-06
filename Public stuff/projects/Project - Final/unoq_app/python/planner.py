@@ -54,7 +54,7 @@ def _step(skill, props=None, required=()):
             "required": ["skill", *required], "additionalProperties": False}
 
 
-def _schema(grammar_max_wait, icon_enum=True, vision=False):
+def _schema(grammar_max_wait, icon_enum=True, vision=False, motors=False):
     icon = {"enum": ICONS} if icon_enum else {"type": "string", "minLength": 1, "maxLength": 20}
     steps = [
         _step("show_text", {"text": {"type": "string", "minLength": 1, "maxLength": MAX_TEXT}}, ["text"]),
@@ -71,6 +71,16 @@ def _schema(grammar_max_wait, icon_enum=True, vision=False):
         name = {"type": "string", "minLength": 1, "maxLength": MAX_NAME}
         steps[-1:-1] = [_step("remember_part", {"name": name}, ["name"]),
                         _step("forget_part", {"name": name}, ["name"])]
+    if motors:
+        steps[-1:-1] = [
+            _step("run_motor", {"motor": {"type": "string", "minLength": 1, "maxLength": 20},
+                                "speed": {"type": "integer", "minimum": -100, "maximum": 100},
+                                "seconds": {"type": "integer", "minimum": 0, "maximum": grammar_max_wait}},
+                  ["motor", "speed", "seconds"]),
+            _step("stop_motors"),
+            _step("set_servo", {"angle": {"type": "integer", "minimum": 0, "maximum": 180}}, ["angle"]),
+            _step("build_plan", {"goal": {"type": "string", "minLength": 1, "maxLength": 80}}, ["goal"]),
+        ]
     return {
         "type": "object",
         "properties": {"steps": {"type": "array", "minItems": 1, "maxItems": MAX_STEPS,
@@ -91,15 +101,22 @@ def _schema(grammar_max_wait, icon_enum=True, vision=False):
 # the list). Without it the model writes "cat", validate() rejects it, and jim
 # says it has no cat icon. The grammar still fixes the structure.
 PLAN_SCHEMAS = {"v1": _schema(MAX_WAIT_S), "v2": _schema(3600), "v3": _schema(3600, icon_enum=False),
-                "v4": _schema(3600, icon_enum=False, vision=True)}
+                "v4": _schema(3600, icon_enum=False, vision=True),
+                "v5": _schema(3600, icon_enum=False, vision=True, motors=True)}
 SKILLS = [s["properties"]["skill"]["const"]
-          for s in PLAN_SCHEMAS["v4"]["properties"]["steps"]["items"]["anyOf"]]
+          for s in PLAN_SCHEMAS["v5"]["properties"]["steps"]["items"]["anyOf"]]
+# declare_servo comes only from a rule ("the servo is on pin 9"): a servo can't be
+# detected electrically, so the user says where it is. Not in the LLM's grammar.
+SKILLS = SKILLS + ["declare_servo"]
+SERVO_PINS = range(2, 14)
+MAX_MOTOR_S = 30
+MAX_GOAL = 80
 
 # --- prompt ------------------------------------------------------------------
 # Kept identical for every command so llama-server can reuse the processed
 # prompt (KV cache) and only has to read the new command each time.
 
-PROMPT_VERSION = "v4"     # what the app uses; the benchmark can pick any version
+PROMPT_VERSION = "v5"     # what the app uses; the benchmark can pick any version
 
 SYSTEM_PROMPT_V1 = f"""You plan commands for "jim", an Arduino UNO Q robot. Turn the user's command into a JSON plan using ONLY these skills:
 - show_text {{text}}: show text on the 8x13 LED matrix. Short text stays still, long text scrolls.
@@ -183,10 +200,47 @@ FEW_SHOT_V4 = FEW_SHOT_V2 + [
      {"steps": [{"skill": "remember_part", "name": "HC-SR04 sensor"}]}),
 ]
 
+# v5: jim gets motors (LEGO Education motors over Bluetooth, a hobby servo on a
+# pin) and can explain how to build something from the parts it has seen. The
+# v1 few-shot "spin the left wheel twice" -> refuse is gone: that is now a job
+# for run_motor, which builds a plan instead when the motor isn't connected.
+SYSTEM_PROMPT_V5 = f"""You plan commands for "jim", an Arduino UNO Q robot. Turn the user's command into a JSON plan using ONLY these skills:
+- show_text {{text}}: show text on the 8x13 LED matrix. Short text stays still, long text scrolls.
+- show_icon {{icon}}: show a picture. icon is one of: {", ".join(ICONS)}.
+- clear_display {{}}: turn the LED matrix off.
+- reset_yaw {{}}: make the current heading yaw = 0.
+- wait {{seconds}}: pause for a number of seconds.
+- send_message {{topic, message}}: publish an MQTT message. topic is "" unless the user names a topic.
+- remember_part {{name}}: the user tells you what part they are holding up to the camera; remember it under that name.
+- forget_part {{name}}: forget a part the user taught you.
+- run_motor {{motor, speed, seconds}}: run a motor. motor is "left", "right", "motor" or "servo"; speed is -100 to 100 percent (negative = backwards, default 50); seconds default 2.
+- stop_motors {{}}: stop every motor now.
+- set_servo {{angle}}: turn the servo to an angle from 0 to 180 degrees.
+- build_plan {{goal}}: the user asks how to build or wire something (a robot, a motor, a sensor); goal is what they want to build, in their words.
+- refuse {{reason}}: use it ALONE when any part of the command needs something jim does not have.
+jim can only sense these live values, which are filled in when the step runs: {" ".join("{" + p + "}" for p in PLACEHOLDERS_V4)}. yaw, pitch and roll are in degrees, temperature is the board's own temperature in C. {{part}} is the name of the part being held in front of jim's camera. {{known_parts}} lists the parts the user has taught jim.
+If a motor the user asks for isn't connected, jim explains how to build it by itself, so still use run_motor.
+jim does NOT have: a speaker, colors (the matrix has one color and fixed brightness), sensors for humidity, light, sound or distance, or the internet. jim's camera only recognises which part is held up to it; it cannot count things, read text or judge colors. jim does not know facts, news, weather or trivia, and has no opinions.
+Rules:
+1. If any part of the command needs something jim does not have, or asks a question that none of the live values answer, use refuse alone.
+2. Answer questions only with send_message and the matching live value. Never use one value in place of another and never answer from memory.
+3. Copy the user's exact words for text, messages and part names, and keep the order the user asked for.
+4. Only send a message when the user asks a question or asks to be told something. If the user asks to be told that you are done or finished, the message is "I am done". Do not add "I am done" unless asked."""
+
+FEW_SHOT_V5 = [ex for ex in FEW_SHOT_V4 if ex[0] != "spin the left wheel twice"] + [
+    ("spin the left wheel for 3 seconds then tell me when you're done",
+     {"steps": [{"skill": "run_motor", "motor": "left", "speed": 50, "seconds": 3},
+                {"skill": "send_message", "topic": "", "message": "I am done"}]}),
+    ("how would I build a robot arm that waves?",
+     {"steps": [{"skill": "build_plan", "goal": "a robot arm that waves"}]}),
+]
+
 # v3 = v2's prompt with the looser icon grammar and repair_placeholders().
 PROMPTS = {"v1": (SYSTEM_PROMPT_V1, FEW_SHOT_V1), "v2": (SYSTEM_PROMPT_V2, FEW_SHOT_V2),
-           "v3": (SYSTEM_PROMPT_V2, FEW_SHOT_V2), "v4": (SYSTEM_PROMPT_V4, FEW_SHOT_V4)}
-PROMPT_PLACEHOLDERS = {"v1": PLACEHOLDERS_V1, "v2": PLACEHOLDERS_V1, "v3": PLACEHOLDERS_V1, "v4": PLACEHOLDERS_V4}
+           "v3": (SYSTEM_PROMPT_V2, FEW_SHOT_V2), "v4": (SYSTEM_PROMPT_V4, FEW_SHOT_V4),
+           "v5": (SYSTEM_PROMPT_V5, FEW_SHOT_V5)}
+PROMPT_PLACEHOLDERS = {"v1": PLACEHOLDERS_V1, "v2": PLACEHOLDERS_V1, "v3": PLACEHOLDERS_V1, "v4": PLACEHOLDERS_V4,
+                       "v5": PLACEHOLDERS_V4}
 
 
 _ARTICLES = {"a", "an", "the", "my", "your", "this", "it", "is"}
@@ -305,6 +359,39 @@ def validate(plan, forbidden_topics=()):
             if not name:
                 raise PlanError(f"{skill} needs a part name")
             step["name"] = name[:MAX_NAME]
+        elif skill == "run_motor":
+            motor = str(raw.get("motor", "") or "motor").strip().lower()[:20] or "motor"
+            try:
+                speed = int(round(float(raw.get("speed", 50))))
+                seconds = float(raw.get("seconds", 2))
+            except (TypeError, ValueError, OverflowError):
+                raise PlanError("run_motor needs a number for speed and seconds")
+            if not -100 <= speed <= 100:
+                raise PlanError(f"motor speed goes from -100 to 100 percent, not {speed}")
+            if not 0 < seconds <= MAX_MOTOR_S:
+                raise PlanError(f"I run a motor for up to {MAX_MOTOR_S} seconds at a time, and that needs {seconds:g}")
+            step.update(motor=motor, speed=speed, seconds=seconds)
+        elif skill == "set_servo":
+            try:
+                angle = int(round(float(raw.get("angle"))))
+            except (TypeError, ValueError, OverflowError):
+                raise PlanError("set_servo needs an angle")
+            if not 0 <= angle <= 180:
+                raise PlanError(f"the servo turns from 0 to 180 degrees, not {angle}")
+            step["angle"] = angle
+        elif skill == "declare_servo":
+            try:
+                pin = int(raw.get("pin"))
+            except (TypeError, ValueError):
+                raise PlanError("which pin is the servo on?")
+            if pin not in SERVO_PINS:
+                raise PlanError(f"a servo goes on pins D2 to D13, not {pin}")
+            step["pin"] = pin
+        elif skill == "build_plan":
+            goal = str(raw.get("goal", "")).strip().strip("\"'“”.?!")
+            if not goal:
+                raise PlanError("build_plan needs a goal")
+            step["goal"] = goal[:MAX_GOAL]
         elif skill == "refuse":
             step["reason"] = str(raw.get("reason", "")).strip() or "I can't do that."
         # {part_web} sends a photo to a web service, so it is only allowed in
@@ -413,6 +500,204 @@ WEB_MESSAGE = "A web search says that's {part_web}."
 
 _FILLER = set("""a an the and then also after that finally first next now please pls can could would
 you jim hey hi ok okay i want to me for it on""".split())
+
+
+# --- intents: whole commands answered instantly ------------------------------
+# Measured on jim (Dec 6 log): every command the LLM plans takes 16-25 s
+# (Qwen3-1.7B at ~2 tokens/s on the A53 cores), and the everyday spoken
+# commands are a handful of shapes: "what am I holding?", "this is a ...",
+# "run the right motor". Each intent below must match the WHOLE command (after
+# dropping politeness like "hey jim, can you"), so anything longer or
+# combined ("what am I holding and show it on the matrix") still goes to the
+# LLM. Every plan still goes through validate().
+
+_LEAD = re.compile(r"^(?:(?:hey|hi|ok(?:ay)?|so|and|now|um+|uh+|well|alright|right|jim|please|"
+                   r"can you|could you|would you|will you|tell me|do you know|"
+                   r"i want to know|let me know|quick question)[\s,]+)+", re.I)
+_TAIL = re.compile(r"(?:[\s,]+(?:please|now|right now|then|jim|for me|again|here|today))+$", re.I)
+_NUMBERS = {"zero": 0, "one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7,
+            "eight": 8, "nine": 9, "ten": 10, "fifteen": 15, "twenty": 20, "thirty": 30, "a": 1, "an": 1,
+            "half": 50, "full": 100, "max": 100, "maximum": 100, "forty five": 45, "ninety": 90,
+            "forty-five": 45, "one hundred": 100, "a hundred": 100, "hundred": 100, "sixty": 60}
+_NUM = r"(?:\d+(?:\.\d+)?|" + "|".join(sorted(map(re.escape, _NUMBERS), key=len, reverse=True)) + r")"
+# Things people say after "this is" that are not part names.
+_NOT_NAMES = set("""it that this cool awesome great good nice fine wrong right correct incorrect done
+weird interesting fun hard easy broken mine yours new old working it's what why how
+mistake joke problem lie trick question good one bad one test""".split())
+_IMU_WORDS = {"yaw": "yaw", "heading": "yaw", "pitch": "pitch", "roll": "roll", "tilt": "pitch",
+              "temperature": "temperature", "temp": "temperature"}
+_IMU_UNITS = {"yaw": "degrees", "pitch": "degrees", "roll": "degrees", "temperature": "C"}
+
+
+def _num(text, default=None):
+    if text is None:
+        return default
+    t = text.strip().lower()
+    if t in _NUMBERS:
+        return float(_NUMBERS[t])
+    try:
+        return float(t)
+    except ValueError:
+        return default
+
+
+def _core(command):
+    """'Hey Jim, can you tell me what am I holding now please?' -> 'what am i holding'"""
+    t = " ".join(command.replace("’", "'").split()).strip().strip(".!?,;: ").strip()
+    for _ in range(3):
+        t = _LEAD.sub("", t).strip()
+        t = _TAIL.sub("", t).strip().strip(".!?,;: ")
+    return t.lower()
+
+
+_COMPOUND = re.compile(r",|;|\b(?:and|then|also|remember|show|tell|send|type|write|display|wait|run|spin)\b", re.I)
+
+
+def _name(raw, need_article=False):
+    """A part name from the user's words, or None if it doesn't look like one.
+
+    need_article: "this is / it's / that was ..." only teaches with "a", "an",
+    "my" or "the" in front ("this is a multimeter"), so remarks like "it's not
+    working" or "that was fast" aren't filed as part names. Anything that looks
+    like a second instruction ("..., remember it", "... and show a heart") is
+    left to the LLM."""
+    if need_article and not re.match(r"^\s*(?:a|an|my|the)\s+\S", raw, re.I):
+        return None
+    if _COMPOUND.search(raw):
+        return None
+    name = raw.strip().strip("\"'“”.!?,").strip()
+    name = re.sub(r"^(?:a|an|the|my|this|one|some)\s+", "", name, flags=re.I).strip()
+    words = name.split()
+    if not name or len(words) > 6 or len(name) > MAX_NAME or "?" in raw:
+        return None
+    if len(words) == 1 and words[0].lower() in _NOT_NAMES:
+        return None
+    return name
+
+
+_ID_Q = re.compile(
+    r"^(?:what(?:'s| is| are)?|whats)\s+(?:am\s+i|i'?m)\s+(?:holding|showing\s+you|holding\s+up|looking\s+at|pointing\s+at)"
+    r"(?:\s+(?:now|here|up))?$"
+    r"|^(?:what(?:'s| is)|whats)\s+(?:this|that|it|this\s+one|that\s+one|this\s+(?:thing|part|item|object)|in\s+my\s+hand)(?:\s+(?:now|here))?$"
+    r"|^what\s+(?:do|have)\s+i\s+(?:got|have)(?:\s+(?:now|here|in\s+my\s+hand))?$"
+    r"|^what\s+is\s+(?:this|that)\s+(?:thing|part|item|one|object)$"
+    r"|^(?:identify|recognize|recognise|name)\s+(?:this|it|that)(?:\s+(?:part|thing|one))?$"
+    r"|^(?:(?:what|how)\s+about\s+)?(?:this|this\s+one|that\s+one)$|^(?:what|how)\s+about\s+now$"
+    r"|^(?:can\s+you\s+)?(?:see|tell)\s+what\s+(?:this|i'?m\s+holding|i\s+am\s+holding)(?:\s+is)?$"
+    r"|^do\s+you\s+know\s+what\s+(?:this|that)\s+is$"
+    r"|^(?:what\s+do\s+you\s+see|what\s+can\s+you\s+see)$", re.I)
+_TEACH = re.compile(       # "this is a ...": the name needs an article (see _name)
+    r"^(?:no[,\s]+|actually[,\s]+|nope[,\s]+)*"
+    r"(?:(?:this|it|that)(?:'s|\s+is|\s+was)|this\s+one\s+is|that\s+one\s+(?:is|was)|it'?s"
+    r"|that\s+(?:last\s+)?(?:item|one|thing|part)\s+(?:is|was)"
+    r"|this\s+(?:thing|part|item)\s+is)\s+(?P<name>.+)$", re.I)
+_TEACH_AS = re.compile(    # "remember this as HC-SR04", "call it my favorite servo": explicit, no article needed
+    r"^(?:(?:remember|save|learn|store)\s+(?:this|it|that)\s+as|call\s+(?:this|it|that))\s+(?P<name>.+)$", re.I)
+_FORGET = re.compile(r"^(?:forget|delete|unlearn)\s+(?:about\s+)?(?:the\s+|my\s+|a\s+|an\s+)?(?P<name>.+)$", re.I)
+_LIST = re.compile(
+    r"^what\s+(?:parts|things|items)\s+(?:do\s+you\s+know|have\s+you\s+learned|have\s+i\s+taught\s+you|can\s+you\s+recogni[sz]e)$"
+    r"|^(?:list|name)\s+(?:the\s+|your\s+|all\s+)?(?:parts|things)(?:\s+you\s+know)?$"
+    r"|^what\s+have\s+you\s+learned$", re.I)
+_MOTOR = re.compile(
+    r"^(?:run|spin|turn\s+on|start|drive|move|rotate|power|go)\s+(?:up\s+)?(?:the\s+|your\s+)?"
+    r"(?P<side>left|right|second|first|both|a|b)?\s*(?:side\s+)?(?:motor|motors|wheel|wheels)"
+    r"(?:\s+(?P<dir>forwards?|backwards?|in\s+reverse|reverse|clockwise|counter\s*clockwise|anticlockwise))?"
+    r"(?:\s+(?:at|to)\s+(?P<speed>" + _NUM + r")\s*(?:%|percent)?(?:\s+(?:speed|power))?)?"
+    r"(?:\s+(?:for\s+)?(?P<secs>" + _NUM + r")\s*(?:seconds?|secs?|s))?"
+    r"(?:\s+(?:at|to)\s+(?P<speed2>" + _NUM + r")\s*(?:%|percent)?(?:\s+(?:speed|power))?)?"
+    r"(?:\s+(?P<dir2>forwards?|backwards?|in\s+reverse|reverse))?$", re.I)
+_STOP_MOTORS = re.compile(r"^(?:stop|halt|kill|turn\s+off)\s+(?:the\s+|all\s+(?:the\s+)?|every\s+)?(?:motors?|wheels?|servo)$", re.I)
+_SERVO = re.compile(
+    r"^(?:move|turn|set|rotate|point|put|swing)\s+(?:the\s+)?servo\s+(?:arm\s+)?(?:to\s+|at\s+)?"
+    r"(?P<angle>" + _NUM + r")\s*(?:degrees?|deg|°)?$", re.I)
+_BUILD = re.compile(
+    r"^(?:how\s+(?:do|would|can|could|should)\s+(?:i|we|you)\s+(?:build|make|wire|wire\s+up|set\s+up|connect)"
+    r"|what\s+(?:do|would)\s+(?:i|we)\s+need\s+(?:to\s+(?:build|make)|for)"
+    r"|(?:help\s+me|let's|lets|i\s+want\s+to)\s+(?:build|make|wire\s+up)"
+    r"|(?:make|give\s+me|show\s+me|create)\s+(?:a\s+)?build\s+plan\s+(?:for|to)"
+    r"|design\s+(?:me\s+)?)\s+(?P<goal>.+)$", re.I)
+_IMU_Q = re.compile(r"^(?:what(?:'s| is)|whats)\s+(?:your|the|my)\s+(?:current\s+)?(?P<what>yaw|heading|pitch|roll|tilt|temperature|temp)$", re.I)
+_DECLARE_SERVO = re.compile(
+    r"^(?:i\s+(?:plugged|connected|put|hooked\s+up|wired)\s+(?:in\s+)?(?:a|the|my)\s+servo\s+(?:in\s+)?(?:to|on|into|at)"
+    r"|(?:the\s+|my\s+)?servo\s+is\s+(?:plugged\s+in(?:to)?\s+|connected\s+to\s+|wired\s+to\s+)?(?:on|at|to|in|into)?)"
+    r"\s*(?:pin\s+)?d?(?P<pin>\d{1,2})$", re.I)
+_RESET_YAW = re.compile(r"^(?:reset|zero)\s+(?:your\s+|the\s+)?(?:yaw|heading)(?:\s+to\s+(?:zero|0))?$", re.I)
+
+
+def _motor_step(m):
+    side = (m.group("side") or "").lower()
+    motor = {"left": "left", "first": "left", "a": "left", "right": "right", "second": "right", "b": "right",
+             "both": "both"}.get(side, "motor")
+    speed = _num(m.group("speed") or m.group("speed2"), 50.0)
+    seconds = _num(m.group("secs"), 2.0)
+    direction = (m.group("dir") or m.group("dir2") or "").lower()
+    if direction.startswith(("back", "reverse", "in reverse", "counter", "anti")):
+        speed = -abs(speed)
+    return {"skill": "run_motor", "motor": motor, "speed": int(round(speed)), "seconds": seconds}
+
+
+_STOP_NOW = re.compile(r"^(?:stop|halt|freeze|stop it|stop now|stop everything|stop all|emergency stop|"
+                       r"stop (?:the |all (?:the )?)?(?:motors?|wheels?|robot))$", re.I)
+
+
+def is_stop(command):
+    """A spoken "stop" is a /stop: it must not wait in the queue behind a running motor."""
+    return bool(_STOP_NOW.match(_core(command)))
+
+
+def intent_plan(command):
+    """An instant plan for a whole everyday command, or None (then the plan
+    cache or the LLM decides). Returns {"steps": [...]} like the planners."""
+    t = _core(command)
+    if not t or len(t) > 120:
+        return None
+    if _ID_Q.match(t):
+        return {"steps": [{"skill": "send_message", "topic": "", "message": "That's {part}."}]}
+    if _LIST.match(t):
+        return {"steps": [{"skill": "send_message", "topic": "", "message": "I know these parts: {known_parts}."}]}
+    m = _IMU_Q.match(t)
+    if m:
+        what = _IMU_WORDS[m.group("what").lower()]
+        word = "temperature" if what == "temperature" else what
+        return {"steps": [{"skill": "send_message", "topic": "",
+                           "message": f"My {word} is {{{what}}} {_IMU_UNITS[what]}."}]}
+    if _RESET_YAW.match(t):
+        return {"steps": [{"skill": "reset_yaw"}, {"skill": "send_message", "topic": "", "message": "My yaw is now 0."}]}
+    m = _DECLARE_SERVO.match(t)
+    if m:
+        return {"steps": [{"skill": "declare_servo", "pin": int(m.group("pin"))}]}
+    if _STOP_MOTORS.match(t):
+        return {"steps": [{"skill": "stop_motors"}]}
+    m = _SERVO.match(t)
+    if m:
+        angle = _num(m.group("angle"))
+        if angle is not None:
+            return {"steps": [{"skill": "set_servo", "angle": int(round(angle))}]}
+    m = _MOTOR.match(t)
+    if m:
+        return {"steps": [_motor_step(m)]}
+    m = _BUILD.match(t)
+    if m:
+        goal = m.group("goal").strip()
+        # "... and then tell me when done": a second instruction is the LLM's job
+        if goal and not re.search(r",|;|\b(?:then|tell\s+me|send|show|type|write|wait)\b|\band\s+(?:then\s+)?(?:tell|send|show|let)\b", goal):
+            return {"steps": [{"skill": "build_plan", "goal": goal}]}
+    # Teaching and forgetting take the name from the ORIGINAL words (case kept: "HC-SR04").
+    orig = " ".join(command.replace("’", "'").split()).strip().strip(".!?,;: ")
+    for _ in range(3):
+        orig = _TAIL.sub("", _LEAD.sub("", orig).strip()).strip().strip(".!?,;: ")
+    m = _FORGET.match(orig)
+    if m:
+        name = _name(m.group("name"))
+        if name and name.lower() not in ("it", "that", "this", "everything", "all", "about it"):
+            return {"steps": [{"skill": "forget_part", "name": name}]}
+    for rx, need_article in ((_TEACH_AS, False), (_TEACH, True)):
+        m = rx.match(orig)
+        if m:
+            name = _name(m.group("name"), need_article)
+            if name:
+                return {"steps": [{"skill": "remember_part", "name": name}]}
+    return None
 
 
 # --- plan cache ----------------------------------------------------------------
@@ -531,6 +816,9 @@ class LLMPlanner:
     def name(self):
         return f"llm:{self.model or '?'}"
 
+    def _stream(self, body, timeout, cancel):
+        return _stream_plan(self.url + "/v1/chat/completions", body, timeout, cancel)
+
     def _get(self, path, timeout=3):
         with urllib.request.urlopen(self.url + path, timeout=timeout) as r:
             return json.loads(r.read().decode())
@@ -545,9 +833,15 @@ class LLMPlanner:
         except Exception:  # connection refused, half-restarted server, odd body: all mean "not usable"
             return False
 
-    def plan(self, command, timeout=None):
+    def plan(self, command, timeout=None, cancel=None):
         """Returns (plan_dict, info). Raises PlanError if the model's output
-        isn't a plan, OSError if the server can't be reached."""
+        isn't a plan, OSError if the server can't be reached.
+
+        cancel: a threading.Event. With it the answer is streamed, and when the
+        event is set the connection is dropped (PlanCancelled), which makes
+        llama-server stop generating. Without that, a /stop left the server
+        busy finishing the old plan for up to ~20 s, and the next command
+        waited behind it (it has one slot)."""
         body = {
             "messages": chat_messages(command, self.prompt_version),
             "temperature": 0,
@@ -562,14 +856,19 @@ class LLMPlanner:
             body["response_format"] = {"type": "json_schema",
                                        "json_schema": {"name": "plan",
                                                        "schema": PLAN_SCHEMAS[self.prompt_version]}}
+        if cancel is not None:
+            body["stream"] = True
         req = urllib.request.Request(self.url + "/v1/chat/completions",
                                      data=json.dumps(body).encode(),
                                      headers={"Content-Type": "application/json"})
         t0 = time.monotonic()
         try:
-            with urllib.request.urlopen(req, timeout=timeout or self.timeout) as r:
-                resp = json.loads(r.read().decode())
-            text = resp["choices"][0]["message"].get("content") or ""
+            if cancel is not None:
+                resp, text = self._stream(body, timeout or self.timeout, cancel)
+            else:
+                with urllib.request.urlopen(req, timeout=timeout or self.timeout) as r:
+                    resp = json.loads(r.read().decode())
+                text = resp["choices"][0]["message"].get("content") or ""
         except OSError:
             raise
         except (ValueError, KeyError, IndexError, TypeError, AttributeError,
@@ -588,11 +887,73 @@ class LLMPlanner:
             plan = json.loads(_strip_fences(text))
         except json.JSONDecodeError as e:
             raise PlanError(f"model output is not JSON: {text[:120]!r}") from e
-        if self.prompt_version in ("v3", "v4"):
+        if self.prompt_version in ("v3", "v4", "v5"):
             plan = repair_placeholders(plan, command, PROMPT_PLACEHOLDERS[self.prompt_version])
-        if self.prompt_version == "v4":
+        if self.prompt_version in ("v4", "v5"):
             check_names_grounded(plan, command)
         return plan, info
+
+
+class PlanCancelled(Exception):
+    """/stop arrived while the model was writing the plan."""
+
+
+def _stream_events(lines, cancel):
+    """Server-sent events from llama-server, one JSON object at a time."""
+    for raw in lines:
+        if cancel.is_set():
+            raise PlanCancelled()
+        line = raw.decode("utf-8", "replace").strip()
+        if not line.startswith("data:"):
+            continue
+        data = line[5:].strip()
+        if data == "[DONE]":
+            return
+        yield json.loads(data)
+
+
+def _stream_plan(url, body, timeout, cancel):
+    """POST body to llama-server with stream=True and collect the text.
+
+    A watcher thread shuts the socket down the moment cancel is set, so even a
+    read that is blocked (the server still reading the prompt, which takes
+    ~60 s for a prompt it hasn't cached) ends at once."""
+    from urllib.parse import urlparse
+    import socket
+    u = urlparse(url)
+    conn = http.client.HTTPConnection(u.hostname, u.port or 80, timeout=timeout)
+    done = threading.Event()
+
+    def watch():
+        while not done.is_set():
+            if cancel.wait(0.1):
+                try:
+                    if conn.sock is not None:
+                        conn.sock.shutdown(socket.SHUT_RDWR)
+                except OSError:
+                    pass
+                return
+    threading.Thread(target=watch, daemon=True).start()
+    parts, last = [], {}
+    try:
+        conn.request("POST", u.path, body=json.dumps(body).encode(), headers={"Content-Type": "application/json"})
+        r = conn.getresponse()
+        if r.status != 200:
+            raise OSError(f"llama-server answered HTTP {r.status}")
+        for ev in _stream_events(r, cancel):
+            last = ev
+            for ch in ev.get("choices") or []:
+                parts.append((ch.get("delta") or {}).get("content") or "")
+    except (OSError, http.client.HTTPException):
+        if cancel.is_set():
+            raise PlanCancelled()
+        raise
+    finally:
+        done.set()
+        conn.close()          # on /stop this drops the connection: llama-server stops generating
+    if cancel.is_set():
+        raise PlanCancelled()
+    return {"timings": last.get("timings", {})}, "".join(parts)
 
 
 def _strip_fences(text):

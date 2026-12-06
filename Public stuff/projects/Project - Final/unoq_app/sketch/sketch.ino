@@ -10,6 +10,15 @@
 //    sketch looks for the IMU at 0x68 / 0x69 on both and keeps looking once a
 //    second if it's missing, sending Bridge.notify("imu_status", ...).
 //    No IMU is fine: everything else works and yaw reads "unknown".
+// 3. Servo: python/hardware.py calls Bridge.call("servo", pin, angle) with
+//    pin 2..13 and angle 0..180; angle -1 stops the pulses (servo goes limp).
+//    Returns the angle set, -1 when released, -2 for a pin it won't use.
+//    The pulses are made in loop() (see serviceServo) rather than with the
+//    Servo library: Servo 1.3.0 does support this core (it uses the
+//    counter_servo timer in the UNO Q devicetree), but its timer interrupt
+//    fires every 4 us for as long as any Servo object exists, which would
+//    compete with the IMU sampling and Bridge traffic. A 0.5-2.4 ms
+//    busy-wait every 20 ms is cheaper and needs no extra library.
 //
 // IMU code adapted from Project 11 (Campus Navigator).
 
@@ -142,6 +151,52 @@ void serviceImu() {
     }
 }
 
+// --- servo (software 50 Hz pulses) -------------------------------------------
+const int SERVO_MIN_PIN = 2;                // D0/D1 are serial; SDA/SCL carry the IMU
+const int SERVO_MAX_PIN = 13;
+const unsigned long SERVO_PERIOD_US = 20000; // 50 Hz
+const int SERVO_MIN_US = 544;               // same pulse range as the Arduino Servo library
+const int SERVO_MAX_US = 2400;
+
+int servoPin = -1;                          // -1 = no pulses
+unsigned int servoPulseUs = 1500;
+unsigned long servoNextUs = 0;
+
+// Runs between loop() iterations (provide_safe), so it never changes the pin
+// in the middle of a pulse.
+int servo(int pin, int angle) {
+    if (pin < SERVO_MIN_PIN || pin > SERVO_MAX_PIN) return -2;
+    if (angle < 0) {                        // release
+        if (servoPin == pin) {
+            digitalWrite(servoPin, LOW);
+            servoPin = -1;
+        }
+        return -1;
+    }
+    if (angle > 180) angle = 180;
+    if (servoPin != pin) {
+        if (servoPin >= 0) digitalWrite(servoPin, LOW);
+        pinMode(pin, OUTPUT);
+        digitalWrite(pin, LOW);
+        servoPin = pin;
+        servoNextUs = micros();
+    }
+    servoPulseUs = SERVO_MIN_US + (unsigned long)(SERVO_MAX_US - SERVO_MIN_US) * angle / 180;
+    return angle;
+}
+
+void serviceServo() {
+    if (servoPin < 0) return;
+    unsigned long now = micros();
+    if ((long)(now - servoNextUs) < 0) return;
+    // No catch-up: a late pulse just makes that period a little longer,
+    // which hobby servos don't mind (anything from ~40 to 60 Hz works).
+    servoNextUs = now + SERVO_PERIOD_US;
+    digitalWrite(servoPin, HIGH);
+    delayMicroseconds(servoPulseUs);
+    digitalWrite(servoPin, LOW);
+}
+
 // --- main ---------------------------------------------------------------------
 unsigned long lastDrawMs = 0;
 
@@ -153,11 +208,13 @@ void setup() {
     // provide_safe runs draw() between loop() iterations, so a frame is never
     // overwritten halfway through matrix.draw() (same as Project 9's sketch).
     Bridge.provide_safe("draw", draw);
+    Bridge.provide_safe("servo", servo);
     batch.reserve(BATCH_SIZE * 48);
     nextSampleUs = micros();
 }
 
 void loop() {
+    serviceServo();     // first, so its 20 ms period stays steady
     serviceImu();
     // Redraw at ~100 Hz without blocking, so IMU sampling stays on time.
     if (millis() - lastDrawMs >= 10) {

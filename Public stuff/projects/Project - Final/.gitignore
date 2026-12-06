@@ -14,3 +14,4 @@ vision/data/
 unoq_app/data/
 unoq_app/.cache/
 cam_key.txt
+tools/.deploy_upload.tmp

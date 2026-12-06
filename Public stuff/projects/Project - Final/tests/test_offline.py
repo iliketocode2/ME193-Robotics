@@ -84,7 +84,7 @@ check("validate: refuse wins over other steps",
 # --- schema is valid JSON schema-ish and lists every skill -------------------------
 check("schema skills", planner.SKILLS,
       ["show_text", "show_icon", "clear_display", "reset_yaw", "wait", "send_message",
-       "remember_part", "forget_part", "refuse"])
+       "remember_part", "forget_part", "run_motor", "stop_motors", "set_servo", "build_plan", "refuse", "declare_servo"])
 
 
 # --- placeholder repair (v3) ---------------------------------------------------------
@@ -676,6 +676,149 @@ for label, plan in [
 check("validate keeps the look-it-up rule's own step",
       planner.validate({"steps": [{"skill": "send_message", "topic": "", "message": planner.WEB_MESSAGE}]})[0]["message"],
       planner.WEB_MESSAGE)
+
+# --- intents: everyday spoken commands, instantly (no LLM) ---------------------------
+_ID = {"steps": [{"skill": "send_message", "topic": "", "message": "That's {part}."}]}
+for said in ["What am I holding?", "What do I have now?", "Now what am I holding?", "What am I looking at?",
+             "Hey Jim, what's this?", "what is this thing?", "and this one?", "can you tell me what I'm holding please"]:
+    check(f"intent: {said!r} -> look", planner.intent_plan(said), _ID)
+for said, name in [("That last item was a multimeter", "multimeter"), ("This is a 12V dc motor", "12V dc motor"),
+                   ("this is my HC-SR04 sensor", "HC-SR04 sensor"), ("No, it's a multimeter", "multimeter"),
+                   ("call this my favorite servo", "favorite servo")]:
+    check(f"intent: {said!r} -> remember {name!r}", planner.intent_plan(said),
+          {"steps": [{"skill": "remember_part", "name": name}]})
+    # the name always comes from the user's words, so the grounding check passes
+    planner.check_names_grounded(planner.intent_plan(said), said)
+for said in ["it's not working", "that's all", "that was fast", "it was a mistake", "it's cold in here",
+             "that one is bad", "call it Bob and show a heart", "that's a lego motor, remember it",
+             "help me make a robot arm and then tell me when done", "lets build a car then send message done"]:
+    check(f"intent: {said!r} is not taught/planned instantly (review finding)", planner.intent_plan(said), None)
+check("intent: remember ... as (no article needed)", planner.intent_plan("remember this as HC-SR04"),
+      {"steps": [{"skill": "remember_part", "name": "HC-SR04"}]})
+check("spoken stop is a /stop", [planner.is_stop(t) for t in ["stop", "Stop!", "jim stop everything", "stop the motors", "stop typing hi"]],
+      [True, True, True, True, False])
+check("intent: forget", planner.intent_plan("forget my test servo"),
+      {"steps": [{"skill": "forget_part", "name": "test servo"}]})
+check("intent: list", planner.intent_plan("what parts do you know?")["steps"][0]["message"],
+      "I know these parts: {known_parts}.")
+check("intent: run the right motor", planner.intent_plan("run the right motor"),
+      {"steps": [{"skill": "run_motor", "motor": "right", "speed": 50, "seconds": 2.0}]})
+check("intent: speed and time", planner.intent_plan("spin the left motor for 3 seconds at 80 percent"),
+      {"steps": [{"skill": "run_motor", "motor": "left", "speed": 80, "seconds": 3.0}]})
+check("intent: backwards, number words", planner.intent_plan("run the motor backwards for five seconds"),
+      {"steps": [{"skill": "run_motor", "motor": "motor", "speed": -50, "seconds": 5.0}]})
+check("intent: stop motors", planner.intent_plan("stop the motors"), {"steps": [{"skill": "stop_motors"}]})
+check("intent: servo", planner.intent_plan("set the servo to 90 degrees"), {"steps": [{"skill": "set_servo", "angle": 90}]})
+check("intent: build plan", planner.intent_plan("how do I build a robot that drives forward?"),
+      {"steps": [{"skill": "build_plan", "goal": "a robot that drives forward"}]})
+check("intent: servo pin", planner.intent_plan("I plugged a servo into pin 9"), {"steps": [{"skill": "declare_servo", "pin": 9}]})
+check("intent: servo pin D10", planner.intent_plan("the servo is on pin D10"), {"steps": [{"skill": "declare_servo", "pin": 10}]})
+try:
+    planner.validate(planner.intent_plan("I connected the servo to pin 20"))
+    check("validate: servo on pin 20 refused", "accepted", "PlanError")
+except planner.PlanError:
+    check("validate: servo on pin 20 refused", "PlanError", "PlanError")
+check("intent: yaw", planner.intent_plan("what's your yaw?")["steps"][0]["message"], "My yaw is {yaw} degrees.")
+for said in ['Type "Hi" on the LED matrix and then send back on MQTT on topic fred message "I am done"',
+             "what am I holding and show it on the matrix", "this is cool", "this is it",
+             "What am I looking at? You seem to not have responded to the last message. This item is a dc motor",
+             "what is the capital of France", "show a smiley face", ""]:
+    check(f"intent: {said[:40]!r} is left to the rules/LLM", planner.intent_plan(said), None)
+try:
+    planner.validate(planner.intent_plan("run the right motor for 90 seconds"))
+    check("validate: a 90 s motor run is refused", "accepted", "PlanError")
+except planner.PlanError as e:
+    check("validate: a 90 s motor run is refused", "30 seconds" in str(e), True)
+try:
+    planner.validate({"steps": [{"skill": "set_servo", "angle": 270}]})
+    check("validate: servo 270 refused", "accepted", "PlanError")
+except planner.PlanError:
+    check("validate: servo 270 refused", "PlanError", "PlanError")
+check("prompt v5: the motor-refusal example is gone",
+      any("spin the left wheel twice" == u for u, _ in planner.FEW_SHOT_V5), False)
+check("prompt v5 is what the app uses", planner.PROMPT_VERSION, "v5")
+
+
+# --- motors and build plans in the executor (fakes) ------------------------------------
+class FakeHub:
+    def __init__(self, connected):
+        self.connected = connected          # e.g. {"right": "lego"}
+        self.runs, self.stops = [], 0
+
+    def find(self, name):
+        return name if name in self.connected else None
+
+    def motors(self):
+        return {n: {"kind": k, "ready": True, "detail": ""} for n, k in self.connected.items()}
+
+    def run_motor(self, name, speed=50, seconds=2.0, cancel=None):
+        self.runs.append((name, speed, seconds))
+        return "ok"
+
+    def set_servo(self, angle, cancel=None):
+        self.runs.append(("servo", angle))
+        return "ok"
+
+    def stop_all(self):
+        self.stops += 1
+
+
+class FakeBuilder:
+    def __init__(self):
+        self.calls = []
+
+    def make_plan(self, goal, inventory, hardware):
+        self.calls.append((goal, list(inventory), dict(hardware)))
+        return {"goal": goal, "summary": "s", "have": inventory, "need": [], "wiring": [],
+                "code": {"filename": "a.py", "language": "python", "text": ""}, "stl": [], "steps": []}
+
+    def summary(self, plan):
+        return f"To {plan['goal']}: here's how."
+
+
+def run_hw(hub, steps, vis=None, builder=None):
+    out = []
+    e = Executor(disp, FakeImu(None), lambda t, m: out.append((t, m)), lambda: "fine", "r", vis, None,
+                 hardware=hub, builder=builder or FakeBuilder(), plan_topic="ME193/q/will/plan")
+    e.run(steps)
+    return out, e
+
+hub = FakeHub({"right": "lego"})
+out, _ = run_hw(hub, [{"skill": "run_motor", "motor": "right", "speed": 50, "seconds": 2.0}])
+check("motor: connected right motor runs", (hub.runs, out), ([("right", 50, 2.0)], [("r", "Ran the right motor for 2 seconds at 50%.")]))
+b = FakeBuilder()
+fv2 = FakeVision({"sure": True, "label": "servo motor", "guesses": ["servo motor"]})
+out, e = run_hw(FakeHub({}), [{"skill": "send_message", "topic": "", "message": "That's {part}."},
+                              {"skill": "run_motor", "motor": "left", "speed": 50, "seconds": 2.0}], vis=fv2, builder=b)
+check("motor: missing -> build plan sent to the phone and said",
+      [t for t, _ in out], ["r", "ME193/q/will/plan", "r"])
+check("motor: missing -> the reply says why, then the plan", out[-1][1], "I don't have a left motor connected. To run the left motor: here's how.")
+check("motor: the build plan gets the parts jim has seen", "servo motor" in b.calls[0][1], True)
+out, _ = run_hw(None, [{"skill": "set_servo", "angle": 45}])
+check("servo: no hardware at all -> build plan", out[-1][1].startswith("I don't have a servo connected."), True)
+class LyingHub(FakeHub):
+    def find(self, name):                  # like the real hub: knows the name, motor isn't on
+        return name
+
+out, _ = run_hw(LyingHub({}), [{"skill": "run_motor", "motor": "right", "speed": 50, "seconds": 2.0}])
+check("motor: a known name that isn't connected still gets the build plan",
+      out[-1][1].startswith("I don't have a right motor connected."), True)
+hub = FakeHub({"left": "lego", "right": "lego"})
+out, _ = run_hw(hub, [{"skill": "run_motor", "motor": "motor", "speed": 50, "seconds": 1.0}])
+check("motor: 'the motor' with only a Double Motor runs one side", hub.runs, [("left", 50, 1.0)])
+hub = FakeHub({"servo": "servo"})
+out, _ = run_hw(hub, [{"skill": "set_servo", "angle": 45}])
+check("servo: declared servo moves", (hub.runs, out[-1][1]), ([("servo", 45)], "Servo at 45 degrees."))
+hub = FakeHub({"left": "lego", "right": "lego"})
+out, _ = run_hw(hub, [{"skill": "run_motor", "motor": "both", "speed": -30, "seconds": 1.0}])
+check("motor: both run together", sorted(hub.runs), [("left", -30, 1.0), ("right", -30, 1.0)])
+check("motor: both, backwards wording", out[-1][1], "Ran both motors backwards for 1 second at 30%.")
+out, _ = run_hw(hub, [{"skill": "stop_motors"}])
+check("motor: stop_motors", (hub.stops, out[-1][1]), (1, "Motors stopped."))
+out, _ = run_hw(None, [{"skill": "build_plan", "goal": "a robot that waves"}])
+check("build_plan: plan JSON to the plan topic, summary said",
+      (out[0][0], json.loads(out[0][1])["goal"], out[1][1]),
+      ("ME193/q/will/plan", "a robot that waves", "To a robot that waves: here's how."))
 
 # --- matrix ---------------------------------------------------------------------------
 check("matrix: 'Hi' fits without scrolling", matrix.TextScene("Hi").scrolls, False)

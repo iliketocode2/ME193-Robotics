@@ -1,0 +1,27 @@
+# systemd *user* service: LEGO Education motors over Bluetooth for Jim.
+# Runs on jim's Linux side (the app's Docker container has no Bluetooth) and
+# serves HTTP on port 8092; the app reaches it through its Docker gateway,
+# like llama-server on 8090. Install steps: unoq_app/host/README.md.
+#
+# Lingering is already enabled for the arduino user (llm/setup_jim.sh), so
+# this starts at boot without a login. On stop, systemd sends SIGTERM and the
+# bridge stops every motor and disconnects before exiting.
+
+[Unit]
+Description=LEGO Education motor bridge for Jim (BLE -> HTTP :8092)
+After=bluetooth.target network-online.target
+
+[Service]
+WorkingDirectory=%h/lego_bridge
+ExecStart=%h/lego_venv/bin/python -u %h/lego_bridge/lego_bridge.py
+# Connection Card serials (placeholders: uncomment and use the numbers on
+# YOUR cards). Unset = connect to the first advertising motor of each type.
+#Environment=LEGO_DOUBLE_CARD=0000
+#Environment=LEGO_LEFT_CARD=0000
+#Environment=LEGO_RIGHT_CARD=0000
+Restart=always
+RestartSec=5
+TimeoutStopSec=15
+
+[Install]
+WantedBy=default.target

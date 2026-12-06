@@ -6,6 +6,7 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="Jim">
 <title>Jim Remote</title>
+<link rel="icon" href="data:,">
 <style>
   :root {
     --bg: #f6f5f1; --panel: #ffffff; --ink: #1d1d1b; --muted: #6b6a66; --line: #e2e0da;
@@ -27,15 +28,28 @@
   .pill { font-size: 13px; color: var(--muted); display: flex; align-items: center; gap: 6px; }
   .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--muted); }
   .dot.on { background: var(--accent); } .dot.off { background: var(--warn); }
-  #doing { font-size: 13px; color: var(--muted); min-height: 18px; margin-bottom: 8px; }
+  #doing { font-size: 14px; font-weight: 600; color: var(--accent); min-height: 20px; font-variant-numeric: tabular-nums; }
+  #voicebar { font-size: 12px; color: var(--muted); min-height: 16px; margin-bottom: 6px; }
+  #voicebar.warn { color: var(--warn); }
   #log { flex: 1; overflow-y: auto; display: flex; flex-direction: column; gap: 8px; padding-bottom: 8px;
     -webkit-user-select: text; user-select: text; }
   .msg { max-width: 85%; padding: 9px 12px; border-radius: 14px; border: 1px solid var(--line);
     white-space: pre-wrap; overflow-wrap: anywhere; }
   .you { align-self: flex-end; background: var(--you); }
   .jim { align-self: flex-start; background: var(--jim); }
+  .late { align-self: flex-start; background: var(--jim); opacity: 0.55; font-size: 14px; }
   .sys { align-self: center; font-size: 13px; color: var(--muted); border: none; padding: 2px; }
   .meta { display: block; font-size: 11px; color: var(--muted); margin-top: 3px; }
+
+  /* build plan card (topic .../plan) */
+  .plan { white-space: normal; }
+  .plan h3 { font-size: 15px; margin: 0 0 4px; }
+  .plan p, .plan ul, .plan ol { margin: 4px 0; padding-left: 18px; font-size: 14px; }
+  .plan p { padding-left: 0; }
+  .plan pre { font: 11px/1.35 ui-monospace, Menlo, monospace; white-space: pre; overflow-x: auto; margin: 4px 0;
+    padding: 6px; background: var(--bg); border-radius: 6px; }
+  .plan summary { font-size: 14px; color: var(--accent); }
+  .plan a { color: var(--accent); }
 
   /* voice-memo bubble shown while you hold the talk button */
   .memo { align-self: flex-end; background: var(--you); max-width: 85%; min-width: 210px; padding: 10px 12px;
@@ -92,7 +106,8 @@
   <h1>Jim</h1>
   <div class="pill"><span id="dot" class="dot"></span><span id="conn">connecting…</span></div>
 </header>
-<div id="doing"></div>
+<div id="doing" aria-live="polite"></div>
+<div id="voicebar"></div>
 <div id="campanel" hidden>
   <div class="camwrap"><video id="camvideo" playsinline muted autoplay></video><div class="cropbox"></div>
     <pre id="eyedebug" hidden></pre></div>
@@ -110,35 +125,45 @@
     <button id="status">/status</button>
     <button id="stop">/stop</button>
     <button id="cam">Camera</button>
-    <button id="sound">Voice: all</button>
+    <button id="sound">Voice: on</button>
   </div>
 </div>
 <pre id="debug" hidden></pre>
 
 <script src="https://unpkg.com/mqtt@5.10.1/dist/mqtt.min.js"></script>
 <script type="module" src="eye.js"></script>
-<script>
+<script type="module">
+import { Flow, Speaker, DEFAULT_PHRASES } from "./flow.js";
+import { loadVoice } from "./tts.js";
+
 // ---- settings -----------------------------------------------------------------------
 // The page is served over HTTPS, so it must use the broker's encrypted websocket port
 // (8081). jim itself uses ws://test.mosquitto.org:8080; both ports are the same broker.
-const BROKER = "wss://test.mosquitto.org:8081";
-const NAME = "will";
+// ?broker=...&name=... are for testing against a stand-in jim on a random topic.
+const Q = new URLSearchParams(location.search);
+const BROKER = Q.get("broker") || "wss://test.mosquitto.org:8081";
+const NAME = Q.get("name") || "will";
 const T = { cmd: `ME193/q/${NAME}/cmd`, reply: `ME193/q/${NAME}/reply`, status: `ME193/q/${NAME}/status`,
-            log: `ME193/q/${NAME}/log`, online: `ME193/q/${NAME}/online`,
+            log: `ME193/q/${NAME}/log`, online: `ME193/q/${NAME}/online`, plan: `ME193/q/${NAME}/plan`,
             eyeReq: `ME193/q/${NAME}/eye/req`, eyeRes: `ME193/q/${NAME}/eye/res` };
-const STILL_THINKING_MS = 12000;
-const MIC_SETTLE_MS = 200;      // after silencing jim, let iOS switch the audio session before listening
-const MIC_START_TIMEOUT_MS = 1500;   // no "mic started" by then: restart the recogniser
+const VOICE = Q.get("voice") === "low" ? "low" : "medium";   // ?voice=low: faster, a bit rougher
+const MIC_SETTLE_MS = 200;        // after silencing jim, let iOS switch the audio session before listening
+const MIC_START_TIMEOUT_MS = 1500; // no "mic started" by then: restart the recogniser
 const MIC_MAX_TRIES = 3;
+const MIC_END_WAIT_MS = 1000;     // a session that doesn't say it ended by then is thrown away
+const MAX_HOLD_MS = 30000;        // a press longer than this is released for you
+const AUDIO_WAIT_MS = 3000;       // iOS audio "interrupted" after the mic: wait this long for it
 
 // ---- debug log (open the page with ?debug=1) ---------------------------------------------
-const DEBUG = /[?&]debug=1/.test(location.search);
+const DEBUG = Q.get("debug") === "1";
 const t00 = performance.now();
 function dbg(s) {
-  if (!DEBUG) return;
-  const el = document.getElementById("debug");
-  el.textContent += `${((performance.now() - t00) / 1000).toFixed(1)}s ${s}\n`;
-  el.scrollTop = el.scrollHeight;
+  if (DEBUG) {
+    const el = document.getElementById("debug");
+    el.textContent += `${((performance.now() - t00) / 1000).toFixed(1)}s ${s}\n`;
+    el.scrollTop = el.scrollHeight;
+  }
+  if (window.__jimLog) window.__jimLog.push([Math.round(performance.now()), s]);      // tests read this
 }
 
 // ---- log --------------------------------------------------------------------------------
@@ -148,10 +173,11 @@ function add(kind, text, meta) {
   d.className = "msg " + kind;
   d.textContent = text;
   if (meta) { const m = document.createElement("span"); m.className = "meta"; m.textContent = meta; d.appendChild(m); }
-  $("log").appendChild(d);
+  $("log").insertBefore(d, memoEl());               // keep the live voice memo at the bottom
   scrollLog();
 }
 const scrollLog = () => { $("log").scrollTop = $("log").scrollHeight; };
+const memoEl = () => (press && press.memo && press.memo.isConnected ? press.memo : null);
 
 // ---- iOS audio routing ----------------------------------------------------------------------
 // After the mic is used, iOS tends to leave the page in "call" mode, which plays through the
@@ -160,161 +186,158 @@ function audioMode(type) {
   try { if (navigator.audioSession) { navigator.audioSession.type = type; dbg("audioSession " + type); } } catch {}
 }
 
-// ---- voice out ----------------------------------------------------------------------------
-// Will's recorded clips for jim's fixed phrases, played through Web Audio (one context, made
-// on the Start tap and resumed on every later tap, so iOS can't quietly block a clip). The
-// phone's own text-to-speech reads what a clip can't say (a refusal's reason, jim's two
-// guesses, a yaw value), only in "all" mode. /stop and /status are clip-only.
-const MODES = ["all", "mine", "off"];
-const MODE_LABEL = { all: "Voice: all", mine: "Voice: mine only", off: "Voice: off" };
-let mode = "all";
-try { mode = localStorage.getItem("jimVoiceMode") || "all"; } catch {}
-if (!MODES.includes(mode)) mode = "all";
-
-let phrases = {};              // id -> {text, file, seconds}
-const buffers = {};            // id -> AudioBuffer
-let ctx = null;
-const FILLERS = new Set(["thinking", "still"]);
-const phrasesReady = fetch("phrases.json").then(r => r.json()).then(p => { phrases = p; }).catch(() => {});
-
-async function loadClips() {
-  await phrasesReady;
-  await Promise.all(Object.entries(phrases).map(async ([id, v]) => {
-    try {
-      const data = await (await fetch(v.file)).arrayBuffer();
-      buffers[id] = await new Promise((ok, bad) => ctx.decodeAudioData(data, ok, bad));
-    } catch (e) { dbg(`clip ${id} failed to load: ${e}`); }
-  }));
-  dbg(`clips loaded: ${Object.keys(buffers).length}`);
-}
+// ---- jim's voice ----------------------------------------------------------------------------
+// Everything jim says is one Piper voice made in this page (tts.js), played through one
+// AudioContext that's made on the Start tap and resumed on every later tap.
+let ctx = null, voice = null, voiceLoading = null;
+let phrases = DEFAULT_PHRASES;
+let voiceOn = true;
+try { voiceOn = localStorage.getItem("jimVoice") !== "off"; } catch {}
 
 function wakeAudio() {          // call from every user gesture
   if (ctx && ctx.state !== "running") ctx.resume().then(() => dbg("audio resumed")).catch(() => {});
-  if (window.speechSynthesis && speechSynthesis.paused) speechSynthesis.resume();
 }
 
-// The best English voice the phone has: Premium > Enhanced > plain, male first (closer to Will).
-let ttsVoice = null;
-function pickVoice() {
-  const vs = (window.speechSynthesis ? speechSynthesis.getVoices() : []).filter(v => /^en[-_]US/i.test(v.lang));
-  const male = /aaron|evan|nathan|tom|alex|fred|daniel|arthur|reed|rocko/i;
-  const score = v => (/premium/i.test(v.name) ? 20 : /enhanced/i.test(v.name) ? 10 : 0) + (male.test(v.name) ? 5 : 0)
-                     + (v.localService ? 1 : 0);
-  ttsVoice = vs.sort((a, b) => score(b) - score(a))[0] || null;
-}
-if (window.speechSynthesis) { pickVoice(); speechSynthesis.onvoiceschanged = pickVoice; }
+function voicebar(text, warn) { $("voicebar").textContent = text; $("voicebar").classList.toggle("warn", !!warn); }
 
-const norm = s => s.toLowerCase().replace(/[^a-z0-9 ]/g, "").replace(/\s+/g, " ").trim();
-
-// Reply -> [clipId|null, restToRead]. rest is "" when the clip says all that matters.
-const PREFIXES = [
-  ["sorry", /^sorry, i can't do that[:.]?\s*/i, true],    // the reason matters: read it
-  ["unsure", /^i'm not sure\.\s*/i, true],                // jim's two guesses matter
-  ["gotit", /^got it[:.]?\s*/i, true],                    // "that's a servo motor..."
-  ["stopped", /^stopped\.\s*/i, false],                   // "Cleared the display..." is on screen
-];
-// jim can't use the phone camera: the "can't see" clip, then the reason (what to tap).
-const NOCAM = /^(?:sorry, )?i can't (?:read part|look it up|see the part)[:,].*phone camera (?:is off|isn't answering|isn't set up)/i;
-const NOCAM_HEAD = /^(?:sorry, )?i can't (?:read part|look it up|see the part)[:,]\s*/i;
-function plan(text) {
-  const n = norm(text);
-  for (const [id, v] of Object.entries(phrases)) if (n === norm(v.text)) return [id, ""];
-  if (NOCAM.test(text) && phrases.nocam) return ["nocam", text.replace(NOCAM_HEAD, "")];
-  for (const [id, re, readRest] of PREFIXES)
-    if (phrases[id] && re.test(text)) return [id, readRest ? text.replace(re, "") : ""];
-  return [null, text];
-}
-
-// One queue; items are {clip} or {text}. A token invalidates callbacks from anything
-// that was playing when jim got interrupted, so an old "ended" can't restart the queue.
-const sayQueue = [];
-let saying = false, token = 0, listening = false, nowPlaying = null;
-
-function say(text) { if (mode !== "off" && text) { sayQueue.push({ text }); pump(); } }
-function sayClip(id) { if (mode !== "off" && phrases[id]) { sayQueue.push({ clip: id }); pump(); } }
-
-function pump() {
-  if (saying || listening || !sayQueue.length) return;     // never talk over the user
-  saying = true;
-  const my = token;
-  const item = sayQueue.shift();
-  const next = () => { if (my !== token) return; saying = false; nowPlaying = null; pump(); };
-  if (item.clip) return playClip(item.clip, next);
-  const [id, rest] = plan(item.text);
-  const speakRest = rest && mode === "all";
-  if (id) return playClip(id, () => { if (my !== token) return; speakRest ? speakTts(rest, next) : next(); });
-  if (mode === "all") return speakTts(item.text, next);
-  dbg("not spoken (voice: mine only): " + item.text.slice(0, 40));
-  next();
-}
-
-// Interrupt jim right now (talk button, /stop). Replies still waiting stay queued unless
-// dropAll; the filler clips ("Let me think") go, they'd be stale by the time you let go.
-function silence(dropAll) {
-  token++;
-  saying = false;
-  if (window.speechSynthesis) speechSynthesis.cancel();
-  if (nowPlaying) { try { nowPlaying.stop(); } catch {} nowPlaying = null; }
-  for (let i = sayQueue.length - 1; i >= 0; i--)
-    if (dropAll || (sayQueue[i].clip && FILLERS.has(sayQueue[i].clip))) sayQueue.splice(i, 1);
-}
-
-function speakTts(text, done) {
-  if (!window.speechSynthesis) return done();
-  const u = new SpeechSynthesisUtterance(text.replace(/[{}]/g, ""));
-  if (ttsVoice) u.voice = ttsVoice;
-  u.rate = 1.02;
-  // iOS sometimes never fires onend; without this watchdog one lost event would
-  // silence every later reply. ~3 words a second, plus slack.
-  let finished = false;
-  const once = () => { if (!finished) { finished = true; clearTimeout(guard); done(); } };
-  const guard = setTimeout(once, 2500 + 400 * text.split(/\s+/).length);
-  u.onend = once; u.onerror = e => { dbg("tts error " + (e.error || "")); once(); };
-  if (speechSynthesis.paused) speechSynthesis.resume();
-  dbg("tts: " + text.slice(0, 40));
-  speechSynthesis.speak(u);
-}
-
-// A clip that can't play (audio suspended, not loaded) is said with the phone voice
-// instead, so a reply is never skipped in silence.
-function playClip(id, done) {
-  const buf = buffers[id];
-  const fallback = why => { dbg(`clip ${id} via tts (${why})`); speakTts(phrases[id].text, done); };
-  if (!ctx || !buf) return fallback("not loaded");
+// Play one sentence. done always settles: right after the audio ends, or by a watchdog,
+// or (if iOS keeps audio suspended) after AUDIO_WAIT_MS with a hint to tap.
+function playPcm(pcm) {
+  let finish, src = null, stopped = false, iv = null, guard = null;
+  const done = new Promise(ok => { finish = () => { clearInterval(iv); clearTimeout(guard); ok(); }; });
   const go = () => {
-    if (ctx.state !== "running") return fallback("audio " + ctx.state);
-    const src = ctx.createBufferSource();
+    if (stopped || !pcm.length) return finish();
+    const buf = ctx.createBuffer(1, pcm.length, voice.sampleRate);
+    buf.getChannelData(0).set(pcm);
+    src = ctx.createBufferSource();
     src.buffer = buf;
     src.connect(ctx.destination);
-    let finished = false;
-    const once = () => { if (!finished) { finished = true; clearTimeout(guard); done(); } };
-    const guard = setTimeout(once, buf.duration * 1000 + 1500);
-    src.onended = once;
-    nowPlaying = src;
-    dbg("clip " + id);
+    guard = setTimeout(finish, buf.duration * 1000 + 1500);
+    src.onended = finish;
     src.start();
   };
-  if (ctx.state === "running") return go();
-  // Try to resume once. On iOS resume() can stay pending forever while audio is
-  // "interrupted" (e.g. during the mic handover), so give it 600 ms, then fall back.
-  let decided = false;
-  const decide = f => { if (!decided) { decided = true; f(); } };
-  setTimeout(() => decide(() => fallback("resume timed out, audio " + ctx.state)), 600);
-  ctx.resume().then(() => decide(go), () => decide(() => fallback("resume failed")));
+  if (!ctx) finish();
+  else if (ctx.state === "running") go();
+  else {
+    const t0 = Date.now();
+    ctx.resume().catch(() => {});
+    iv = setInterval(() => {
+      if (stopped) return finish();
+      if (ctx.state === "running") { clearInterval(iv); go(); }
+      else if (Date.now() - t0 > AUDIO_WAIT_MS) {
+        dbg("audio stayed " + ctx.state + ": skipped a sentence");
+        voicebar("Sound is paused by the phone: tap anywhere to turn it back on.", true);
+        finish();
+      } else ctx.resume().catch(() => {});
+    }, 150);
+  }
+  return { done, stop() { stopped = true; if (src) { try { src.stop(); } catch {} } finish(); } };
 }
 
-// ---- MQTT -------------------------------------------------------------------------------
-let client = null;
-let pending = null;            // the plain-English command jim is working on: {text, heardReply, timer}
-let pendingSlash = null;       // a /status or /stop sent meanwhile: {word, timer}; kept apart so it
-                               // doesn't wipe out the tracking of the command still running
+const speaker = new Speaker({
+  synth: text => voice.synth(text),
+  play: playPcm,
+  onChange: () => render(),
+  log: dbg,
+});
+speaker.enabled = false;      // until the voice has loaded (and only if Voice is on)
 
+async function startVoice() {
+  if (voice) { speaker.setEnabled(voiceOn); return; }
+  if (voiceLoading) return voiceLoading;
+  voiceLoading = (async () => {
+    voicebar("loading jim's voice…");
+    try {
+      let last = -1;
+      const t0 = performance.now();
+      voice = await loadVoice({ voice: VOICE, onProgress: (got, total) => {
+        const mb = Math.round(got / 1e6);
+        if (mb !== last) { last = mb; voicebar(`loading jim's voice ${mb}/${Math.round(total / 1e6)} MB`); }
+      } });
+      dbg(`voice ${voice.voice} loaded in ${Math.round(performance.now() - t0)} ms`);
+      voicebar("preparing jim's voice…");
+      // The feedback sentences first, so "Let me think." is instant from now on; the rest
+      // are made in the background (each takes a fraction of a second).
+      const first = ["thinking", "okay", "didnt_catch", "still", "done"];
+      const pin = async id => {
+        const t1 = performance.now();
+        await voice.pin(phrases[id]);
+        dbg(`pinned ${id} in ${Math.round(performance.now() - t1)} ms`);
+      };
+      for (const id of first) await pin(id);
+      speaker.setEnabled(voiceOn);
+      voicebar("");
+      if (!flow.pending && !listening && !speaker.speaking && !greeted) { greeted = true; flow.say("greeting"); }
+      (async () => {
+        for (const id of Object.keys(phrases)) if (!first.includes(id) && id !== "greeting") await pin(id).catch(() => {});
+      })();
+    } catch (e) {
+      voice = null;
+      dbg("voice failed: " + (e && e.stack || e));
+      voicebar(`jim's voice didn't load (${e && e.message || e}). Replies are text only; reload to try again.`, true);
+    } finally { voiceLoading = null; }
+  })();
+  return voiceLoading;
+}
+let greeted = false;
+
+function setVoiceOn(on) {
+  voiceOn = on;
+  try { localStorage.setItem("jimVoice", on ? "on" : "off"); } catch {}
+  $("sound").textContent = on ? "Voice: on" : "Voice: off";
+  if (!on) speaker.setEnabled(false);
+  else if (ctx) startVoice();
+}
+
+// ---- the conversation (flow.js) -------------------------------------------------------------
+let client = null;
+const flow = new Flow({
+  phrases,
+  publish: (text, onSent) => {
+    dbg("-> cmd: " + text);
+    client.publish(T.cmd, text, { qos: 1 }, err => { if (err) dbg("publish failed: " + err.message); else onSent(); });
+  },
+  speak: (text, opts) => speaker.say(text, opts),
+  dropSpeech: tag => speaker.drop(i => i.tag === tag),
+  add,
+  onChange: () => render(),
+});
+
+function userCommand(text) {
+  text = (text || "").trim();
+  if (text && (!client || !client.connected)) {
+    add("sys", "Not connected to the broker yet.");
+    flow.say("offline");
+    return;
+  }
+  flow.command(text);          // empty: "I didn't catch that."
+}
+
+// What's going on, in one line: listening / sending / jim thinking (seconds) / speaking.
+function render() {
+  let s = "";
+  if (listening) s = "Listening…";
+  else if (finishing) s = "Sending…";
+  else {
+    const ph = flow.phase();
+    if (ph.phase === "sending") s = "Sending…";
+    else if (ph.phase === "thinking") s = `jim is thinking… ${ph.secs}s`;
+    if (speaker.speaking) s = s ? s + " · speaking" : "jim is speaking…";
+  }
+  if ($("doing").textContent !== s) $("doing").textContent = s;
+  const label = listening ? "Listening… release to send" : "Hold to talk";
+  if (talk.textContent !== label) talk.textContent = label;
+  talk.classList.toggle("listening", listening);
+}
+setInterval(render, 500);
+
+// ---- MQTT -------------------------------------------------------------------------------
 function connect() {
   client = mqtt.connect(BROKER, { clientId: "jim-remote-" + Math.random().toString(16).slice(2, 10),
                                   clean: true, reconnectPeriod: 3000, connectTimeout: 10000 });
   client.on("connect", () => {
     $("conn").textContent = "broker connected"; $("dot").className = "dot on";
-    client.subscribe([T.reply, T.status, T.log, T.online, T.eyeReq]);
+    client.subscribe([T.reply, T.status, T.log, T.online, T.plan, T.eyeReq]);
     dbg("mqtt connected");
   });
   client.on("reconnect", () => { $("conn").textContent = "reconnecting…"; $("dot").className = "dot"; });
@@ -332,68 +355,51 @@ function connect() {
       return;
     }
     if (packet.retain) return;
-    dbg(`<- ${topic.split("/").pop()}: ${text.slice(0, 50)}`);
-    if (topic === T.reply) {
-      add("jim", text);
-      if (pending) pending.heardReply = true;
-      say(text);
-    } else if (topic === T.status) {
-      add("jim", text, "status");
-      if (pendingSlash) {
-        const word = pendingSlash.word;
-        finishSlash();
-        if (word === "/status") sayClip("status");
-        else if (word === "/stop") {
-          sayClip("stopped");
-          // A command still in the queue is dropped without a /log record,
-          // so stop waiting for it here.
-          finish();
-        }
-      }
-    } else if (topic === T.log) {
-      let rec; try { rec = JSON.parse(text); } catch { return; }
-      if (pending && rec.command === pending.text) {
-        const secs = (rec.total_ms / 1000).toFixed(1);
-        add("sys", `${rec.planner || ""} · ${secs}s · ${(rec.results || []).join("; ")}`);
-        if (!pending.heardReply && rec.ok) sayClip("done");
-        finish();
-      }
-    }
+    dbg(`<- ${topic.split("/").pop()}: ${text.slice(0, 60)}`);
+    try {
+      if (topic === T.reply) flow.onReply(text);
+      else if (topic === T.status) flow.onStatus(text);
+      else if (topic === T.log) { let rec; try { rec = JSON.parse(text); } catch { return; } flow.onLog(rec); }
+      else if (topic === T.plan) { try { showPlan(JSON.parse(text)); } catch (e) { dbg("bad plan: " + e); } }
+    } catch (e) { dbg("message handling failed: " + (e && e.stack || e)); }
   });
 }
 
-function finish() {
-  if (pending) clearTimeout(pending.timer);
-  pending = null;
-  $("doing").textContent = "";
-}
-
-function finishSlash() {
-  if (pendingSlash) clearTimeout(pendingSlash.timer);
-  pendingSlash = null;
-}
-
-function send(text) {
-  text = (text || "").trim();
-  if (!text) { sayClip("didnt_catch"); return; }
-  if (!client || !client.connected) { add("sys", "Not connected to the broker yet."); return; }
-  if (pending && !text.startsWith("/")) { sayClip("busy"); add("sys", "Still waiting on: " + pending.text); return; }
-  add("you", text);
-  dbg("-> cmd: " + text);
-  client.publish(T.cmd, text, { qos: 1 });
-  if (text.startsWith("/")) {
-    finishSlash();
-    pendingSlash = { word: text.split(" ")[0].toLowerCase(), timer: setTimeout(finishSlash, 15000) };
-    return;
+// ---- build plans (topic .../plan): shown, not spoken (jim's reply says the summary) --------
+function showPlan(p) {
+  if (!p || typeof p !== "object") return;
+  const d = document.createElement("div");
+  d.className = "msg jim plan";
+  const el = (tag, text, parent = d) => { const e = document.createElement(tag); if (text != null) e.textContent = text; parent.appendChild(e); return e; };
+  const list = (title, items, ordered) => {
+    if (!Array.isArray(items) || !items.length) return;
+    el("p", title).style.fontWeight = "600";
+    const l = el(ordered ? "ol" : "ul");
+    for (const it of items) el("li", typeof it === "string" ? it : JSON.stringify(it), l);
+  };
+  el("h3", "Build plan: " + (p.goal || ""));
+  if (p.summary) el("p", p.summary);
+  list("You have", p.have);
+  list("You need", p.need);
+  if (Array.isArray(p.wiring)) list("Wiring", p.wiring.map(w => `${w.from} → ${w.to}${w.note ? ` (${w.note})` : ""}`));
+  list("Steps", p.steps, true);
+  if (Array.isArray(p.stl) && p.stl.length) {
+    el("p", "Parts to print").style.fontWeight = "600";
+    const l = el("ul");
+    for (const s of p.stl) {
+      const li = el("li", null, l);
+      const a = el("a", s.name || s.file, li);
+      if (typeof s.file === "string" && /^cad\/[\w.-]+\.stl$/.test(s.file)) a.href = s.file;
+      if (s.why) li.appendChild(document.createTextNode(" - " + s.why));
+    }
   }
-  pending = { text, heardReply: false };
-  sayClip("thinking");
-  $("doing").textContent = "jim is thinking…";
-  pending.timer = setTimeout(() => {
-    if (!pending) return;
-    $("doing").textContent = "still thinking…";
-    if (!listening) sayClip("still");
-  }, STILL_THINKING_MS);
+  if (p.code && p.code.text) {
+    const det = el("details");
+    el("summary", `Code: ${p.code.filename || p.code.language || ""}`, det);
+    el("pre", p.code.text, det);
+  }
+  $("log").insertBefore(d, memoEl());
+  scrollLog();
 }
 
 // ---- voice in: hold to talk -----------------------------------------------------------------
@@ -401,62 +407,75 @@ function send(text) {
 // pause, and while you're still holding the button the next one starts and the words carry
 // over. A new session only starts once the previous one has really ended (starting early
 // fails silently on iOS), and if iOS doesn't confirm the mic within 1.5 s we start it again.
+// Every wait has a limit, so a session that never ends can't block the next press.
+//
+// Each press has its own record (words, memo bubble), so a quick second press can't mix
+// its words or its bubble with the first one's.
 const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
-let rec = null, recEnded = Promise.resolve(), committed = "", sessionText = "";
-let micTries = 0, micTimer = null, startTimer = null;
-const heardText = () => `${committed} ${sessionText}`.replace(/\s+/g, " ").trim();
+let listening = false, finishing = false, press = null, pressN = 0;
+let rec = null, recEnd = null;           // the live recogniser and a function that marks it ended
+let recEnded = Promise.resolve();
+let micTimer = null, startTimer = null, holdTimer = null;
+const heardText = p => `${p.committed} ${p.session}`.replace(/\s+/g, " ").trim();
 
-function openMic() {
-  if (!listening) return;
-  recEnded.then(() => {
-    if (!listening) return;
+// Throw away the current recogniser, whatever state it's in.
+function killRec(why) {
+  if (!rec) { if (recEnd) recEnd(); return; }
+  dbg("mic dropped: " + why);
+  const r = rec;
+  r.onstart = r.onaudiostart = r.onresult = r.onerror = r.onend = null;
+  try { r.abort(); } catch {}
+  rec = null;
+  if (recEnd) recEnd();
+}
+
+function openMic(p) {
+  if (!listening || press !== p) return;
+  Promise.race([recEnded, new Promise(ok => setTimeout(() => ok("late"), MIC_END_WAIT_MS))]).then(v => {
+    if (v === "late") killRec("previous session never ended");
+    if (!listening || press !== p) return;
     const r = new SR();
     let endResolve;
     recEnded = new Promise(res => { endResolve = res; });
-    rec = r;
+    rec = r; recEnd = () => { endResolve(); recEnd = null; };
     r.lang = "en-US"; r.interimResults = true; r.continuous = false;
     let started = false;
     const markStarted = () => {
       if (started) return;
-      started = true; clearTimeout(micTimer); micTries = 0;
-      memoState("listening"); dbg("mic started");
+      started = true; clearTimeout(micTimer); p.tries = 0;
+      memoState(p, "listening"); dbg("mic started");
     };
     r.onstart = markStarted;
     r.onaudiostart = markStarted;
     r.onresult = e => {
       markStarted();
-      sessionText = Array.from(e.results).map(x => x[0].transcript).join(" ").trim();
-      memoHeard(heardText());
+      p.session = Array.from(e.results).map(x => x[0].transcript).join(" ").trim();
+      memoHeard(p);
     };
     r.onerror = e => {
       dbg("mic error " + e.error);
       if (e.error === "not-allowed" || e.error === "service-not-allowed") {
-        memoState("blocked");
+        memoState(p, "blocked");
         add("sys", "Microphone or speech recognition is blocked. Allow it in Settings → Safari, then reload.");
       }
     };
     r.onend = () => {
       dbg("mic session ended");
-      committed = heardText(); sessionText = "";
-      if (rec === r) rec = null;
-      endResolve();
-      if (listening && started) setTimeout(openMic, 60);      // still holding: keep listening
+      p.committed = heardText(p); p.session = "";
+      if (rec === r) { rec = null; if (recEnd) recEnd(); }
+      if (listening && press === p && started) setTimeout(() => openMic(p), 60);   // still holding
     };
-    // No sign of life in time: throw this one away and try again. A recogniser that never
-    // started may never say it ended either, so don't wait for it: detach it and move on.
+    // No sign of life in time: throw this one away and try again.
     micTimer = setTimeout(() => {
-      if (started || !listening) return;
-      micTries++;
-      dbg(`mic didn't start (try ${micTries})`);
-      r.onstart = r.onaudiostart = r.onresult = r.onerror = r.onend = null;
-      try { r.abort(); } catch {}
-      if (rec === r) rec = null;
-      endResolve();
-      if (micTries < MIC_MAX_TRIES) { memoState("retry"); setTimeout(openMic, 150); }
-      else { memoState("failed"); }
+      if (started || !listening || press !== p) return;
+      p.tries++;
+      dbg(`mic didn't start (try ${p.tries})`);
+      killRec("didn't start");
+      if (p.tries < MIC_MAX_TRIES) { memoState(p, "retry"); setTimeout(() => openMic(p), 150); }
+      else memoState(p, "failed");
     }, MIC_START_TIMEOUT_MS);
     try { r.start(); dbg("mic start()"); }
-    catch (e) { dbg("mic start threw " + e.message); endResolve(); }
+    catch (e) { dbg("mic start threw " + e.message); killRec("start threw"); }
   });
 }
 
@@ -464,87 +483,98 @@ function startListening() {
   if (listening) return;
   if (!SR) { add("sys", "This browser has no speech recognition. Type instead."); return; }
   wakeAudio();
-  listening = true;                         // blocks the speech queue from here on
-  silence(false);                           // barge-in: jim stops talking at once
-  committed = ""; sessionText = ""; micTries = 0;
+  speaker.stop();                           // barge-in: jim stops talking at once
+  speaker.hold(true);                       // and says nothing while you hold the button
+  if (rec) killRec("new press");            // a session left over from the last press
+  listening = true;
+  press = { n: ++pressN, committed: "", session: "", tries: 0, memo: null };
   audioMode("play-and-record");
-  $("talk").classList.add("listening"); $("talk").textContent = "Listening… release to send";
   if (eyePause && camOn) withEye(eye => eye.pause());   // only if "pause the camera while I talk" is on
-  showMemo();
+  showMemo(press);
+  render();
+  holdTimer = setTimeout(() => { dbg("held too long: releasing"); stopListening(); }, MAX_HOLD_MS);
   // Open the mic only after jim's audio has stopped, or it hears jim (feedback loop).
-  startTimer = setTimeout(() => { startTimer = null; openMic(); }, MIC_SETTLE_MS);
+  const p = press;
+  startTimer = setTimeout(() => { startTimer = null; openMic(p); }, MIC_SETTLE_MS);
 }
 
 function stopListening() {
   if (!listening) return;
+  const p = press;
   wakeAudio();                              // a release is a user gesture: good moment to resume audio
-  $("talk").classList.remove("listening"); $("talk").textContent = "Hold to talk";
-  if (startTimer) { clearTimeout(startTimer); startTimer = null; }
-  clearTimeout(micTimer);
   listening = false;                        // no more restarts
+  finishing = true;
+  press = null;
+  clearTimeout(startTimer); startTimer = null;
+  clearTimeout(micTimer); clearTimeout(holdTimer);
+  render();                                 // the button says "Hold to talk" again right away
   if (camOn) withEye(eye => eye.resume());  // back on before jim asks for a look (no-op if not paused)
-  if (rec) { try { rec.stop(); } catch {} }
+  const r = rec;
+  if (r) { try { r.stop(); } catch {} }
   // Wait for the last session to hand over its words (at most 1 s), then send.
-  Promise.race([recEnded, new Promise(r => setTimeout(r, 1000))]).then(() => {
-    hideMemo();
+  Promise.race([recEnded, new Promise(ok => setTimeout(ok, MIC_END_WAIT_MS))]).then(() => {
+    if (rec === r && r) killRec("didn't end after stop()");
+    hideMemo(p);
     audioMode("playback");                  // back to the loudspeaker
-    const text = heardText();
+    const text = heardText(p);
     dbg("heard: " + (text || "(nothing)"));
-    send(text);
-    pump();
+    if (!listening) speaker.hold(false);    // (unless a new press already started)
+    finishing = false;
+    userCommand(text);
+    render();
   });
 }
 
 // ---- the voice-memo bubble -------------------------------------------------------------------
 // The bars move with what the recogniser hears (each new word bumps them) rather than the raw
 // mic level: opening the mic a second time for a level meter tends to break recognition on iOS.
-let memo = null, level = 0, lastLen = 0, t0 = 0, anim = null;
 const NBARS = 22;
 const MEMO_STATES = { starting: "Starting mic…", listening: "Listening…", retry: "Mic didn't start, trying again…",
                       failed: "The mic didn't start. Let go and try again.", blocked: "Microphone blocked." };
 
-function showMemo() {
-  memo = document.createElement("div");
-  memo.className = "memo";
-  memo.innerHTML = `<div class="memo-top"><span class="rec"></span><div class="bars">${"<span></span>".repeat(NBARS)}</div>
-                    <span class="clock">0:00</span></div><div class="memo-text waiting"></div>`;
-  $("log").appendChild(memo);
-  memoState("starting");
+function showMemo(p) {
+  const m = document.createElement("div");
+  m.className = "memo";
+  m.innerHTML = `<div class="memo-top"><span class="rec"></span><div class="bars">${"<span></span>".repeat(NBARS)}</div>
+                 <span class="clock">0:00</span></div><div class="memo-text waiting"></div>`;
+  $("log").appendChild(m);
+  p.memo = m; p.level = 0.15; p.lastLen = 0;
+  memoState(p, "starting");
   scrollLog();
-  t0 = Date.now(); level = 0.15; lastLen = 0;
-  const bars = memo.querySelectorAll(".bars span"), clock = memo.querySelector(".clock");
+  const t0 = Date.now();
+  const bars = m.querySelectorAll(".bars span"), clock = m.querySelector(".clock");
   const tick = () => {
-    if (!memo) return;
-    level = Math.max(0.12, level * 0.9);                       // decays between words
+    if (!p.memo) return;
+    p.level = Math.max(0.12, p.level * 0.9);                      // decays between words
     bars.forEach((b, i) => {
       const wobble = 0.55 + 0.45 * Math.sin(Date.now() / 120 + i * 0.9);
-      b.style.height = Math.round(4 + 24 * Math.min(1, level * wobble * (0.6 + Math.random() * 0.4))) + "px";
+      b.style.height = Math.round(4 + 24 * Math.min(1, p.level * wobble * (0.6 + Math.random() * 0.4))) + "px";
     });
     const s = Math.floor((Date.now() - t0) / 1000);
     clock.textContent = `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
-    anim = requestAnimationFrame(tick);
+    p.anim = requestAnimationFrame(tick);
   };
-  anim = requestAnimationFrame(tick);
+  p.anim = requestAnimationFrame(tick);
 }
 
-function memoState(state) {
-  if (!memo) return;
-  memo.dataset.state = state;
-  const el = memo.querySelector(".memo-text");
-  if (!heardText() || state !== "listening") { el.textContent = MEMO_STATES[state] || ""; el.classList.add("waiting"); }
+function memoState(p, state) {
+  if (!p.memo) return;
+  const el = p.memo.querySelector(".memo-text");
+  if (!heardText(p) || state !== "listening") { el.textContent = MEMO_STATES[state] || ""; el.classList.add("waiting"); }
 }
 
-function memoHeard(text) {
-  if (!memo) return;
-  if (text.length > lastLen) level = 1;                         // new words: bars jump
-  lastLen = text.length;
-  const el = memo.querySelector(".memo-text");
+function memoHeard(p) {
+  if (!p.memo) return;
+  const text = heardText(p);
+  if (text.length > p.lastLen) p.level = 1;                      // new words: bars jump
+  p.lastLen = text.length;
+  const el = p.memo.querySelector(".memo-text");
   el.textContent = text || MEMO_STATES.listening;
   el.classList.toggle("waiting", !text);
   scrollLog();
 }
 
-function hideMemo() { if (anim) cancelAnimationFrame(anim); if (memo) memo.remove(); memo = null; }
+function hideMemo(p) { if (p.anim) cancelAnimationFrame(p.anim); if (p.memo) p.memo.remove(); p.memo = null; }
 
 // ---- camera: the phone is jim's eye (eye.js) --------------------------------------------------
 // When jim needs to see ("what am I holding?"), it sends an encrypted request on eye/req;
@@ -574,8 +604,8 @@ function withEye(f) {
   window.addEventListener("jimeye", () => f(window.jimEye), { once: true });
 }
 
-const pauseParam = (location.search.match(/[?&]pause=([01])/) || [])[1];
-if (pauseParam) { try { localStorage.setItem(EYE_PAUSE_STORE, pauseParam); } catch {} }
+const pauseParam = Q.get("pause");
+if (pauseParam === "0" || pauseParam === "1") { try { localStorage.setItem(EYE_PAUSE_STORE, pauseParam); } catch {} }
 let eyePause = false;
 try { eyePause = localStorage.getItem(EYE_PAUSE_STORE) === "1"; } catch {}
 $("eyepause").checked = eyePause;
@@ -636,23 +666,30 @@ talk.addEventListener("touchstart", e => { e.preventDefault(); startListening();
 talk.addEventListener("touchend", e => { e.preventDefault(); stopListening(); });
 talk.addEventListener("touchcancel", e => { e.preventDefault(); stopListening(); });
 talk.addEventListener("mousedown", startListening);
-talk.addEventListener("mouseup", stopListening);
 talk.addEventListener("contextmenu", e => e.preventDefault());
-document.addEventListener("touchend", wakeAudio, { passive: true });   // any tap re-enables sound
+// A finger or mouse let go anywhere (it slid off the button) also ends the press.
+document.addEventListener("touchend", e => { wakeAudio(); if (listening && !e.touches.length) stopListening(); }, { passive: true });
+document.addEventListener("touchcancel", e => { if (listening && !e.touches.length) stopListening(); }, { passive: true });
+document.addEventListener("mouseup", () => { if (listening) stopListening(); });
 document.addEventListener("click", wakeAudio);
+// Leaving the page (switching apps, locking the phone) mid-press: let go.
+document.addEventListener("visibilitychange", () => { if (document.hidden && listening) stopListening(); });
 
-$("send").onclick = () => { send($("typed").value); $("typed").value = ""; };
+$("send").onclick = () => { wakeAudio(); speaker.stop(); userCommand($("typed").value); $("typed").value = ""; };
 $("typed").addEventListener("keydown", e => { if (e.key === "Enter") $("send").onclick(); });
-$("status").onclick = () => send("/status");
-$("stop").onclick = () => { silence(true); send("/stop"); };
-$("sound").textContent = MODE_LABEL[mode];
-$("sound").onclick = () => {
-  mode = MODES[(MODES.indexOf(mode) + 1) % MODES.length];
-  $("sound").textContent = MODE_LABEL[mode];
-  try { localStorage.setItem("jimVoiceMode", mode); } catch {}
-  if (mode === "off") silence(true);
-};
+$("status").onclick = () => userCommand("/status");
+$("stop").onclick = () => { speaker.stop(); userCommand("/stop"); };
+$("sound").textContent = voiceOn ? "Voice: on" : "Voice: off";
+$("sound").onclick = () => setVoiceOn(!voiceOn);
 if (DEBUG) $("debug").hidden = false;
+
+// The voice files are cached by sw.js so the next visit loads them from the phone.
+const swReady = ("serviceWorker" in navigator && location.protocol !== "file:")
+  ? navigator.serviceWorker.register("sw.js").then(() => navigator.serviceWorker.ready).catch(e => dbg("sw: " + e))
+  : Promise.resolve();
+
+fetch("phrases.json").then(r => r.json()).then(p => { phrases = Object.assign({}, DEFAULT_PHRASES, p); flow.o.phrases = phrases; })
+  .catch(() => {});
 
 // iOS only lets a page play sound and use the mic after a tap, so everything starts here.
 $("startBtn").onclick = async () => {
@@ -662,18 +699,23 @@ $("startBtn").onclick = async () => {
   ctx.resume();
   // a silent tick on the Start tap unlocks Web Audio on iOS
   const b = ctx.createBuffer(1, 1, 22050), s = ctx.createBufferSource(); s.buffer = b; s.connect(ctx.destination); s.start();
-  if (window.speechSynthesis) speechSynthesis.speak(new SpeechSynthesisUtterance(""));   // unlocks speech on iOS
   audioMode("playback");
-  pickVoice();
   connect();
   let eyeWasOn = false;
   try { eyeWasOn = localStorage.getItem(EYE_ON_STORE) === "1"; } catch {}
   if (eyeWasOn && storedCamKey()) camSet(true);
-  await phrasesReady;
-  add("jim", phrases.greeting ? phrases.greeting.text : "Hi, I'm Jim.");
-  await loadClips();
-  sayClip("greeting");
+  add("jim", phrases.greeting);
+  if (!voiceOn) { voicebar("Voice is off: replies are text only."); return; }
+  // Give the service worker a moment to take over, so this first download gets cached.
+  await Promise.race([swReady, new Promise(r => setTimeout(r, 3000))]);
+  if (navigator.serviceWorker && !navigator.serviceWorker.controller)
+    await new Promise(r => { navigator.serviceWorker.addEventListener("controllerchange", r, { once: true }); setTimeout(r, 1500); });
+  dbg("sw controller: " + !!(navigator.serviceWorker && navigator.serviceWorker.controller));
+  startVoice();
 };
+
+// for tests
+window.__jim = { flow, speaker, get voice() { return voice; }, get listening() { return listening; } };
 </script>
 </body>
 </html>

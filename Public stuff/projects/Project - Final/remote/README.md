@@ -9,7 +9,7 @@ so the phone talks to jim over the network instead. There are two ways:
 | Speech to text | Safari's speech recognition, hold to talk | Siri dictation |
 | Path to jim | MQTT `wss://test.mosquitto.org:8081` (same broker as jim's `ws://…:8080`) | HTTP `POST http://<jim>:8095/ask` ([ask_server.py](../unoq_app/python/ask_server.py)) |
 | Works on | any network | same network as jim (or jim on the phone's hotspot) |
-| jim's voice | Will's voice clips for fixed phrases, iPhone voice for the rest | Siri's voice |
+| jim's voice | one Piper neural voice made in the page (lessac) | Siri's voice |
 | Setup | none | build once: [SHORTCUT.md](SHORTCUT.md) |
 
 jim's brain is the same for both: a command from the page or the Shortcut goes
@@ -98,11 +98,15 @@ bench's `text_mobileclip_s0.npy` (cosine ≥ 0.999).
 
 | File | What |
 |---|---|
-| `index.html` | the whole page: voice in and out, MQTT, camera panel |
+| `index.html` | the page: hold to talk, MQTT, the status line, camera panel, build plan cards |
+| `flow.js` | the conversation logic (which reply belongs to which command, what to say) and the speech queue; no DOM, tested in Node |
+| `tts.js` | jim's voice: Piper (espeak-ng phonemizer + VITS model in onnxruntime-web, WebAssembly, one thread) |
+| `sw.js` | service worker that keeps the voice files in the Cache API (cache-first for those URLs only) |
+| `phrases.json` | the fixed sentences (Let me think., Done., ...), synthesized when the voice loads |
 | `eye.js` | the camera, the vision model, taught parts, the encrypted eye/req and eye/res messages |
 | `eye/labels_s0.json` | text embeddings of the part names and "not a part" phrases (S0, 512-d) |
 | `eye/web_s0.json` | image embeddings of 297 web photos of the parts (S0 fp16, int8; optional: without it the page works by name) |
-| `phrases.json`, `clips/` | Will's voice clips for jim's fixed phrases |
+| `clips/` | Will's old voice clips; no longer used (see below) |
 
 ## Why the page needs the encrypted broker port
 
@@ -111,14 +115,70 @@ open encrypted websockets (`wss://`). test.mosquitto.org serves the same
 broker on 8080 (`ws://`, which jim uses, as the assignment says) and 8081
 (`wss://`, which the page uses), so they see the same topics.
 
-## Will's voice
+## jim's voice
 
-[render_phrases.py](render_phrases.py) renders jim's fixed phrases ("I am
-done.", "Let me think.", "I'm not sure.", ...) with the Chatterbox voice clone
-from the `video_scripts` project, checks each with Whisper (all 12 matched
-1.00), and writes `site/clips/*.mp3` and `site/phrases.json`. The page plays a
-clip when a reply matches a phrase, or starts with one ("Sorry, I can't do
-that: <reason>" = clip + iPhone voice for the reason).
+Everything jim says comes out in one voice: Piper's `en_US-lessac-medium`,
+synthesized in the page by [site/tts.js](site/tts.js). No recorded clips and
+no iPhone speech synthesis (an earlier version mixed both, and it sounded like
+two people).
+
+- **How:** the espeak-ng phonemizer (`@diffusionstudio/piper-wasm` 1.0.0,
+  loaded through `@mintplex-labs/piper-tts-web` 1.0.5's module) turns a
+  sentence into phoneme ids; the VITS model runs in onnxruntime-web 1.27.0 on
+  one WebAssembly thread (GitHub Pages can't turn on cross-origin isolation,
+  so no threads). The phonemizer module is made once and its `main()` called
+  per sentence.
+- **Download:** about 95 MB the first time (voice 63 MB from Hugging Face,
+  phonemizer data 18 MB, ORT WebAssembly 13.5 MB), with "loading jim's voice
+  NN/95 MB" under the status line. [site/sw.js](site/sw.js) keeps exactly
+  those files in the Cache API, so the next visit loads the voice from the
+  phone (2 s on a desktop). Open the page a few minutes before a demo.
+- **Speed (desktop Chrome, one thread):** a short sentence takes 0.2-0.6 s,
+  a 5 s sentence about 1.4 s (0.3x real time, phonemizer included). Replies
+  are cut into sentences, and sentence 2 is made while sentence 1 plays.
+  Recent sentences are kept in memory; the fixed ones (`phrases.json`) are made
+  when the voice loads, so "Let me think." plays the instant you let go.
+- `?voice=low` uses `en_US-lessac-low` (16 kHz). It's the same download size
+  and only a little faster here; try it if the phone lags.
+- If the voice can't load, a warning says so and replies are text only.
+  **Voice: on/off** turns speech off (and skips the download).
+
+Will's Chatterbox clips (`clips/`, made by [render_phrases.py](render_phrases.py))
+are still on disk but the page doesn't use them.
+
+## The conversation flow
+
+jim's LLM commands take 15-25 s, so the page keeps you posted, and never gets
+stuck waiting:
+
+- **You let go of the talk button:** "Let me think." straight away, and the
+  status line shows `Sending…`, then `jim is thinking… 7s`. At 12 s: "Still
+  working on it."
+- **Every command ends out loud exactly once:** jim's reply, or "Done." if jim
+  logged the command as OK without a reply (an LED-only plan), or "That didn't
+  work." After 45 s with nothing: "Jim is taking too long, so I stopped
+  waiting." (a late reply is then shown, faded, but not spoken).
+- **A new command while one is pending replaces it:** the page sends `/stop`,
+  then the new command, and says "Okay.". Replies to the old command that still
+  arrive are shown faded ("for an earlier command, not spoken"). How the page
+  tells them apart: jim runs commands one at a time and ends each with a
+  `/log` record naming the command, so a reply belongs to the oldest of our
+  commands with no record yet; jim's answer to `/stop` ("Stopped. ...
+  dropped N queued command(s).") says how many of them will never get a record.
+- **Barge-in:** pressing the talk button silences jim at once, and nothing
+  plays while you hold it.
+- **The mic can't jam:** a speech-recognition session that doesn't end within
+  1 s of letting go is thrown away, so the next press always gets a fresh one;
+  a press is let go for you after 30 s, or when the page is hidden; lifting
+  your finger anywhere ends the press. The button always goes back to "Hold to
+  talk".
+- `/status` says "Here's my status." (the details are on screen); the `/stop`
+  button says "Stopped." when jim confirms, or "Jim didn't confirm the stop."
+- Build plans jim publishes on `ME193/q/will/plan` are shown as a card
+  (parts, wiring, steps, code, links to the STL files in `site/cad/`).
+
+The logic lives in [site/flow.js](site/flow.js); `node remote/test_flow.mjs`
+runs its tests (18, fake clock, no browser).
 
 ## Publishing
 
@@ -132,6 +192,17 @@ cd "C:/Users/goldm/GitHub Projects/jim-remote" && git add -A && git commit -m ".
 
 ## Tested so far
 
+- **Voice and flow rework (Dec 6), desktop only:** headless Chrome ran the
+  real page against a stand-in jim on a random topic of the public broker.
+  The voice loaded in 15 s on the first visit and 2 s from the service worker
+  cache on the second, with no console errors. Checked: "Let me think." then
+  the reply; "Done." for a reply-less OK; superseding (old reply shown, not
+  spoken; new reply spoken); `/status`; the 45 s timeout note; a plan card; and
+  the voice failing to load (warning, text replies, no other voice). With a
+  fake recogniser: barge-in silences jim at once, a session that never ends
+  is dropped 1 s after letting go and the next press works, two quick presses
+  don't mix their words, and a 30 s press lets itself go. First sentence of a
+  reply started 0.35-0.8 s after it arrived. **Not yet on an iPhone.**
 - Page ↔ broker ↔ a stand-in for jim (desktop Chromium): commands go out,
   replies, the per-command summary and `/status` come back, and the clips play
   in the right order. This includes the case where the speech engine never

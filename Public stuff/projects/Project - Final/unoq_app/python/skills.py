@@ -10,14 +10,18 @@ hands it four things:
 
 and, optionally, the phone camera (phone_vision.PhoneVision, for {part},
 remember_part, forget_part) and the web lookup (web_lookup.WebLookup, for
-{part_web} and for a second opinion when the phone isn't sure). The whole thing can be exercised on a laptop with fakes (see
-tests/test_offline.py).
+{part_web} and for a second opinion when the phone isn't sure), the motors
+(hardware.HardwareHub: LEGO motors over Bluetooth, a servo on a pin) and the
+build planner (build_plans.make_plan: wiring, code and parts to print, from
+the parts jim has seen). The whole thing can be exercised on a laptop with
+fakes (see tests/test_offline.py).
 
 Live values in text/messages ({yaw}, {time}, ...) are filled in at the
 moment the step runs, so "wait 5 seconds then tell me the yaw" reports the
 yaw after the wait, not when the command arrived.
 """
 
+import json
 import re
 import threading
 import time
@@ -57,11 +61,16 @@ def _with_article(name):
 
 
 class Executor:
-    def __init__(self, display, imu, publish, status_fn, default_topic, vision=None, web=None):
+    def __init__(self, display, imu, publish, status_fn, default_topic, vision=None, web=None,
+                 hardware=None, builder=None, plan_topic=None):
         self.display = display
         self.imu = imu
         self.vision = vision           # phone_vision.PhoneVision, or None
         self.web = web                 # web_lookup.WebLookup, or None
+        self.hardware = hardware       # hardware.HardwareHub, or None
+        self.builder = builder         # the build_plans module (make_plan, summary), or None
+        self.plan_topic = plan_topic   # where build plans go as JSON (the phone shows them)
+        self.seen = {}                 # part name (lowercase) -> as said: parts jim identified or was taught
         self.publish = publish
         self.status_fn = status_fn
         self.default_topic = default_topic
@@ -130,6 +139,7 @@ class Executor:
             missing["part"] = ASK + "I don't see a part. Hold it up to the phone camera, inside the square."
             return
         if r["sure"]:
+            self._saw(r["label"])
             values["part"] = _with_article(r["label"])
             return
         g = [_with_article(x) for x in r["guesses"]]
@@ -283,6 +293,7 @@ class Executor:
             except NoCamera as e:
                 raise SkillError(f"I can't see the part: {e}")
             self._check()
+            self._saw(step["name"])
             msg = f"Got it: that's {_with_article(step['name'])}. I have {n} photo(s) of it now."
             self.publish(self.default_topic, msg)
             return msg
@@ -296,11 +307,133 @@ class Executor:
                    else f"I didn't know a part called {step['name']}.")
             self.publish(self.default_topic, msg)
             return msg
+        if skill in ("run_motor", "set_servo"):
+            return self._move(step)
+        if skill == "stop_motors":
+            if self.hardware is not None:
+                self.hardware.stop_all()
+            msg = "Motors stopped."
+            self.publish(self.default_topic, msg)
+            return msg
+        if skill == "build_plan":
+            return self._build(step["goal"])
+        if skill == "declare_servo":
+            if self.hardware is None:
+                raise SkillError("my motor controller isn't available")
+            try:
+                msg = self.hardware.declare("servo", step["pin"])
+            except Exception as e:          # HardwareError: its message says why
+                raise SkillError(str(e) or "I couldn't set up the servo")
+            msg = msg if isinstance(msg, str) and msg else f"Okay, the servo is on pin D{step['pin']}."
+            self.publish(self.default_topic, msg)
+            return msg
         if skill == "refuse":
             reason = step["reason"]
             self.publish(self.default_topic, f"Sorry, I can't do that: {reason}")
             return f"refused: {reason}"
         raise ValueError(f"unknown skill {skill}")
+
+
+    # --- motors and build plans ------------------------------------------------
+    def _saw(self, name):
+        name = str(name).strip()
+        if name:
+            self.seen[name.lower()] = name
+
+    def inventory(self):
+        """Every part jim knows the user has: identified this session, or taught (the phone's list)."""
+        parts = dict(self.seen)
+        if self.vision is not None:
+            for k in getattr(self.vision, "known", []) or []:
+                parts.setdefault(str(k).lower(), str(k))
+        return sorted(parts.values(), key=str.lower)
+
+    def _motor_name(self, wanted):
+        """The connected motor the user means, or None."""
+        if self.hardware is None:
+            return None
+        try:
+            name = self.hardware.find(wanted)
+            if not name:
+                return None
+            info = self.hardware.motors().get(name)       # only what's actually there right now
+            return name if info and info.get("ready") else None
+        except Exception as e:
+            print(f"[hw] find {wanted!r}: {e!r}", flush=True)
+            return None
+
+    def _move(self, step):
+        """run_motor / set_servo on the real hardware if it's there; otherwise
+        a build plan for it, said out loud and sent to the phone."""
+        if step["skill"] == "set_servo":
+            wanted, what = "servo", f"turn the servo to {step['angle']} degrees"
+        else:
+            wanted = step["motor"]
+            what = (f"run the {wanted} motor" if wanted in ("left", "right") else
+                    "run both motors" if wanted == "both" else f"run the {wanted}" if wanted == "servo" else "run a motor")
+        if wanted == "both":
+            names = [self._motor_name("left"), self._motor_name("right")]
+            names = names if all(names) else []
+        else:
+            name = self._motor_name(wanted)
+            if not name and wanted == "motor":
+                # "run the motor" with only a Double Motor: its sides are "left"/"right"
+                name = next((n for n in (self._motor_name(w) for w in ("motor2", "left", "right")) if n), None)
+            names = [name] if name else []
+        if not names:
+            missing = ("a servo" if wanted == "servo" else f"a {wanted} motor" if wanted in ("left", "right")
+                       else "two motors" if wanted == "both" else "a motor")
+            return self._build(what, lead=f"I don't have {missing} connected.")
+        try:
+            if step["skill"] == "set_servo":
+                self.hardware.set_servo(step["angle"], cancel=self._cancel)
+                msg = f"Servo at {step['angle']} degrees."
+            else:
+                errors = []
+
+                def run(n):
+                    try:
+                        self.hardware.run_motor(n, step["speed"], step["seconds"], cancel=self._cancel)
+                    except Exception as e:      # HardwareError: its message is the reason
+                        errors.append(str(e) or repr(e))
+                threads = [threading.Thread(target=run, args=(n,), daemon=True) for n in names]
+                for t in threads:
+                    t.start()
+                for t in threads:
+                    t.join()
+                if errors:
+                    raise SkillError(f"the motor didn't run ({errors[0]})")
+                direction = " backwards" if step["speed"] < 0 else ""
+                which = "both motors" if len(names) > 1 else f"the {names[0]} motor" if names[0] in ("left", "right") else "the motor"
+                secs = step["seconds"]
+                msg = f"Ran {which}{direction} for {secs:g} second{'' if secs == 1 else 's'} at {abs(step['speed'])}%."
+        except SkillError:
+            raise
+        except Exception as e:
+            if self.hardware is not None:
+                self.hardware.stop_all()
+            raise SkillError(f"the motor didn't run ({e})")
+        self._check()
+        self.publish(self.default_topic, msg)
+        return msg
+
+    def _build(self, goal, lead=""):
+        if self.builder is None:
+            raise SkillError("my build planner isn't available")
+        hw = {}
+        if self.hardware is not None:
+            try:
+                hw = self.hardware.motors()
+            except Exception:
+                hw = {}
+        plan = self.builder.make_plan(goal, self.inventory(), hw)
+        said = self.builder.summary(plan)
+        if self.plan_topic:
+            self.publish(self.plan_topic, json.dumps(plan))
+        msg = f"{lead} {said}".strip() if lead else said
+        self._check()
+        self.publish(self.default_topic, msg[:MAX_SENT_MESSAGE])
+        return f"build plan for {goal!r}"
 
 
 def describe(step):

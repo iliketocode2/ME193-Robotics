@@ -47,6 +47,8 @@ TOPIC_LOG = f"ME193/q/{NAME}/log"
 TOPIC_ONLINE = f"ME193/q/{NAME}/online"
 TOPIC_EYE_REQ = f"ME193/q/{NAME}/eye/req"     # requests to the phone camera
 TOPIC_EYE_RES = f"ME193/q/{NAME}/eye/res"     # its answers
+TOPIC_PLAN = f"ME193/q/{NAME}/plan"           # build plans (JSON) for the phone page
+LEGO_BRIDGE_PORT = 8092                       # unoq_app/host/lego_bridge.py on jim's Linux side
 PLANNER_MODE = "llm"          # "llm" (falls back to rules if the server is down) or "rules"
 MAX_COMMAND_CHARS = 500
 MAX_QUEUE = 5
@@ -140,7 +142,7 @@ epoch = 0
 cancel_event = threading.Event()
 state = {"doing": "idle", "since": time.monotonic(), "last": "nothing yet", "done": 0}
 state_lock = threading.Lock()
-FORBIDDEN_TOPICS = {TOPIC_CMD, TOPIC_STATUS, TOPIC_LOG, TOPIC_ONLINE, TOPIC_EYE_REQ, TOPIC_EYE_RES}
+FORBIDDEN_TOPICS = {TOPIC_CMD, TOPIC_STATUS, TOPIC_LOG, TOPIC_ONLINE, TOPIC_EYE_REQ, TOPIC_EYE_RES, TOPIC_PLAN}
 
 # --- the phone camera ----------------------------------------------------------------
 # jim's camera is the phone running Jim Remote (phone_vision.py). They talk
@@ -190,7 +192,29 @@ except Exception as e:                   # missing module/package: everything el
     print(f"[web] lookup disabled: {e!r}", flush=True)
     web = None
 
-executor = Executor(display, imu, publish, lambda: status_text(), TOPIC_REPLY, phone, web)
+def _host_url(port):
+    """jim's Linux side as seen from this container (where llama-server also runs)."""
+    from urllib.parse import urlparse
+    return f"http://{urlparse(planner.default_llm_url()).hostname}:{port}"
+
+
+try:
+    import hardware
+    hw = hardware.HardwareHub(bridge_call=lambda m, *a: Bridge.call(m, *a, timeout=3),
+                              lego_url=_host_url(LEGO_BRIDGE_PORT),
+                              config_path=os.path.join(_DATA, "hardware.json"))
+except Exception as e:                   # no module / bad config: motors become build plans
+    print(f"[hw] motors disabled: {e!r}", flush=True)
+    hw = None
+
+try:
+    import build_plans
+except Exception as e:
+    print(f"[build] build plans disabled: {e!r}", flush=True)
+    build_plans = None
+
+executor = Executor(display, imu, publish, lambda: status_text(), TOPIC_REPLY, phone, web,
+                    hardware=hw, builder=build_plans, plan_topic=TOPIC_PLAN)
 
 
 def set_doing(text):
@@ -206,7 +230,7 @@ def ask_llm(command, cancel):
 
     def call():
         try:
-            box["result"] = llm.plan(command)
+            box["result"] = llm.plan(command, cancel=cancel)   # streamed: /stop ends the generation too
         except Exception as e:
             box["error"] = e
 
@@ -215,6 +239,8 @@ def ask_llm(command, cancel):
     while t.is_alive():
         if cancel.wait(0.1):
             raise Cancelled()
+    if isinstance(box.get("error"), planner.PlanCancelled):
+        raise Cancelled()
     if "error" in box:
         raise box["error"]
     return box["result"]
@@ -224,9 +250,10 @@ def make_plan(command, cancel):
     """Returns (steps, planner_name, info). Fastest first:
     1. strict rules: quoted text on the matrix, "send ... message \"...\"",
        clear the screen. They either understand every word or pass (~1 ms).
-    2. the plan cache: the LLM's plan for a command it has seen before (~0 ms).
-    3. the LLM (~18 s), whose good plans go into the cache.
-    4. all the rules, only when the LLM server is off (or /planner rules)."""
+    2. intents: whole everyday commands (planner.intent_plan), ~1 ms.
+    3. the plan cache: the LLM's plan for a command it has seen before (~0 ms).
+    4. the LLM (~18 s), whose good plans go into the cache.
+    5. all the rules, only when the LLM server is off (or /planner rules)."""
     plan, info = rules.plan(command, strict=True)
     try:
         steps = planner.validate(plan, FORBIDDEN_TOPICS)
@@ -234,6 +261,14 @@ def make_plan(command, cancel):
             return steps, "rules (instant)", info
     except planner.PlanError:
         pass
+    # 2. intents: the everyday spoken commands, whole ("what am I holding?",
+    #    "this is a ...", "run the right motor"), instantly instead of ~20 s.
+    plan = planner.intent_plan(command)
+    if plan is not None:
+        try:
+            return planner.validate(plan, FORBIDDEN_TOPICS), "intent (instant)", {"ms": 0}
+        except planner.PlanError as e:
+            return [{"skill": "refuse", "reason": str(e)}], "intent (instant)", {"ms": 0}
     if mode == "llm":
         if llm.model:
             plan_cache.use(f"{llm.model}|{llm.prompt_version}")
@@ -381,7 +416,17 @@ def status_text():
             f"Queue: {commands.qsize()}. Commands done: {done}. Last: {last}. "
             f"Planner: {mode} (LLM {llm_state}). Display: {display.description}. "
             f"{imu.describe()}. {phone.describe()}. "
-            f"{web.describe() if web else 'Web lookup: not installed'}.")
+            f"{web.describe() if web else 'Web lookup: not installed'}. "
+            f"Motors: {_hw_describe()}.")
+
+
+def _hw_describe():
+    if hw is None:
+        return "not installed"
+    try:
+        return hw.describe()
+    except Exception as e:
+        return f"unknown ({e.__class__.__name__})"
 
 
 HELP = (f"Send plain English to {TOPIC_CMD}, e.g. 'Type \"Hi\" on the LED matrix and then send back "
@@ -408,6 +453,8 @@ def stop_everything():
         except queue.Empty:
             break
     display.clear()
+    if hw is not None:
+        hw.stop_all()                     # never raises; motors stop even mid-command
     return dropped
 
 
@@ -474,8 +521,8 @@ def handle_message(msg):
     print(f"[mqtt] <- {msg.topic}: {text}", flush=True)
     if not text:
         return
-    if text.startswith("/"):
-        handle_slash(text)
+    if text.startswith("/") or planner.is_stop(text):
+        handle_slash(text if text.startswith("/") else "/stop")   # "stop" works like /stop: at once
         return
     if len(text) > MAX_COMMAND_CHARS:
         publish(TOPIC_REPLY, f"That command is too long ({len(text)} characters, max {MAX_COMMAND_CHARS}).")

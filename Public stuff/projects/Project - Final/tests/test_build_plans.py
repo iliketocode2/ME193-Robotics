@@ -1,0 +1,239 @@
+"""Laptop-side checks for build_plans.py (no board, no model, no hardware).
+
+    my_env/Scripts/python "Public stuff/projects/Project - Final/tests/test_build_plans.py"
+
+Covers part-name matching, goal parsing, design choice across inventories
+(LEGO only, servo only, DC + driver, DC without a driver, empty, free text),
+the PLAN JSON shape, that every referenced STL exists in remote/site/cad/,
+summary length, speed and determinism.
+"""
+
+import ast
+import json
+import sys
+import time
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "unoq_app" / "python"))
+
+import build_plans as bp  # noqa: E402
+
+FAILS = 0
+
+
+def check(name, got, want):
+    global FAILS
+    ok = got == want
+    FAILS += not ok
+    print(f"{'ok  ' if ok else 'FAIL'} {name}")
+    if not ok:
+        print(f"     got:  {got}\n     want: {want}")
+
+
+def shape_problems(plan):
+    """Everything wrong with a plan against the PLAN JSON in SPEC.md (empty list = fine)."""
+    bad = []
+    keys = {"goal", "summary", "have", "need", "wiring", "code", "stl", "steps"}
+    if set(plan) != keys:
+        bad.append(f"keys {sorted(plan)}")
+    if not isinstance(plan.get("goal"), str) or not isinstance(plan.get("summary"), str):
+        bad.append("goal/summary not str")
+    for k in ("have", "need", "steps"):
+        if not (isinstance(plan.get(k), list) and all(isinstance(x, str) and x for x in plan[k])):
+            bad.append(f"{k} not a list of non-empty str")
+    for w in plan.get("wiring", []):
+        if not (isinstance(w, dict) and set(w) == {"from", "to", "note"} and all(isinstance(v, str) for v in w.values())):
+            bad.append(f"wiring row {w}")
+    code = plan.get("code")
+    if not (isinstance(code, dict) and set(code) == {"filename", "language", "text"}
+            and code["language"] in ("arduino", "python") and isinstance(code["text"], str)):
+        bad.append(f"code {code}")
+    for s in plan.get("stl", []):
+        if not (isinstance(s, dict) and set(s) == {"name", "file", "why"} and s["file"] == f"cad/{s['name']}.stl"):
+            bad.append(f"stl {s}")
+        elif not (ROOT / "remote" / "site" / s["file"]).is_file():
+            bad.append(f"missing {s['file']}")
+    if len(plan.get("steps", [])) > 8:
+        bad.append("more than 8 steps")
+    try:
+        json.dumps(plan)
+    except TypeError as e:
+        bad.append(f"not JSON: {e}")
+    return bad
+
+
+def code_ok(plan):
+    """Python parses; Arduino has setup/loop and balanced braces; both under 60 lines."""
+    code = plan["code"]
+    text = code["text"]
+    if not text:
+        return True
+    if len(text.splitlines()) >= 60:
+        return False
+    if code["language"] == "python":
+        try:
+            ast.parse(text)
+        except SyntaxError:
+            return False
+        return ("from lelib import" in text and "import hub" not in text and "motor_pair" not in text
+                and "disconnect()" in text and "finally:" in text)
+    return "void setup()" in text and "void loop()" in text and text.count("{") == text.count("}")
+
+
+# ── part names ────────────────────────────────────────────────────────────────
+print("-- part matching")
+for name, kind in [
+    ("servo motor", "servo"), ("sg90", "servo"), ("MG996R servo", "servo"),
+    ("DC motor", "dc_motor"), ("my 12V dc motor", "dc_motor"), ("TT motor", "dc_motor"), ("yellow gear motor", "dc_motor"),
+    ("LEGO motor", "lego_motor"), ("lego motor", "lego_motor"), ("LEGO Education Single Motor", "lego_motor"),
+    ("LEGO Double Motor", "lego_double"), ("LEGO hub", "lego_hub"), ("LEGO wheel", "lego_wheel"),
+    ("LEGO Technic piece", "lego_piece"), ("LEGO brick", "lego_piece"),
+    ("motor driver", "motor_driver"), ("L298N", "motor_driver"), ("TB6612FNG breakout", "motor_driver"),
+    ("stepper motor", "stepper"), ("A4988 stepper driver", "stepper_driver"),
+    ("battery holder", "battery"), ("4xAA battery pack", "battery"), ("LiPo battery", "lipo"),
+    ("breadboard", "breadboard"), ("jumper wires", "jumpers"), ("IMU board", "imu"), ("MPU6050", "imu"),
+    ("USB-C cable", None), ("Arduino board", None), ("webcam", None), ("", None),
+]:
+    check(f"kind({name!r})", bp.part_kind(name), kind)
+for name, n in [("2 TT motors", 2), ("two servos", 2), ("my 12V dc motor", 1), ("servo x3", 3),
+                ("LEGO wheels", 2), ("6 V motor", 1), ("a servo", 1)]:
+    check(f"count({name!r})", bp._count(name), n)
+
+# ── goals ─────────────────────────────────────────────────────────────────────
+print("-- goal parsing")
+for goal, typ, side in [
+    ("run the right motor", "motor", "right"), ("spin the left motor backwards", "motor", "left"),
+    ("turn on the motor", "motor", None), ("drive forward", "drive", None), ("go back", "drive", None),
+    ("how do I build a robot that turns", "turn", None), ("turn right 45 degrees", "turn", "right"),
+    ("move the servo to 30 degrees", "servo", None), ("point at the door", "servo", None), ("wave", "wave", None),
+    ("read the yaw", "imu", None), ("what's my tilt", "imu", None), ("build a robot car", "car", None),
+    ("sing a song", "unknown", None), ("", "unknown", None),
+]:
+    p = bp.parse_goal(goal)
+    check(f"goal {goal!r}", (p["type"], p["side"]), (typ, side))
+check("go back -> reverse", bp.parse_goal("go back")["sign"], -1)
+check("3 seconds", bp.parse_goal("drive forward for 3 seconds")["seconds"], 3.0)
+check("servo angle", bp.parse_goal("move the servo to 30 degrees")["angle"], 30)
+
+# ── designs ───────────────────────────────────────────────────────────────────
+print("-- designs")
+GOALS = ["run the right motor", "run the left motor", "drive forward", "drive backward for 3 seconds",
+         "how do I build a robot that turns", "turn right", "build a robot car", "point the servo to 45 degrees",
+         "wave", "read the yaw", "what can you build", ""]
+INVENTORIES = {
+    "lego only": ["LEGO motor", "LEGO wheel", "LEGO Technic piece"],
+    "lego double": ["LEGO Double Motor"],
+    "servo only": ["servo motor"],
+    "dc + driver": ["DC motor", "DC motor", "motor driver", "battery holder", "jumper wires"],
+    "dc no driver": ["my 12V dc motor"],
+    "empty": [],
+    "free text": ["sg90", "2 TT motors", "TB6612 board", "4xAA battery pack", "dupont wires", "MPU6050 thing"],
+    "junk": ["USB-C cable", "webcam", 42, None, "   "],
+}
+HARDWARE = [{}, {"left": {"kind": "lego", "ready": False, "detail": ""}, "right": {"kind": "lego", "ready": False, "detail": ""}}]
+
+slowest = 0.0
+for inv_name, inv in INVENTORIES.items():
+    for goal in GOALS:
+        for hw in HARDWARE:
+            t0 = time.perf_counter()
+            plan = bp.make_plan(goal, inv, hw)
+            slowest = max(slowest, time.perf_counter() - t0)
+            problems = shape_problems(plan)
+            if problems:
+                check(f"shape [{inv_name}] {goal!r}", problems, [])
+            s = bp.summary(plan)
+            if not (0 < len(s) <= 300):
+                check(f"summary length [{inv_name}] {goal!r}", len(s), "1..300")
+            if not code_ok(plan):
+                check(f"code [{inv_name}] {goal!r}", plan["code"]["text"], "valid code")
+            if plan != bp.make_plan(goal, list(inv), json.loads(json.dumps(hw))):
+                check(f"deterministic [{inv_name}] {goal!r}", "differs", "same")
+check("every plan has the right shape, short summary, valid code, deterministic", FAILS, 0)
+check(f"slowest plan {slowest * 1000:.1f} ms < 50 ms", slowest < 0.05, True)
+
+
+def plan(goal, inv, hw=None):
+    return bp.make_plan(goal, inv, hw or {})
+
+
+# LEGO only: Python with lelib, no wiring, nothing missing for one motor
+p = plan("run the right motor", INVENTORIES["lego only"])
+check("lego: python", p["code"]["language"], "python")
+check("lego: uses lelib singleMotor", "from lelib import singleMotor" in p["code"]["text"], True)
+check("lego: nothing missing", p["need"], [])
+check("lego: Bluetooth, no wires", "Bluetooth" in p["wiring"][0]["note"] or "Bluetooth" in p["wiring"][0]["to"], True)
+p = plan("drive forward", INVENTORIES["lego only"])
+check("lego drive with one motor: needs a second", any("second LEGO motor" in n for n in p["need"]), True)
+p = plan("run the right motor", INVENTORIES["lego double"])
+check("lego double: right side", "le.MOTOR_RIGHT" in p["code"]["text"], True)
+check("lego double: stops both sides", "motor=le.MOTOR_BOTH" in p["code"]["text"], True)
+p = plan("turn right", INVENTORIES["lego double"])
+check("lego double turn", "dm.turn_right(90)" in p["code"]["text"], True)
+check("lego double turn: chassis stl", [s["name"] for s in p["stl"]], ["chassis_plate"])
+p = plan("read the yaw", INVENTORIES["lego double"])
+check("lego double yaw", "dm.yaw()" in p["code"]["text"], True)
+
+# servo only
+p = plan("point the servo to 45 degrees", INVENTORIES["servo only"])
+check("servo: arduino", p["code"]["language"], "arduino")
+check("servo: D9", any(w["to"] == "UNO Q D9" for w in p["wiring"]), True)
+check("servo: angle in code", "hold(45" in p["code"]["text"], True)
+check("servo: mount + adapter", sorted(s["name"] for s in p["stl"]), ["lego_servo_horn_adapter", "sg90_mount"])
+check("servo: only jumpers missing", p["need"], ["3 jumper wires (male-to-female)"])
+p = plan("run the right motor", INVENTORIES["servo only"])
+check("servo only, run motor: still uses the servo", p["code"]["filename"], "servo_sweep.ino")
+
+# DC + driver
+p = plan("drive forward", INVENTORIES["dc + driver"])
+check("dc: arduino", p["code"]["language"], "arduino")
+check("dc: L298N by default", "L298N" in p["code"]["text"], True)
+check("dc: no driver missing", any("driver" in n for n in p["need"]), False)
+check("dc: common ground row", any("UNO Q GND" in w["to"] for w in p["wiring"]), True)
+check("dc: stls", [s["name"] for s in p["stl"]], ["chassis_plate", "tt_motor_mount"])
+check("dc: analogWrite", "analogWrite" in p["code"]["text"], True)
+
+# DC without a driver -> needs one
+p = plan("run the right motor", INVENTORIES["dc no driver"])
+check("dc no driver: uses the DC motor", p["have"], ["my 12V dc motor"])
+check("dc no driver: needs driver", "a motor driver (L298N or TB6612)" in p["need"], True)
+check("dc no driver: needs battery", any("battery" in n for n in p["need"]), True)
+check("dc no driver: right motor on channel B", any(w["from"] == "L298N ENB" for w in p["wiring"]), True)
+check("dc no driver: summary mentions driver", "driver" in bp.summary(p), True)
+
+# empty
+p = plan("drive forward", [])
+check("empty drive: recommends LEGO Double Motor", "a LEGO Double Motor" in p["need"], True)
+p = plan("read the yaw", [])
+check("empty yaw: recommends an IMU board", "an MPU-6050 IMU board" in p["need"], True)
+p = plan("point the servo", [])
+check("empty servo: recommends a servo", "a hobby servo (SG90)" in p["need"], True)
+
+# free text
+p = plan("build a robot car", INVENTORIES["free text"])
+check("free text car: TB6612 recognised", "TB6612" in p["code"]["text"], True)
+check("free text car: two motors from '2 TT motors'", any("TT motors" in n for n in p["need"]), False)
+check("free text car: TB6612 STBY wired", any("STBY" in w["from"] for w in p["wiring"]), True)
+p = plan("read the yaw", INVENTORIES["free text"])
+check("free text yaw: uses MPU6050", p["have"][0], "MPU6050 thing")
+p = plan("drive forward", ["drv8833", "2 tt motors", "battery"])
+check("drv8833: two-PWM code", "analogWrite(in2" in p["code"]["text"], True)
+
+# unknown goal
+p = plan("sing a song", ["servo"])
+check("unknown: no code", p["code"]["text"], "")
+check("unknown: lists what jim can build", any("servo" in s for s in p["steps"]), True)
+
+# connected hardware
+ready = {"left": {"kind": "lego", "ready": True, "detail": ""}, "right": {"kind": "lego", "ready": True, "detail": ""}}
+p = plan("run the right motor", [], ready)
+check("ready: says it's connected", bp.summary(p).startswith("That's already connected"), True)
+check("ready: counts as a Double Motor", "le.MOTOR_RIGHT" in p["code"]["text"], True)
+
+# summary()
+check("summary of junk", bp.summary(None), "")
+check("summary caps at 300", len(bp.summary({"summary": "word " * 100})) <= 300, True)
+
+print(f"\n{FAILS} failure(s)")
+sys.exit(1 if FAILS else 0)

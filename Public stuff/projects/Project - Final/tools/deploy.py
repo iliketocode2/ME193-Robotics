@@ -5,6 +5,8 @@
     python tools/deploy.py --logs       just follow the running app's logs
     python tools/deploy.py --stop       stop the app
     python tools/deploy.py --cmd "..."  run a command on the board
+    python tools/deploy.py --adb ...    the same over USB (adb) instead of ssh, e.g. when
+                                        the laptop isn't on jim's Wi-Fi
 
 The board address comes from the JIM_HOST environment variable, else
 tools/board_host.txt (one line, e.g. 192.168.1.251; gitignored), else
@@ -33,8 +35,25 @@ def host():
     return "jim.local"
 
 
+ADB = Path(os.environ.get("LOCALAPPDATA", "")) / "Arduino15/packages/arduino/tools/adb/32.0.0/adb.exe"
+USE_ADB = False
+
+
 def ssh(command, stdin=None, check=True, stream=True):
-    cmd = ["ssh", *SSH_OPTS, f"arduino@{host()}", command]
+    if USE_ADB:
+        if stdin is not None:                 # adb has no reliable stdin: go through a file
+            tmp = HERE / ".deploy_upload.tmp"
+            tmp.write_bytes(stdin)
+            try:
+                subprocess.run([str(ADB), "push", str(tmp), "/tmp/jim_upload"], check=True,
+                               stdout=subprocess.DEVNULL)
+            finally:
+                tmp.unlink(missing_ok=True)
+            command = f"cat /tmp/jim_upload | ({command}); rm -f /tmp/jim_upload"
+            stdin = None
+        cmd = [str(ADB), "shell", command]
+    else:
+        cmd = ["ssh", *SSH_OPTS, f"arduino@{host()}", command]
     print("$", command, flush=True)
     r = subprocess.run(cmd, input=stdin, check=False,
                        stdout=None if stream else subprocess.PIPE)
@@ -59,7 +78,10 @@ def app_tarball():
 
 
 def main():
+    global USE_ADB
     args = sys.argv[1:]
+    if args[:1] == ["--adb"]:
+        USE_ADB, args = True, args[1:]
     if args[:1] == ["--cmd"]:
         sys.exit(ssh(" ".join(args[1:]), check=False).returncode)
     if args[:1] == ["--logs"]:
@@ -74,6 +96,10 @@ def main():
     print(f"copying {len(data) // 1024} KB to {REMOTE_APP}", flush=True)
     # Replace python/ and sketch/ wholesale so deleted files don't linger on
     # the board; keep .cache (App Lab's installed Python packages).
+    # The previous python/ and sketch/ are kept in ~/jim_previous, to roll back by hand
+    # (e.g. if a new sketch doesn't compile).
+    ssh(f"rm -rf ~/jim_previous && mkdir -p ~/jim_previous && "
+        f"cp -r {REMOTE_APP}/python {REMOTE_APP}/sketch ~/jim_previous/ 2>/dev/null; true", check=False)
     ssh(f"mkdir -p {REMOTE_APP} && rm -rf {REMOTE_APP}/python {REMOTE_APP}/sketch "
         f"&& tar xzf - -C {REMOTE_APP}", stdin=data)
     ssh(f"arduino-app-cli app start {REMOTE_APP}")
