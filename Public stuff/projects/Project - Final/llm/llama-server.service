@@ -6,7 +6,7 @@
 # (planner.default_llm_url). To switch models: point ~/models/active.gguf at
 # another file and `systemctl --user restart llama-server`.
 #
-# Flags: -c 2048 context (the prompt is ~600 tokens), -t 4 = all four A53
+# Flags: -c 2048 context (the v4 prompt is ~960 tokens, plus up to 512 generated), -t 4 = all four A53
 # cores, -np 1 one slot so every command reuses the cached prompt, -cram 256
 # caps the prompt cache at 256 MiB (default is 8 GiB, more than the board has).
 # Same flags as llm/bench/run_bench.py, so benchmark numbers match production.

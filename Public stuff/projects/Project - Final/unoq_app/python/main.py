@@ -14,9 +14,12 @@ down or PLANNER_MODE = "rules"), checks it (planner.validate), and runs it
 /status and /stop work even while the model is busy.
 """
 
+import hashlib
+import hmac
 import json
 import os
 import queue
+import secrets
 import threading
 import time
 import uuid
@@ -42,7 +45,7 @@ TOPIC_STATUS = f"ME193/q/{NAME}/status"
 TOPIC_LOG = f"ME193/q/{NAME}/log"
 TOPIC_ONLINE = f"ME193/q/{NAME}/online"
 TOPIC_CAM = f"ME193/q/{NAME}/cam"              # JPEG frames, only while someone is watching
-TOPIC_CAM_WATCH = f"ME193/q/{NAME}/cam/watch"  # the Jim Remote page says "on" every few seconds
+TOPIC_CAM_WATCH = f"ME193/q/{NAME}/cam/watch"  # the Jim Remote page sends a signed "on" every few seconds
 TOPIC_CAM_INFO = f"ME193/q/{NAME}/cam/info"    # why there are no frames (no camera, ...)
 CAM_WATCH_S = 15              # keep streaming this long after the last "on"
 CAM_FPS = 3                   # small and slow: it goes through a public broker
@@ -205,10 +208,11 @@ def make_plan(command, cancel):
             try:
                 plan, info = ask_llm(command, cancel)
                 steps = planner.validate(plan, FORBIDDEN_TOPICS)
-                if steps[0]["skill"] != "refuse" and llm.model:
+                model = llm.model     # read once: llm_watch can set it to None at any moment
+                if steps[0]["skill"] != "refuse" and model:
                     # Only plans that ran into no refusal are remembered, so
                     # asking again after a "can't" gets a fresh try.
-                    plan_cache.use(f"{llm.model}|{llm.prompt_version}")
+                    plan_cache.use(f"{model}|{llm.prompt_version}")
                     plan_cache.put(command, steps)
                 return steps, llm.name, info
             except planner.PlanError as e:
@@ -232,6 +236,7 @@ def make_plan(command, cancel):
 
 
 llm_warm = threading.Event()
+llm_up = threading.Event()    # last health check, so /status never blocks the MQTT thread on HTTP
 
 
 def llm_watch():
@@ -241,6 +246,10 @@ def llm_watch():
     was_up = False
     while True:
         up = llm.healthy()   # never raises
+        if up:
+            llm_up.set()
+        else:
+            llm_up.clear()
         if up and not was_up:
             print(f"[llm] {llm.model} is up; warming the prompt cache", flush=True)
             t0 = time.monotonic()
@@ -282,6 +291,9 @@ def worker():
             record["results"] = executor.run(steps, cancel)
             record["ok"] = True
         except Cancelled:
+            # /stop already cleared the matrix, but a step that was mid-look
+            # (identify() can't be interrupted) may have drawn after that.
+            display.clear()
             record["results"] = ["stopped by /stop"]
             record["ok"] = False
             if waiter:
@@ -321,7 +333,7 @@ def status_text():
         if executor.current != "idle":
             doing += f", {executor.current}"
         doing += ")"
-    if not llm.healthy():
+    if not llm_up.is_set():
         llm_state = "offline, using rules"
     elif not llm_warm.is_set():
         llm_state = f"{llm.model} warming up"
@@ -417,7 +429,7 @@ def handle_message(msg):
     if msg.retain:
         return  # a stale command someone left on the broker, not a new one
     if msg.topic == TOPIC_CAM_WATCH:
-        cam["until"] = time.monotonic() + CAM_WATCH_S
+        cam_watch(msg.payload)
         return
     text = msg.payload.decode("utf-8", errors="replace").strip()
     print(f"[mqtt] <- {msg.topic}: {text}", flush=True)
@@ -451,7 +463,70 @@ def ask_submit(text):
 
 # --- video feed (for the Jim Remote page) and the photo collector ---------------------
 
-cam = {"until": 0.0}
+cam = {"until": 0.0, "seen": {}, "last_reject": 0.0}   # seen: {t: monotonic when accepted}
+
+# The watch topic is on a public broker, so "turn the camera on" has to be
+# signed. The key lives only on the board (data/ survives deploys and is not
+# in git); the page asks for it once and keeps it in the phone's browser.
+# A watch message is "<ms since 1970>.<hex HMAC-SHA256(key, 'watch:<ms>')>".
+# The key itself never goes over MQTT. A message is accepted once, and only
+# within CAM_CLOCK_SLACK_S of the board's clock, so a recorded one is useless
+# a couple of minutes later (even across a restart, when the seen-set is empty).
+CAM_KEY_FILE = os.path.join(_DATA, "cam_key.txt")
+CAM_CLOCK_SLACK_S = 120       # phone and board clocks (both on NTP) may disagree by this much
+
+
+def load_cam_key():
+    """The key, or None (camera feed disabled) if the file can't be read or made."""
+    try:
+        try:
+            with open(CAM_KEY_FILE) as f:
+                key = f.read().strip()
+            if key:
+                return key
+        except FileNotFoundError:
+            pass
+        key = secrets.token_urlsafe(9)
+        fd = os.open(CAM_KEY_FILE, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w") as f:
+            f.write(key + "\n")
+        print(f"[cam] made a new camera key in {CAM_KEY_FILE}", flush=True)
+        return key
+    except OSError as e:
+        print(f"[cam] no camera key ({e!r}); the camera feed is disabled", flush=True)
+        return None
+
+
+CAM_KEY = load_cam_key()
+
+
+def cam_watch(payload):
+    def reject(why):
+        print(f"[cam] watch refused: {why}", flush=True)
+        if time.monotonic() - cam["last_reject"] > 5:          # don't let anyone flood cam/info
+            cam["last_reject"] = time.monotonic()
+            client.publish(TOPIC_CAM_INFO, f"camera refused: {why}", qos=0)
+
+    if CAM_KEY is None:
+        return reject("the camera feed is disabled on jim (no key file)")
+    try:
+        t_text, _, sig = payload.decode("ascii").strip().partition(".")
+        t = int(t_text)
+    except (UnicodeDecodeError, ValueError):
+        return reject("the camera key is missing (old page?)")
+    want = hmac.new(CAM_KEY.encode(), f"watch:{t}".encode(), hashlib.sha256).hexdigest()
+    if not hmac.compare_digest(sig.lower(), want):
+        return reject("wrong camera key")
+    now = time.monotonic()
+    seen = cam["seen"]
+    for old in [k for k, at in seen.items() if now - at > 2 * CAM_CLOCK_SLACK_S]:
+        del seen[old]                     # too old to pass the clock check anyway
+    if t in seen:
+        return reject("replayed message")
+    if abs(t / 1000 - time.time()) > CAM_CLOCK_SLACK_S:
+        return reject(f"the phone's clock and mine disagree by more than {CAM_CLOCK_SLACK_S} s")
+    seen[t] = now
+    cam["until"] = now + CAM_WATCH_S
 
 
 def cam_stream():

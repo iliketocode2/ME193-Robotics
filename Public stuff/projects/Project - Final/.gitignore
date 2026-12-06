@@ -9,3 +9,7 @@ vision/bench/web_samples/
 # Your own part photos and the learned-part memory stay local
 vision/data/
 *.onnx
+# Runtime data if the app is ever run off the board (taught parts, plan cache, camera key)
+unoq_app/data/
+unoq_app/.cache/
+cam_key.txt

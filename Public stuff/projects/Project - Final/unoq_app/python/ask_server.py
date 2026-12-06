@@ -71,7 +71,9 @@ def make_handler(submit, slash, wait_s=WAIT_S, routes=None):
             q = urllib.parse.parse_qs(url.query).get("text", [""])[0]
             if q or self.command == "GET":
                 return url.path, q
-            n = min(int(self.headers.get("Content-Length") or 0), 4096)
+            # max(0, ...): a negative length made rfile.read(-1) wait for the
+            # client to hang up, tying up a thread.
+            n = max(0, min(int(self.headers.get("Content-Length") or 0), 4096))
             raw = self.rfile.read(n).decode("utf-8", errors="replace").strip()
             if raw.startswith("{"):
                 try:

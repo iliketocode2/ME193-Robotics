@@ -17,6 +17,7 @@ Standard library only, so llm/bench/run_bench.py imports this exact file and
 benchmarks what the app really runs.
 """
 
+import http.client
 import json
 import os
 import re
@@ -524,7 +525,9 @@ class LLMPlanner:
         body = {
             "messages": chat_messages(command, self.prompt_version),
             "temperature": 0,
-            "max_tokens": 256,
+            # The grammar allows 6 steps with 200-character messages; 256 tokens
+            # cut long plans off mid-JSON, which then got refused as "not JSON".
+            "max_tokens": 512,
             "cache_prompt": True,
             # Qwen3 would otherwise start with a <think> block.
             "chat_template_kwargs": {"enable_thinking": False},
@@ -537,10 +540,18 @@ class LLMPlanner:
                                      data=json.dumps(body).encode(),
                                      headers={"Content-Type": "application/json"})
         t0 = time.monotonic()
-        with urllib.request.urlopen(req, timeout=timeout or self.timeout) as r:
-            resp = json.loads(r.read().decode())
+        try:
+            with urllib.request.urlopen(req, timeout=timeout or self.timeout) as r:
+                resp = json.loads(r.read().decode())
+            text = resp["choices"][0]["message"].get("content") or ""
+        except OSError:
+            raise
+        except (ValueError, KeyError, IndexError, TypeError, AttributeError,
+                http.client.HTTPException) as e:
+            # A half-read or odd response body is the server's fault, not the
+            # command's: OSError makes main.py fall back to the rules.
+            raise OSError(f"bad response from llama-server: {e!r}") from e
         ms = (time.monotonic() - t0) * 1000
-        text = resp["choices"][0]["message"].get("content") or ""
         timings = resp.get("timings", {})
         info = {"ms": ms, "raw": text,
                 "prompt_tokens": timings.get("prompt_n"),

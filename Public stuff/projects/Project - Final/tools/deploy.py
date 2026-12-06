@@ -50,6 +50,10 @@ def app_tarball():
             rel = path.relative_to(APP_DIR)
             if "__pycache__" in rel.parts or path.suffix == ".pyc":
                 continue
+            # data/ on the board holds taught parts, the plan cache and the
+            # camera key; a local copy must never overwrite them.
+            if rel.parts[:1] in (("data",), (".cache",)):
+                continue
             tar.add(path, arcname=str(rel).replace("\\", "/"), recursive=False)
     return buf.getvalue()
 

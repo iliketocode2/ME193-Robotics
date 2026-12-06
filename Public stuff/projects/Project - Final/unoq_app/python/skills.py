@@ -142,6 +142,13 @@ class Executor:
         if self._cancel.wait(seconds):
             raise Cancelled()
 
+    def _check(self):
+        """Call after anything slow that can't be interrupted (a camera look in
+        fill(), ~1-2 s), so a /stop during it isn't undone by drawing or
+        sending afterwards."""
+        if self._cancel.is_set():
+            raise Cancelled()
+
     # --- the skills ----------------------------------------------------------
     def run(self, steps, cancel=None):
         """Run every step. Returns a list of result strings (one per step).
@@ -165,6 +172,7 @@ class Executor:
         skill = step["skill"]
         if skill == "show_text":
             text = self.fill(step["text"], MAX_SHOWN_TEXT, short=True)
+            self._check()
             scene = matrix.TextScene(text)
             self.display.show(scene)
             # Don't move on (e.g. to "I am done") until the whole text has
@@ -186,6 +194,7 @@ class Executor:
         if skill == "send_message":
             topic = step["topic"] or self.default_topic
             message = self.fill(step["message"], MAX_SENT_MESSAGE)
+            self._check()
             self.publish(topic, message)
             return f"sent {message!r} to {topic}"
         if skill == "remember_part":

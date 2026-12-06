@@ -296,7 +296,9 @@ function playClip(id, done) {
 
 // ---- MQTT -------------------------------------------------------------------------------
 let client = null;
-let pending = null;            // {text, heardReply, timer, slash}
+let pending = null;            // the plain-English command jim is working on: {text, heardReply, timer}
+let pendingSlash = null;       // a /status or /stop sent meanwhile: {word, timer}; kept apart so it
+                               // doesn't wipe out the tracking of the command still running
 
 function connect() {
   client = mqtt.connect(BROKER, { clientId: "jim-remote-" + Math.random().toString(16).slice(2, 10),
@@ -312,7 +314,17 @@ function connect() {
   client.on("message", (topic, payload, packet) => {
     if (topic === T.cam) return camFrame(payload);
     const text = payload.toString();
-    if (topic === T.camInfo) { $("caminfo").textContent = "jim: " + text; return; }
+    if (topic === T.camInfo) {
+      $("caminfo").textContent = "jim: " + text;
+      // Ask for the key again next time Camera is pressed. Only when no frame has arrived
+      // yet: anyone can make jim say "wrong camera key" by sending a bad one, and that
+      // mustn't erase a key that works.
+      if (camOn && !camLast && /wrong camera key/.test(text)) {
+        try { localStorage.removeItem(CAM_KEY_STORE); } catch {}
+        camStop(); camOn = false; $("cam").textContent = "Camera";
+      }
+      return;
+    }
     if (topic === T.online) {
       $("conn").textContent = text === "online" ? "jim online" : "jim offline";
       $("dot").className = "dot " + (text === "online" ? "on" : "off");
@@ -326,10 +338,16 @@ function connect() {
       say(text);
     } else if (topic === T.status) {
       add("jim", text, "status");
-      if (pending && pending.slash) {
-        if (pending.slash === "/status") sayClip("status");
-        else if (pending.slash === "/stop") sayClip("stopped");
-        finish();
+      if (pendingSlash) {
+        const word = pendingSlash.word;
+        finishSlash();
+        if (word === "/status") sayClip("status");
+        else if (word === "/stop") {
+          sayClip("stopped");
+          // A command still in the queue is dropped without a /log record,
+          // so stop waiting for it here.
+          finish();
+        }
       }
     } else if (topic === T.log) {
       let rec; try { rec = JSON.parse(text); } catch { return; }
@@ -349,6 +367,11 @@ function finish() {
   $("doing").textContent = "";
 }
 
+function finishSlash() {
+  if (pendingSlash) clearTimeout(pendingSlash.timer);
+  pendingSlash = null;
+}
+
 function send(text) {
   text = (text || "").trim();
   if (!text) { sayClip("didnt_catch"); return; }
@@ -358,7 +381,8 @@ function send(text) {
   dbg("-> cmd: " + text);
   client.publish(T.cmd, text, { qos: 1 });
   if (text.startsWith("/")) {
-    pending = { text, slash: text.split(" ")[0].toLowerCase(), timer: setTimeout(finish, 15000) };
+    finishSlash();
+    pendingSlash = { word: text.split(" ")[0].toLowerCase(), timer: setTimeout(finishSlash, 15000) };
     return;
   }
   pending = { text, heardReply: false };
@@ -522,18 +546,51 @@ function hideMemo() { if (anim) cancelAnimationFrame(anim); if (memo) memo.remov
 // ---- camera view ---------------------------------------------------------------------------
 // jim only streams while someone says "on" (every 5 s); it stops 15 s after the last one,
 // so closing the tab also stops the feed. Frames are ~12 KB JPEGs at ~3 per second.
+// The broker is public, so each "on" is signed with the camera key from jim's
+// data/cam_key.txt: "<ms>.<HMAC-SHA256(key, 'watch:<ms>')>". The key stays in
+// this browser (localStorage) and never goes over MQTT.
 let camOn = false, camBeat = null, camUrl = null, camFrames = [], camLast = 0;
+let camGen = 0;                // bumped by camStop, so a beat still signing afterwards doesn't send
+const CAM_KEY_STORE = "jimCamKey";
+
+function camKey() {
+  let key = null;
+  try { key = localStorage.getItem(CAM_KEY_STORE); } catch {}
+  if (!key) {
+    key = (prompt("Camera key (on jim: cat ~/ArduinoApps/jim/data/cam_key.txt)") || "").trim();
+    if (key) { try { localStorage.setItem(CAM_KEY_STORE, key); } catch {} }
+  }
+  return key || null;
+}
+
+async function camSign(key) {
+  const enc = new TextEncoder(), t = Date.now();
+  const k = await crypto.subtle.importKey("raw", enc.encode(key), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  const sig = new Uint8Array(await crypto.subtle.sign("HMAC", k, enc.encode("watch:" + t)));
+  return t + "." + Array.from(sig, b => b.toString(16).padStart(2, "0")).join("");
+}
 
 function camStart() {
   if (!client || !client.connected) return;
+  const key = camKey();
+  if (!key) { $("caminfo").textContent = "no camera key: jim won't stream without it"; return; }
+  if (!crypto.subtle) { $("caminfo").textContent = "this page needs https (or localhost) to sign camera requests"; return; }
   client.subscribe([T.cam, T.camInfo]);
-  const beat = () => client.publish(T.camWatch, "on", { qos: 0 });
+  const gen = ++camGen;
+  const beat = async () => {
+    try {
+      const msg = await camSign(key);
+      if (gen !== camGen || !camOn) return;        // closed while signing: don't wake jim's camera
+      client.publish(T.camWatch, msg, { qos: 0 });
+    } catch (e) { dbg("cam sign failed: " + e); }
+  };
   beat();
   clearInterval(camBeat);
   camBeat = setInterval(beat, 5000);
 }
 
 function camStop() {
+  camGen++;
   clearInterval(camBeat); camBeat = null;
   if (client && client.connected) client.unsubscribe([T.cam, T.camInfo]);
 }
