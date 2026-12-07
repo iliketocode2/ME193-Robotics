@@ -930,9 +930,24 @@ for said in ["I have no clue", "I already told you", "it's the same one as befor
 for said, name in [("maybe a sensor", "sensor"), ("I think it's a resistor", "resistor"),
                    ("a battery pack used for a motor", "battery pack"), ("an Arduino which is an Arduino Nano", "Arduino Nano")]:
     check(f"review: answer {said!r} -> {name!r}", planner.intent_plan(said, asked=True), _rem(name))
-for said in ["what can I build and turn the servo to 45", "how can I make a robot car and set the servo to 90",
-             "how do I wire the servo to pin 9 and turn it to 90 degrees"]:
-    check(f"review: {said!r} has a second instruction -> LLM", planner.intent_plan(said), None)
+check("review: 'how do I wire the servo to pin 9 and turn it to 90 degrees' has a second instruction -> LLM",
+      planner.intent_plan("how do I wire the servo to pin 9 and turn it to 90 degrees"), None)
+# live test Dec 7: the LLM planned only build_plan for this; both halves now run instantly
+check("and-split: suggestion, then the servo",
+      planner.intent_plan("what can I build and turn the servo to 45"),
+      {"steps": [{"skill": "suggest_build", "send": True}, {"skill": "set_servo", "angle": 45}]})
+check("and-split: build plan, then the servo",
+      planner.intent_plan("how can I make a robot car and set the servo to 90"),
+      {"steps": [{"skill": "build_plan", "goal": "a robot car"}, {"skill": "set_servo", "angle": 90}]})
+check("and-split: identify, then suggest", [s["skill"] for s in planner.intent_plan("what is this and what can I build")["steps"]],
+      ["send_message", "suggest_build"])
+check("and-split: a half that isn't an everyday command -> the whole sentence goes on (LLM)",
+      planner.intent_plan("spin the left motor for 3 seconds and then tell me when you're done"), None)
+check("teach: 'and it has ...' isn't part of the name",
+      planner.intent_plan("this is a voltage divider and it has 3.3 V output"), _rem("voltage divider"))
+import build_plans as _bp2  # noqa: E402
+check("build: 'a robot arm that waves' is the waving design", _bp2.parse_goal("a robot arm that waves")["type"], "wave")
+check("build: no angle said -> 'move a servo'", _bp2.make_plan("the servo", [], {})["summary"].startswith("To move a servo"), True)
 check("review: lone servo -> the waving arm first",
       _bp.suggest(["servo"], {})["summary"].startswith("With your servo you can build a robot arm that waves"), True)
 

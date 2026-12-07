@@ -643,7 +643,9 @@ def _name(raw, need_article=False):
     left to the LLM."""
     if need_article and not re.match(r"^\s*(?:a|an|my|the|some|two|three|four|five|six|\d+)\s+\S", raw, re.I):
         return None
-    raw = raw.strip()
+    # "a voltage divider and it has 3.3 V output": the name ends at "and it/this/has ..."
+    raw = re.split(r"\s+and\s+(?=(?:it|it's|this|that|they|has|have|is|was|can|does|i)\b)", raw.strip(),
+                   maxsplit=1, flags=re.I)[0]
     m = _CLAUSE.search(raw)
     head, sep, rest = (raw[:m.start()], m.group(1), [raw[m.end():]]) if m else (raw, "", [])
     if _COMPOUND.search(head) or (rest and (
@@ -817,12 +819,30 @@ def _small_talk(command, t):
     return None
 
 
+# "what can I build and turn the servo to 45": two requests joined by "and" before a new verb.
+_AND_SPLIT = re.compile(r"\s*,?\s+and\s+(?:then\s+|also\s+)?(?=(?:turn|set|spin|run|move|stop|reset|point|wave|"
+                        r"what|how|forget)\b)", re.I)
+
+
 def intent_plan(command, asked=False):
     """An instant plan for a whole everyday command, or None (then the plan
     cache or the LLM decides). Returns {"steps": [...]} like the planners.
 
     asked: jim asked "What is it?" less than a minute ago (Executor.take_question),
-    so a short answer like "an Arduino Uno Q" is the part's name."""
+    so a short answer like "an Arduino Uno Q" is the part's name.
+
+    "X and Y" where both halves are everyday commands runs both, in order; if
+    either half isn't one, the whole sentence is planned as usual (the LLM gets
+    it, so no half is dropped)."""
+    m = _AND_SPLIT.search(command)
+    if m and m.start() > 0:
+        first, second = _intent_one(command[:m.start()], asked), intent_plan(command[m.end():])
+        if first and second:
+            return {"steps": first["steps"] + second["steps"]}
+    return _intent_one(command, asked)
+
+
+def _intent_one(command, asked=False):
     t = _core(command)
     talk = _small_talk(command, t)
     if talk:

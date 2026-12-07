@@ -137,10 +137,11 @@ def parse_goal(goal):
            "seconds": min(float(secs.group(1)), 30.0) if secs else 2.0,
            "degrees": min(int(degs.group(1)), 360) if degs else 90}
     out["angle"] = min(int(degs.group(1)), 180) if degs else 90
+    out["angle_given"] = bool(degs)        # no angle said: "move a servo", not "point to 90"
     if re.search(r"\b(yaw|tilt|heading|imu|gyro|pitch|roll|compass|orientation|accelerometer|level)\b", g):
         out["type"] = "imu"
-    elif re.search(r"\b(servo|servos|point|pointer|wave|waving|sweep|aim|arm)\b", g):
-        out["type"] = "wave" if re.search(r"\b(wave|waving|sweep)\b", g) else "servo"
+    elif re.search(r"\b(servo|servos|point|points|pointer|wave|waves|waving|sweep|sweeps|aim|arm|arms)\b", g):
+        out["type"] = "wave" if re.search(r"\b(wave|waves|waving|sweep|sweeps)\b", g) else "servo"
     elif re.search(r"\bmotors?\b", g) and not re.search(r"\b(robot|car|rover|vehicle|drive|driving)\b", g):
         out["type"] = "motor"
     elif re.search(r"\b(turn|turns|turning|rotate|rotates|pivot|spin around)\b", g):
@@ -167,7 +168,7 @@ def _phrase(p):
     if t == "car":
         return "build a robot car"
     if t == "servo":
-        return f"point to {p['angle']} degrees"
+        return f"point to {p['angle']} degrees" if p.get("angle_given") else "move a servo"
     if t == "wave":
         return "wave an arm"
     if t == "imu":
