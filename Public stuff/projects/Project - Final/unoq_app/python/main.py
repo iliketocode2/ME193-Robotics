@@ -254,6 +254,7 @@ def make_plan(command, cancel):
     3. the plan cache: the LLM's plan for a command it has seen before (~0 ms).
     4. the LLM (~18 s), whose good plans go into the cache.
     5. all the rules, only when the LLM server is off (or /planner rules)."""
+    asked = executor.take_question()      # did jim just ask "What is it?" (read once, whatever answers)
     plan, info = rules.plan(command, strict=True)
     try:
         steps = planner.validate(plan, FORBIDDEN_TOPICS)
@@ -263,7 +264,7 @@ def make_plan(command, cancel):
         pass
     # 2. intents: the everyday spoken commands, whole ("what am I holding?",
     #    "this is a ...", "run the right motor"), instantly instead of ~20 s.
-    plan = planner.intent_plan(command)
+    plan = planner.intent_plan(command, asked)
     if plan is not None:
         try:
             return planner.validate(plan, FORBIDDEN_TOPICS), "intent (instant)", {"ms": 0}
@@ -271,7 +272,7 @@ def make_plan(command, cancel):
             return [{"skill": "refuse", "reason": str(e)}], "intent (instant)", {"ms": 0}
     if mode == "llm":
         if llm.model:
-            plan_cache.use(f"{llm.model}|{llm.prompt_version}")
+            plan_cache.use(f"{llm.model}|{planner.prompt_tag(llm.prompt_version)}")
         cached = plan_cache.get(command) if plan_cache.tag else None
         if cached is not None:
             return cached, f"{llm.name} (cached)", {"ms": 0}
@@ -282,10 +283,10 @@ def make_plan(command, cancel):
                 plan, info = ask_llm(command, cancel)
                 steps = planner.validate(plan, FORBIDDEN_TOPICS)
                 model = llm.model     # read once: llm_watch can set it to None at any moment
-                if steps[0]["skill"] != "refuse" and model:
+                if steps[0]["skill"] != "refuse" and model and not info.get("guarded"):
                     # Only plans that ran into no refusal are remembered, so
                     # asking again after a "can't" gets a fresh try.
-                    plan_cache.use(f"{model}|{llm.prompt_version}")
+                    plan_cache.use(f"{model}|{planner.prompt_tag(llm.prompt_version)}")
                     plan_cache.put(command, steps)
                 return steps, llm.name, info
             except planner.PlanError as e:

@@ -84,7 +84,7 @@ check("validate: refuse wins over other steps",
 # --- schema is valid JSON schema-ish and lists every skill -------------------------
 check("schema skills", planner.SKILLS,
       ["show_text", "show_icon", "clear_display", "reset_yaw", "wait", "send_message",
-       "remember_part", "forget_part", "run_motor", "stop_motors", "set_servo", "build_plan", "refuse", "declare_servo"])
+       "remember_part", "forget_part", "run_motor", "stop_motors", "set_servo", "build_plan", "refuse", "declare_servo", "suggest_build"])
 
 
 # --- placeholder repair (v3) ---------------------------------------------------------
@@ -248,7 +248,7 @@ check("vision: sure -> names it with an article",
       ["That is an ESP32 board."])
 got = run_with(FakeVision({"sure": False, "label": "IMU board", "guesses": ["IMU board", "ESP32 board"]}), ask)
 check("vision: unsure -> asks with its two guesses instead of guessing",
-      got[0].startswith("I'm not sure. It looks like an IMU board or an ESP32 board. What is it?"), True)
+      got[0].startswith("I think it's an IMU board, or maybe an ESP32 board. What is it?"), True)
 check("vision: no camera -> says so",
       run_with(FakeVision(error=NoCamera("the phone camera is off (tap Camera in Jim Remote)")), ask),
       ["I can't read part: the phone camera is off (tap Camera in Jim Remote)."])
@@ -330,11 +330,10 @@ check("phone: last_look and known kept", (pv.last_look["label"], pv.known), ("se
 
 fp, pv = make_phone(look_answer(UNSURE))
 check("phone: unsure -> asks (no web)", run_with(pv, ask),
-      ["I'm not sure. It looks like an IMU board or an ESP32 board. What is it? "
-       "Tell me \"this is a ...\"."])
+      ["I think it's an IMU board, or maybe an ESP32 board. What is it?"])
 fp, pv = make_phone(look_answer(NOTHING))
 check("phone: nothing in view -> says so", run_with(pv, ask),
-      ["I'm not sure. I don't see a part. Hold it up to the phone camera, inside the square."])
+      ["I don't see a part. Hold it up to the phone camera, inside the square."])
 
 for err, said in [("camera_off", "the phone camera is off (tap Camera in Jim Remote)"),
                   ("model_loading", "the phone's vision model is still loading"),
@@ -418,15 +417,14 @@ check("phone: known_parts falls back to the last list", pv.known_parts(), ["serv
 fp, pv = make_phone(look_answer(UNSURE))
 web = FakeWeb("MPU-6050 breakout")
 check("phone+web: unsure -> question with the web's answer", run_with(pv, ask, web),
-      ["I'm not sure. It looks like an IMU board or an ESP32 board. A web search says it's an MPU-6050 "
-       "breakout. What is it? Tell me \"this is a ...\"."])
+      ["I think it's an IMU board, or maybe an ESP32 board. A web search says it's an MPU-6050 "
+       "breakout. What is it?"])
 check("phone+web: asked for a photo only if unsure, sent it on with the guesses",
       (fp.requests[0][1]["photo"], web.calls), ("if_unsure", [(JPEG, ("IMU board", "ESP32 board"))]))
 fp, pv = make_phone(look_answer(UNSURE))
 check("phone+web: lookup fails -> plain question",
       run_with(pv, ask, FakeWeb(error=LookupFailed("the web search timed out"))),
-      ["I'm not sure. It looks like an IMU board or an ESP32 board. What is it? "
-       "Tell me \"this is a ...\"."])
+      ["I think it's an IMU board, or maybe an ESP32 board. What is it?"])
 fp, pv = make_phone(look_answer(SURE))
 web = FakeWeb()
 check("phone+web: sure -> no lookup", (run_with(pv, ask, web), web.calls), (["That is a servo motor."], []))
@@ -453,7 +451,7 @@ if real_web is not None:
           ["I can't look it up: web lookup isn't set up on jim."])
     fp, pv = make_phone(look_answer(UNSURE))
     check("phone+real WebLookup without a key: no photo asked for", (run_with(pv, ask, real_web)[0][:31],
-          fp.requests[0][1]["photo"]), ("I'm not sure. It looks like an ", "no"))
+          fp.requests[0][1]["photo"]), ("I think it's an IMU board, or m", "no"))
 check("part_web: no web module", run_with(make_phone(look_answer(SURE))[1], look_up, None),
       ["I can't look it up: web lookup isn't set up on jim."])
 check("part_web: rate limited",
@@ -844,6 +842,99 @@ out, _ = run_hw(None, [{"skill": "build_plan", "goal": "a robot that waves"}])
 check("build_plan: plan JSON to the plan topic, summary said",
       (out[0][0], json.loads(out[0][1])["goal"], out[1][1]),
       ("ME193/q/will/plan", "a robot that waves", "To a robot that waves: here's how."))
+
+# --- phone log 3 (Dec 6, 20:45): every case, as said on the phone -------------------------
+def _rem(name):
+    return {"steps": [{"skill": "remember_part", "name": name}]}
+
+check("log3: 'used to power a 12 V DC motor' is a use, not a kind",
+      planner.intent_plan("Incorrect this is an H bridge it is used to power a 12 V DC motor"), _rem("H bridge"))
+check("log3: 'it is a motor driver' still adds the kind",
+      planner.intent_plan("This is a PMSTK maker Drive it is a motor driver"), _rem("PMSTK maker Drive motor driver"))
+check("log3: answer to 'What is it?' (asked) -> the more specific name",
+      planner.intent_plan("Is an Arduino that is in Arduino Uno Q", asked=True), _rem("Arduino Uno Q"))
+check("log3: same words when jim didn't ask -> not taught", planner.intent_plan("Is an Arduino that is in Arduino Uno Q"), None)
+check("asked: 'I don't know' is not a name", planner.intent_plan("I don't know", asked=True), None)
+check("asked: a question is still a question", planner.intent_plan("what is this", asked=True), _ID)
+check("asked: a command is still a command", planner.intent_plan("show a heart", asked=True), None)
+check("log3: false start 'I'm currently I am looking at a multimeter ...'",
+      planner.intent_plan("I'm currently I am looking at a multimeter it measures it measures voltage"), _rem("multimeter"))
+check("log3: 'what can I build with my parts' -> suggestions",
+      planner.intent_plan("What can I currently build with all of the parts that I have"),
+      {"steps": [{"skill": "suggest_build", "send": True}]})
+check("log3: two questions -> suggestion + a plan for the robot arm",
+      planner.intent_plan("What else can I build and if I was to build a robot arm how would I determine the waving behavior"),
+      {"steps": [{"skill": "suggest_build", "send": False}, {"skill": "build_plan", "goal": "a robot arm that waves"}]})
+check("log3: long 'your purpose as a robot builder ...' -> suggestions",
+      planner.intent_plan("Your purpose as a robot builder is to tell me what I can build you should be able to do more than report your own sensors"),
+      {"steps": [{"skill": "suggest_build", "send": True}]})
+check("help: 'what can you do'", planner.intent_plan("what can you do")["steps"][0]["message"], planner.HELP_TEXT)
+for said in ["this is a voltage divider that has 3.3 V and 5 V output", "Forget five bolts", "what am I looking at",
+             "how would I build a robot arm that waves?", "what is your yaw"]:
+    check(f"log3 regression: {said!r} unchanged", planner.intent_plan(said) is not None, True)
+check("log3 regression: the assignment command is still the strict rules'",
+      planner.intent_plan('Type "Hi" on the LED matrix and then send back on MQTT on topic fred message "I am done"'), None)
+
+_g = lambda m, c: planner.guard_echo({"steps": [{"skill": "send_message", "topic": "", "message": m}]}, c)[1]
+check("echo guard: LLM repeating the user's sentence",
+      _g("I am looking at a multimeter. It measures voltage.", "I'm currently I am looking at a multimeter it measures it measures voltage"), True)
+check("echo guard: LLM copying its examples", _g("You should hook up the motor driver I showed you.",
+                                                  "What can I currently build with all of the parts that I have"), True)
+check("echo guard leaves asked-for messages alone",
+      [_g("I am done", "spin the left wheel for 3 seconds then tell me when you're done"),
+       _g("My yaw is {yaw} degrees", "what is your yaw"),
+       _g("finished", 'Write "Yo" on the LED matrix and then send back on MQTT on topic alice message "finished"'),
+       _g("Hi Bob", "put 'Hi Bob' on the screen")], [False, False, False, False])
+check("prompt v5: no 'robot arm that waves' example left to copy",
+      any("robot arm" in u for u, _ in planner.FEW_SHOT_V5), False)
+check("prompt v5: the trivia refusal describes a builder",
+      [p["steps"][0]["reason"] for u, p in planner.FEW_SHOT_V5 if u == "how tall is the Eiffel Tower?"][0].startswith("I don't know trivia"), True)
+check("prompt v4 few-shots untouched by v5", [p["steps"][0]["reason"] for u, p in planner.FEW_SHOT_V4 if u == "how tall is the Eiffel Tower?"],
+      ["I don't know facts; I can only report my own sensors."])
+check("prompt tag changes with prompt text", planner.prompt_tag("v5") != planner.prompt_tag("v4") and planner.prompt_tag("v5").startswith("v5-"), True)
+
+# the executor: question state, suggestions, short wording
+ask_vis = FakeVision({"sure": False, "label": "IMU board", "guesses": ["IMU board", "ESP32 board"]})
+e3_out = []
+e3 = Executor(disp, FakeImu(None), lambda t, m: e3_out.append((t, m)), lambda: "fine", "r", ask_vis, None,
+              builder=__import__("build_plans"), plan_topic="ME193/q/will/plan")
+e3.run([{"skill": "send_message", "topic": "", "message": "That's {part}."}])
+check("unsure look: short question", e3_out[-1][1], "I think it's an IMU board, or maybe an ESP32 board. What is it?")
+check("unsure look: jim remembers it asked (once)", (e3.take_question(), e3.take_question()), (True, False))
+e3.asked_at = time.monotonic() - 120
+check("a question from 2 minutes ago doesn't count", e3.take_question(), False)
+e3._saw("12V dc motor"); e3._saw("PMSTK maker Drive motor driver")
+e3_out.clear()
+e3.run([{"skill": "suggest_build", "send": True}])
+check("suggest: plan sent to the phone, best build said",
+      ([t for t, _ in e3_out], e3_out[-1][1].startswith("The closest build with your parts is a motor that spins")),
+      (["ME193/q/will/plan", "r"], True))
+e3_out.clear()
+e3.run([{"skill": "suggest_build", "send": False}, {"skill": "build_plan", "goal": "a robot arm that waves"}])
+check("suggest + plan: one sentence of ideas, then the plan for the arm",
+      ([t for t, _ in e3_out], e3_out[0][1].count(". ") == 0), (["r", "ME193/q/will/plan", "r"], True))
+import build_plans as _bp  # noqa: E402
+check("suggest: no recognised parts -> asks to be shown parts, nothing sent",
+      (_bp.suggest([], {})["code"]["text"], _bp.suggest([], {})["summary"].startswith("I don't know your parts yet")), ("", True))
+check("suggest: only non-moving parts -> says so",
+      _bp.suggest(["voltage divider", "multimeter"], {})["summary"].startswith("I can't build anything that moves"), True)
+
+# review of the log-3 fixes: misfires it found
+for said, name in [("this is a 9 volt battery it powers the motor", "9 volt battery"),
+                   ("this is a switch it controls the LED", "switch"),
+                   ("That is wrong I am currently looking at an H bridge circuit board This Type of motor driver",
+                    "H bridge circuit board motor driver")]:
+    check(f"review: {said[:40]!r} -> {name!r} (a use isn't a kind)", planner.intent_plan(said), _rem(name))
+for said in ["I have no clue", "I already told you", "it's the same one as before"]:
+    check(f"review: answer {said!r} is not a name", planner.intent_plan(said, asked=True), None)
+for said, name in [("maybe a sensor", "sensor"), ("I think it's a resistor", "resistor"),
+                   ("a battery pack used for a motor", "battery pack"), ("an Arduino which is an Arduino Nano", "Arduino Nano")]:
+    check(f"review: answer {said!r} -> {name!r}", planner.intent_plan(said, asked=True), _rem(name))
+for said in ["what can I build and turn the servo to 45", "how can I make a robot car and set the servo to 90",
+             "how do I wire the servo to pin 9 and turn it to 90 degrees"]:
+    check(f"review: {said!r} has a second instruction -> LLM", planner.intent_plan(said), None)
+check("review: lone servo -> the waving arm first",
+      _bp.suggest(["servo"], {})["summary"].startswith("With your servo you can build a robot arm that waves"), True)
 
 # --- matrix ---------------------------------------------------------------------------
 check("matrix: 'Hi' fits without scrolling", matrix.TextScene("Hi").scrolls, False)

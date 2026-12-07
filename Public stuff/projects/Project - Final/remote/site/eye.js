@@ -145,20 +145,29 @@ export function rankParts(emb, labels, web = null) {
 // labels = {parts:[...], reject:[...], emb:[Float32Array per part, then per reject]}
 // rows   = [{label, emb}] taught photos. emb is unit length.
 // web    = decodeWeb(...) or null
-export function identify(emb, labels, rows, web = null) {
-  const nothing = score => ({ sure: false, label: "", guesses: [], how: "nothing", score: r3(score) });
-  if (!Number.isFinite(dot(emb, emb))) return nothing(0);
-  // 1. parts you taught (best photo per label; "My servo" and "my servo" are one label)
+// Taught parts ranked by their best photo: [[label as taught, best sim], ...], best first.
+// "My servo" and "my servo" are one label.
+export function taughtRank(emb, rows) {
   const best = new Map();                    // lowercase -> [label as taught, best sim]
   for (const r of rows) {
     const s = dot(r.emb, emb), k = r.label.toLowerCase();
     if (Number.isFinite(s) && !(best.has(k) && best.get(k)[1] >= s)) best.set(k, [r.label, s]);
   }
-  const ranked = [...best.values()].sort((a, b) => b[1] - a[1]);
-  const taught = ranked[0] || null;
-  const gap = ranked.length > 1 ? taught[1] - ranked[1][1] : 1;
+  return [...best.values()].sort((a, b) => b[1] - a[1]);
+}
+
+export function identify(emb, labels, rows, web = null) {
+  const nothing = score => ({ sure: false, label: "", guesses: [], how: "nothing", score: r3(score) });
+  if (!Number.isFinite(dot(emb, emb))) return nothing(0);
+  // 1. parts you taught
+  const ranked = taughtRank(emb, rows);
+  const taught = ranked[0] || null, second = ranked[1] || null;
+  const gap = second ? taught[1] - second[1] : 1;
   if (taught && taught[1] >= MEMORY_SURE && gap >= MEMORY_GAP)
     return { sure: true, label: taught[0], guesses: [taught[0]], how: "taught", score: r3(taught[1]) };
+  // two taught parts both likely and close together: ask between them, not a by-name part
+  if (second && taught[1] >= MEMORY_MAYBE && second[1] >= MEMORY_MAYBE && gap < MEMORY_GAP)
+    return { sure: false, label: taught[0], guesses: [taught[0], second[0]], how: "taught", score: r3(taught[1]) };
   const maybe = taught && taught[1] >= MEMORY_MAYBE ? taught : null;
 
   // 2. parts by name, and things that aren't parts (by name only: see WEB_WEIGHT)
@@ -565,9 +574,12 @@ async function run(job) {
     const e = await embedFrame();
     const r = identify(e, S.labels, S.rows, S.web);
     S.lastLook = { emb: e, t: Date.now() };
-    const taughtTop = S.rows.length ? Math.max(...S.rows.map(row => dot(row.emb, e))).toFixed(3) : "-";
+    const tr = taughtRank(e, S.rows);
+    const taughtTop = !tr.length ? "taught -"
+      : "taught " + tr.slice(0, 2).map(([l, s]) => `${l} ${s.toFixed(3)}`).join(", ")
+        + (tr.length > 1 ? ` (gap ${(tr[0][1] - tr[1][1]).toFixed(3)})` : "");
     log(`look: ${r.how} ${r.sure ? "sure" : "unsure"} ${r.label || "-"} (${r.score}) [${r.guesses.join(", ")}]`
-        + ` | best taught ${taughtTop} | by name ` + rankParts(e, S.labels, S.web).slice(0, 3)
+        + ` | ${taughtTop} | by name ` + rankParts(e, S.labels, S.web).slice(0, 3)
           .map(([sc, i]) => `${S.labels.parts[i]} ${sc.toFixed(3)}`).join(", "));
     const out = { ok: true, err: null, ...r };
     if (req.photo === "yes" || (req.photo === "if_unsure" && !r.sure)) {

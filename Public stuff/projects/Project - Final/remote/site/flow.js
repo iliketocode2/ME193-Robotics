@@ -54,6 +54,8 @@ export function splitSentences(text, max = 180) {
 }
 
 const defaults = () => ({
+  thinkMs: 2500,        // "Let me think." only if jim hasn't answered by then (instant answers
+                        // came 0.9-2 s after the command in the Dec 6 log; the filler was noise)
   stillMs: 12000,       // "Still working on it."
   timeoutMs: 45000,     // stop waiting for a command
   slashMs: 12000,       // stop waiting for an answer to /stop or /status
@@ -104,11 +106,14 @@ export class Flow {
     this.pending = e;
     O.add("you", text);
     O.publish(text, () => { e.sent = true; O.onChange(); });
-    this.say(busy ? "okay" : "thinking", { tag: e.id, filler: true });
-    e.timers.push(this.timer(() => {
+    if (busy) this.say("okay", { tag: e.id, filler: true });       // replacing a running command: say so now
+    e.thinkTimer = this.timer(() => {
+      if (this.pending === e && !e.heard) this.say("thinking", { tag: e.id, filler: true });
+    }, O.thinkMs);
+    e.stillTimer = this.timer(() => {
       if (this.pending === e && !e.heard) { e.still = true; this.say("still", { tag: e.id, filler: true }); O.onChange(); }
-    }, O.stillMs));
-    e.timers.push(this.timer(() => this.expire(e), O.timeoutMs));
+    }, O.stillMs);
+    e.timers.push(e.thinkTimer, e.stillTimer, this.timer(() => this.expire(e), O.timeoutMs));
     e.forget = this.timer(() => this.remove(e), O.forgetMs);
     O.onChange();
     return e;
@@ -184,7 +189,7 @@ export class Flow {
     this.o.add("jim", text);
     if (head) {
       head.heard = true;
-      this.untimer(head.timers.shift());            // the "still working" timer
+      this.untimer(head.thinkTimer, head.stillTimer);   // no filler after an answer (the timeout stays)
       this.o.speak(text, { tag: head.id });
     } else {
       this.o.speak(text, {});                        // not ours (e.g. "queue full"): say it

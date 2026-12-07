@@ -123,6 +123,46 @@ ok(`the web photos don't change "nothing there", nor its score`);
   ok(`a "maybe" taught part (similarity ${s.toFixed(2)}) goes first and makes it a question`);
 }
 
+// Two or more taught parts: taught photos built at exact similarities to one frame q.
+{
+  const q = web.emb[10];
+  const perp = (v, ...against) => {
+    let x = Float32Array.from(v);
+    for (const a of against) { const d = E.dot(x, a); x = x.map((y, i) => y - d * a[i]); }
+    return E.unit(x);
+  };
+  const w1 = perp(web.emb[100], q), w2 = perp(web.emb[200], q, w1), w3 = perp(web.emb[250], q, w1, w2);
+  const at = (s, w) => E.unit(q.map((x, i) => s * x + Math.sqrt(1 - s * s) * w[i]));
+  const near = (a, b) => Math.abs(a - b) < 1e-4;
+
+  const tr = E.taughtRank(q, [{ label: "Servo", emb: at(0.80, w1) }, { label: "servo", emb: at(0.84, w2) },
+                               { label: "Gear", emb: at(0.70, w3) }]);
+  assert.equal(tr.length, 2); assert.equal(tr[0][0], "servo"); assert.ok(near(tr[0][1], 0.84));
+  assert.equal(tr[1][0], "Gear"); assert.ok(near(tr[1][1], 0.70));
+  ok("taughtRank: best photo per case-insensitive label, best first");
+
+  const pair = E.identify(q, labels, [{ label: "red gear", emb: at(0.84, w1) }, { label: "blue gear", emb: at(0.83, w2) }], web);
+  assert.equal(pair.how, "taught"); assert.equal(pair.sure, false); assert.equal(pair.label, "red gear");
+  assert.deepEqual(pair.guesses, ["red gear", "blue gear"]); assert.equal(pair.score, 0.84);
+  const low = E.identify(q, labels, [{ label: "red gear", emb: at(0.78, w1) }, { label: "blue gear", emb: at(0.77, w2) }], web);
+  assert.equal(low.sure, false); assert.deepEqual(low.guesses, ["red gear", "blue gear"]);
+  ok("two close taught parts (0.84/0.83 and 0.78/0.77): unsure, asks between the two taught labels");
+
+  const clear = E.identify(q, labels, [{ label: "red gear", emb: at(0.90, w1) }, { label: "blue gear", emb: at(0.80, w2) }], web);
+  assert.equal(clear.how, "taught"); assert.equal(clear.sure, true);
+  assert.equal(clear.label, "red gear"); assert.deepEqual(clear.guesses, ["red gear"]);
+  ok("a clear taught winner (0.90 vs 0.80): sure");
+
+  const one = E.identify(q, labels, [{ label: "red gear", emb: at(0.85, w1) }], web);
+  assert.equal(one.how, "taught"); assert.equal(one.sure, true); assert.equal(one.label, "red gear");
+  ok("a single taught part above MEMORY_SURE: sure");
+
+  const behind = E.identify(q, labels, [{ label: "red gear", emb: at(0.80, w1) }, { label: "blue gear", emb: at(0.60, w2) }], web);
+  assert.equal(behind.how, "by name"); assert.equal(behind.sure, false); assert.equal(behind.guesses[0], "red gear");
+  assert.ok(labels.parts.includes(behind.guesses[1]));
+  ok("one 'maybe' taught part with the other far behind: still taught first, by-name part second");
+}
+
 // "Sure" uses the wider margin when web examples are on.
 {
   let checked = 0;

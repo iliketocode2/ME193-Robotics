@@ -17,6 +17,7 @@ Standard library only, so llm/bench/run_bench.py imports this exact file and
 benchmarks what the app really runs.
 """
 
+import hashlib
 import http.client
 import json
 import os
@@ -107,7 +108,7 @@ SKILLS = [s["properties"]["skill"]["const"]
           for s in PLAN_SCHEMAS["v5"]["properties"]["steps"]["items"]["anyOf"]]
 # declare_servo comes only from a rule ("the servo is on pin 9"): a servo can't be
 # detected electrically, so the user says where it is. Not in the LLM's grammar.
-SKILLS = SKILLS + ["declare_servo"]
+SKILLS = SKILLS + ["declare_servo", "suggest_build"]   # suggest_build: rule-only too
 SERVO_PINS = range(2, 14)
 MAX_MOTOR_S = 30
 MAX_GOAL = 80
@@ -204,7 +205,7 @@ FEW_SHOT_V4 = FEW_SHOT_V2 + [
 # pin) and can explain how to build something from the parts it has seen. The
 # v1 few-shot "spin the left wheel twice" -> refuse is gone: that is now a job
 # for run_motor, which builds a plan instead when the motor isn't connected.
-SYSTEM_PROMPT_V5 = f"""You plan commands for "jim", an Arduino UNO Q robot. Turn the user's command into a JSON plan using ONLY these skills:
+SYSTEM_PROMPT_V5 = f"""You plan commands for "jim", a robot builder on an Arduino UNO Q: it identifies parts held up to its camera, learns them, and explains how to build things from them. Turn the user's command into a JSON plan using ONLY these skills:
 - show_text {{text}}: show text on the 8x13 LED matrix. Short text stays still, long text scrolls.
 - show_icon {{icon}}: show a picture. icon is one of: {", ".join(ICONS)}.
 - clear_display {{}}: turn the LED matrix off.
@@ -225,14 +226,27 @@ Rules:
 1. If any part of the command needs something jim does not have, or asks a question that none of the live values answer, use refuse alone.
 2. Answer questions only with send_message and the matching live value. Never use one value in place of another and never answer from memory.
 3. Copy the user's exact words for text, messages and part names, and keep the order the user asked for.
-4. Only send a message when the user asks a question or asks to be told something. If the user asks to be told that you are done or finished, the message is "I am done". Do not add "I am done" unless asked."""
+4. Only send a message when the user asks a question or asks to be told something. If the user asks to be told that you are done or finished, the message is "I am done". Do not add "I am done" unless asked.
+5. Questions about building, wiring or what to make use build_plan with the user's goal in their words; never answer them with send_message.
+6. Never send the user's own sentence back as a message."""
 
-FEW_SHOT_V5 = [ex for ex in FEW_SHOT_V4 if ex[0] != "spin the left wheel twice"] + [
+# Built from new tuples (never mutating the v4 objects: the v4 hash test guards them).
+# Log 3: "what can I build?" was answered "a robot arm that waves" (copied from the old
+# example), and builder questions got v2's "I don't know facts; I can only report my own
+# sensors", which no longer describes jim.
+_V5_REPLACE = {
+    "how tall is the Eiffel Tower?":
+        ("how tall is the Eiffel Tower?",
+         {"steps": [{"skill": "refuse", "reason": "I don't know trivia. I'm a robot builder: show me a part, or ask what you can build."}]}),
+}
+FEW_SHOT_V5 = [_V5_REPLACE.get(u, (u, p)) for u, p in FEW_SHOT_V4 if u != "spin the left wheel twice"] + [
     ("spin the left wheel for 3 seconds then tell me when you're done",
      {"steps": [{"skill": "run_motor", "motor": "left", "speed": 50, "seconds": 3},
                 {"skill": "send_message", "topic": "", "message": "I am done"}]}),
-    ("how would I build a robot arm that waves?",
-     {"steps": [{"skill": "build_plan", "goal": "a robot arm that waves"}]}),
+    ("how do I hook up the motor driver I showed you?",
+     {"steps": [{"skill": "build_plan", "goal": "hook up the motor driver I showed you"}]}),
+    ("my brother likes robots",
+     {"steps": [{"skill": "refuse", "reason": "I didn't understand that. Show me a part and say \"this is a ...\", or ask what you can build."}]}),
 ]
 
 # v3 = v2's prompt with the looser icon grammar and repair_placeholders().
@@ -294,6 +308,56 @@ def chat_messages(command, version=PROMPT_VERSION):
         messages.append({"role": "assistant", "content": json.dumps(plan)})
     messages.append({"role": "user", "content": command})
     return messages
+
+
+def prompt_tag(version=PROMPT_VERSION):
+    """Version plus a hash of the prompt text and grammar: editing a prompt's words
+    (not just bumping its name) starts a fresh plan cache."""
+    h = hashlib.sha256((json.dumps(chat_messages("", version)) + json.dumps(PLAN_SCHEMAS[version])).encode())
+    return f"{version}-{h.hexdigest()[:10]}"
+
+
+_ASKS_TO_SAY = re.compile(r"\b(?:say|tell|send|reply|respond|answer|message|publish|type|write|show|display|print|put|"
+                          r"topic|let\s+me\s+know)\b", re.I)
+_STOPWORDS = set("""a an the i you me my your is am are was were be it its it's this that these those and or but to of
+in on at for with as by from so do does did not no yes please jim hey hi ok okay just what how can could would will
+done now then""".split())
+
+
+def _content(text):
+    return [w for w in re.findall(r"[a-z0-9']+", text.lower()) if w not in _STOPWORDS]
+
+
+def guard_echo(plan, command, version=PROMPT_VERSION):
+    """The LLM sometimes answers with the user's own words ("I am looking at a multimeter.
+    It measures voltage.") or with words from its examples ("You can build a robot arm that
+    waves."). If the user didn't ask jim to say/send/type something, that's "I didn't
+    understand". Returns (plan, guarded)."""
+    if not isinstance(plan, dict) or not isinstance(plan.get("steps"), list):
+        return plan, False
+    # quoted text ('"Hi"', "'Hi'") means the user dictated words; an apostrophe ("I'm") doesn't
+    if _ASKS_TO_SAY.search(command) or re.search(r"[\"“”]|(?:^|\s)['‘][^'’]+['’](?:\s|$|[.,!?])", command):
+        return plan, False
+    said = set(_content(command))
+    examples = set(_content(" ".join(u + " " + json.dumps(p) for u, p in PROMPTS[version][1])))
+    for step in plan["steps"]:
+        if not isinstance(step, dict) or step.get("skill") != "send_message":
+            continue
+        msg = str(step.get("message", ""))
+        if _PLACEHOLDER_RE.search(msg):
+            continue
+        words = _content(msg)
+        echo = len(words) >= 3 and all(w in said for w in words)
+        parrot = sum(1 for w in set(words) if w not in said and w in examples) >= 2
+        if echo or parrot:
+            short = " ".join(command.split())[:60]
+            return {"steps": [{"skill": "send_message", "topic": "", "message":
+                               f"I didn't understand \"{short}\". Try \"what is this?\", \"this is a ...\", "
+                               f"or \"what can I build?\"."}]}, True
+    return plan, False
+
+
+_PLACEHOLDER_RE = re.compile(r"\{\w+\}")
 
 
 # --- validation --------------------------------------------------------------
@@ -379,6 +443,8 @@ def validate(plan, forbidden_topics=()):
             if not 0 <= angle <= 180:
                 raise PlanError(f"the servo turns from 0 to 180 degrees, not {angle}")
             step["angle"] = angle
+        elif skill == "suggest_build":
+            step["send"] = bool(raw.get("send", True))
         elif skill == "declare_servo":
             try:
                 pin = int(raw.get("pin"))
@@ -559,7 +625,10 @@ def _core(command):
 _COMPOUND = re.compile(r",|;|\b(?:then|also|remember|show|tell|send|type|write|display|wait|run|spin)\b", re.I)
 # Speech has no punctuation: "a PMSTK maker drive it is a motor driver", "an H bridge
 # circuit board this type of motor driver". The name ends where a new clause starts.
-_CLAUSE = re.compile(r"\s+(?:it\s+is|it's|it|this\s+is|this|which\s+is|which|that\s+is|that's|that|basically|like|kind\s+of|sort\s+of)\s+", re.I)
+_CLAUSE = re.compile(r"\s+(it\s+is|it's|it|this\s+is|this|which\s+is|which|that\s+is|that's|that|basically|like|kind\s+of|sort\s+of)\s+", re.I)
+# Splits that say what the part IS ("it is a ...", "kind of ..."); after a bare "it"/"this"
+# the rest says what it DOES ("it powers the motor") unless it's "this type of ...".
+_COPULA = re.compile(r"^(?:it\s+is|it's|this\s+is|which\s+is|that\s+is|that's|basically|kind\s+of|sort\s+of)$", re.I)
 _KINDS = ("motor driver", "servo", "stepper", "dc motor", "motor", "sensor", "battery", "breadboard", "resistor",
           "board", "cable", "wire", "led", "switch", "button", "camera", "wheel", "gear")
 
@@ -574,15 +643,31 @@ def _name(raw, need_article=False):
     left to the LLM."""
     if need_article and not re.match(r"^\s*(?:a|an|my|the|some|two|three|four|five|six|\d+)\s+\S", raw, re.I):
         return None
-    head, *rest = _CLAUSE.split(raw.strip(), maxsplit=1)
+    raw = raw.strip()
+    m = _CLAUSE.search(raw)
+    head, sep, rest = (raw[:m.start()], m.group(1), [raw[m.end():]]) if m else (raw, "", [])
     if _COMPOUND.search(head) or (rest and (
             re.match(r"(?:and\s+)?(?:then|show|tell|send|type|write|display|wait|run|spin|remember)\b(?!\s+of\b)", rest[0], re.I)
             or re.search(r"\b(?:then|show|tell|send|write|display|wait|remember)\b", rest[0], re.I))):
         return None
-    if rest:      # "... it is a motor driver": keep what kind of part it is, if that's new
-        kind = next((k for k in _KINDS if re.search(r"\b" + k + r"s?\b", rest[0], re.I)), None)
-        if kind and not re.search(r"\b" + kind + r"s?\b", head, re.I):
-            head = f"{head} {kind}"
+    if rest:
+        tail = re.sub(r"^(?:(?:a|an|in|the|actually|basically)\s+)+", "", rest[0].strip(), flags=re.I)
+        head_words = [w for w in re.findall(r"[a-z0-9]+", head.lower()) if w not in ("a", "an", "the", "my")]
+        tail_words = re.findall(r"[a-z0-9]+", tail.lower())
+        if head_words and all(w in tail_words for w in head_words) and len(tail.split()) <= 6:
+            # "an Arduino that is an Arduino Uno Q": the second, more specific name
+            head = tail
+        else:
+            # "... it is a motor driver" / "this type of motor driver": keep what KIND of part it
+            # is. Not a use: "it is used to power a 12 V DC motor" made "H bridge dc motor" (log 3).
+            # "it powers the motor", "it controls the LED": a use, never a kind (review, log 3)
+            if _COPULA.match(sep):
+                pattern = r"^(?:(?:basically|just|actually|also)\s+)?(?:(?:a|an|the|one)\s+)?(?:(?:type|kind|sort)\s+of\s+(?:an?\s+)?)?(?:[\w-]+\s+){0,2}"
+            else:
+                pattern = r"^(?:(?:a|an|one)\s+)?(?:type|kind|sort)\s+of\s+(?:an?\s+)?(?:[\w-]+\s+){0,1}"
+            kind = next((k for k in _KINDS if re.match(pattern + k + r"s?$", rest[0].strip(), re.I)), None)
+            if kind and not re.search(r"\b" + kind + r"s?\b", head, re.I):
+                head = f"{head} {kind}"
         raw = head
     name = raw.strip().strip("\"'“”.!?,").strip()
     name = re.sub(r"^(?:a|an|the|my|this|one|some)\s+", "", name, flags=re.I).strip()
@@ -591,6 +676,8 @@ def _name(raw, need_article=False):
         return None
     if len(words) == 1 and words[0].lower() in _NOT_NAMES:
         return None
+    if re.search(r"\b(?:same|before|again|other\s+one|wrong\s+one|last\s+one)\b", name, re.I):
+        return None          # "it's the same one as before": a reference, not a name
     return name
 
 
@@ -670,11 +757,13 @@ def is_stop(command):
 _ID_CUE = re.compile(
     r"\bwhat\s+(?:am\s+i|i'?m)\s+(?:\w+\s+)?(?:looking\s+at|holding|showing)|\bam\s+i\s+(?:\w+\s+)?(?:looking\s+at|holding)"
     r"|\bwhat(?:'s|\s+is)\s+(?:this|that|it)\b|\bwhat\s+(?:object|item|thing|part|component)\b"
-    r"|\bwhat\s+do\s+i\s+have\b|\bidentify\b|\brecogni[sz]e\s+(?:this|it|that)\b|\bdo\s+you\s+(?:know|see)\s+what\b", re.I)
+    r"|\bwhat\s+do\s+i\s+have\b|\bidentify\b|\brecogni[sz]e\s+(?:this|it|that)\b|\bdo\s+you\s+(?:know|see)\s+what\b"
+    r"|\bwhat\s+(?:this|that)\s+(?:\w+\s+)?is\b|^(?:what|how)\s+about$", re.I)
 _NOT_ID = re.compile(
     r"\b(?:show|type|write|display|send|wait|run|spin|motor|servo|build|wire|remember|forget|yaw|pitch|roll|"
     r"temperature|time|date|matrix|screen|topic|message|done|finished|look\s+it\s+up|google|search)\b"
-    r"|\b(?:this|it|that)(?:'s|\s+is)\s+(?:a|an|my)\b|\bi'?m\s+(?:holding|looking\s+at)\s+(?:a|an|my)\b", re.I)
+    r"|\b(?:this|it|that)(?:'s|\s+is)\s+(?:a|an|my)\b|\bi'?m\s+(?:\w+\s+)?(?:holding|looking\s+at)\s+(?:a|an|my)\b"
+    r"|\bi\s+am\s+(?:\w+\s+)?(?:holding|looking\s+at)\s+(?:a|an|my)\b", re.I)
 _GREETING = re.compile(r"^(?:how\s+are\s+you(?:\s+doing)?|how's\s+it\s+going|what's\s+up|good\s+(?:morning|afternoon|evening)|"
                        r"hello|hey|hi|yo|sup)$", re.I)
 _THANKS = re.compile(r"^(?:thanks?(?:\s+you)?(?:\s+so\s+much)?|thank\s+you(?:\s+so\s+much)?|cool\s+thanks|great\s+thanks|nice)$", re.I)
@@ -682,12 +771,43 @@ _FILLER_WORDS = set("""yeah yes no nope ok okay right now sure um uh hmm cool gr
 huh oh what wait actually just like hello hey hi jim please""".split())
 
 
+# "What can I build with my parts?" -> suggestions from the inventory (build_plans.suggest).
+_SUGGEST = re.compile(
+    r"\bwhat\s+(?:else\s+)?(?:can|could|should)\s+(?:i|we)\s+(?:\w+\s+)?(?:build|make)\b(?!\s+(?:a|an|the|my)\s)"
+    r"|\bwhat\s+(?:else\s+)?(?:i|we)\s+(?:can|could)\s+(?:\w+\s+)?(?:build|make)\b"
+    r"|\bwhat\s+can\s+(?:i|we)\s+do\s+with\s+(?:these|my|the|all|this)\b"
+    r"|\b(?:give\s+me|suggest)\s+(?:an?\s+|some\s+)?(?:idea|project|build)", re.I)
+# "if I was to build a robot arm how would I ..." anywhere in a sentence.
+_BUILD_ANY = re.compile(
+    r"\b(?:if\s+i\s+(?:was|were)\s+to|how\s+(?:do|would|can|could|should)\s+(?:i|we))\s+(?:build|make|wire)\s+"
+    r"(?P<goal>(?:a|an|the|my)\s+[\w\s-]{2,40}?)(?=\s+(?:how|and|so|with)\b|$)", re.I)
+_BUILD_VERBS = [(r"\bwav(?:e|es|ing)\b", "that waves"), (r"\bdriv", "that drives"), (r"\bturn", "that turns"),
+                (r"\bpoint", "that points")]
+_TWO_THINGS = re.compile(r"\b(?:show|type|write|display|send|wait|run|spin|matrix|topic|message|then|beep)\b|\btell\s+me\s+when\b"
+                         r"|\band\s+(?:then\s+)?(?:\w+\s+)?(?:turn|set|spin|run|move|clear|stop|reset)\b", re.I)
+_HELP = re.compile(r"\bwhat\s+(?:can|do)\s+you\s+do\b|\bwhat\s+are\s+you\s+(?:for|able)|\byour\s+(?:purpose|job)\b"
+                   r"|\byou\s+should\s+be\s+able\b|^help$|^help\s+me$|\bhow\s+do\s+you\s+work\b|\bwhat\s+can\s+i\s+ask\b", re.I)
+HELP_TEXT = ("I'm a robot builder. Show me a part and ask what it is, teach me with \"this is a ...\", "
+             "or ask what you can build with your parts.")
+# After jim asked "What is it?": a short answer is the part's name ("an Arduino Uno Q").
+_ANSWER = re.compile(r"^(?:(?:yes|yeah|well|so|um+|uh+|it'?s|it\s+is|this\s+is|that'?s|is|was|its)\s+)*"
+                     r"(?:(?:a|an|the|my)\s+)?(?P<name>.+)$", re.I)
+_NOT_ANSWER = re.compile(r"\b(?:don'?t|not|no|idea|know|sure|never\s*mind|nevermind|clue|told|same|before|forgot|again|"
+                         r"already|remember|wrong|guess\s+again)\b", re.I)
+_HEDGE = re.compile(r"^(?:(?:maybe|probably|perhaps|i\s+think|i\s+guess|i\s+believe|pretty\s+sure)\s+)+"
+                    r"(?:(?:it'?s|it\s+is|that'?s|that\s+is|this\s+is)\s+)?", re.I)
+_QUESTION_OR_VERB = re.compile(r"^(?:what|why|how|who|where|when|which|can|could|would|should|do|does|did|are|is\s+it|"
+                               r"show|type|write|display|send|wait|run|spin|tell|stop|forget|remember|reset|turn|set)\b", re.I)
+_FALSE_START = re.compile(r"^(?:(?:i'?m|i\s+am|i|it'?s|this\s+is|currently|so|um+|uh+|like|actually|well|okay|now)\s+){1,4}"
+                          r"(?=(?:i'?m|i\s+am|this|it|that)\b)", re.I)
+
+
 def _small_talk(command, t):
     """Greetings, thanks and stray words ("yeah right now"): answered at once instead of
     ~20 s of the LLM deciding it can't help."""
     words = re.findall(r"[a-z']+", command.lower())
-    if not t and words:                  # nothing left after "hey jim, please": a greeting
-        t = "hi"
+    if (not t and words) or (words and all(w in ("hi", "hello", "hey", "yo", "jim", "there") for w in words)):
+        t = "hi"                         # "hey jim", "hi there": a greeting
     if _GREETING.match(t):
         return "Hi! I'm good. Show me a part and ask what it is, or ask me how to build something."
     if _THANKS.match(t):
@@ -697,14 +817,17 @@ def _small_talk(command, t):
     return None
 
 
-def intent_plan(command):
+def intent_plan(command, asked=False):
     """An instant plan for a whole everyday command, or None (then the plan
-    cache or the LLM decides). Returns {"steps": [...]} like the planners."""
+    cache or the LLM decides). Returns {"steps": [...]} like the planners.
+
+    asked: jim asked "What is it?" less than a minute ago (Executor.take_question),
+    so a short answer like "an Arduino Uno Q" is the part's name."""
     t = _core(command)
     talk = _small_talk(command, t)
     if talk:
         return {"steps": [{"skill": "send_message", "topic": "", "message": talk}]}
-    if not t or len(t) > 120:
+    if not t or len(t) > 200:          # long spoken questions ("your purpose as a robot builder ...")
         return None
     if _ID_Q.match(t) or (_ID_CUE.search(t) and not _NOT_ID.search(t) and len(t.split()) <= 12):
         return {"steps": [{"skill": "send_message", "topic": "", "message": "That's {part}."}]}
@@ -733,12 +856,31 @@ def intent_plan(command):
         return {"steps": [_motor_step(m)]}
     m = _BUILD.match(t)
     if m:
-        goal = m.group("goal").strip()
+        goal = re.sub(r"^up\s+", "", m.group("goal").strip())     # "how would I wire up the servo"
         # "... and then tell me when done": a second instruction is the LLM's job
-        if goal and not re.search(r",|;|\b(?:then|tell\s+me|send|show|type|write|wait)\b|\band\s+(?:then\s+)?(?:tell|send|show|let)\b", goal):
+        if goal and not re.search(r",|;|\b(?:then|tell\s+me|send|show|type|write|wait)\b"
+                                  r"|\band\s+(?:then\s+)?(?:\w+\s+)?(?:tell|send|show|let|turn|set|spin|run|move|clear|stop)\b", goal):
             return {"steps": [{"skill": "build_plan", "goal": goal}]}
+    if not _TWO_THINGS.search(t):
+        sug = _SUGGEST.search(t)
+        b = _BUILD_ANY.search(t)
+        if b:
+            goal = b.group("goal").strip()
+            for rx, add in _BUILD_VERBS:
+                if re.search(rx, t) and not re.search(rx, goal):
+                    goal = f"{goal} {add}"
+                    break
+        if sug and b:
+            return {"steps": [{"skill": "suggest_build", "send": False}, {"skill": "build_plan", "goal": goal}]}
+        if sug:
+            return {"steps": [{"skill": "suggest_build", "send": True}]}
+        if b:
+            return {"steps": [{"skill": "build_plan", "goal": goal}]}
+        if _HELP.search(t):
+            return {"steps": [{"skill": "send_message", "topic": "", "message": HELP_TEXT}]}
     # Teaching and forgetting take the name from the ORIGINAL words (case kept: "HC-SR04").
     orig = " ".join(command.replace("’", "'").split()).strip().strip(".!?,;: ")
+    orig = re.sub(r"\b((?:\w+\s+){0,3}\w+)\s+\1\b", r"\1", orig, flags=re.I)   # "it measures it measures"
     for _ in range(3):
         orig = _TAIL.sub("", _LEAD.sub("", orig).strip()).strip().strip(".!?,;: ")
     m = _FORGET.match(orig)
@@ -746,11 +888,24 @@ def intent_plan(command):
         name = _name(m.group("name"))
         if name and name.lower() not in ("it", "that", "this", "everything", "all", "about it"):
             return {"steps": [{"skill": "forget_part", "name": name}]}
-    for rx, need_article in ((_TEACH_AS, False), (_TEACH, True)):
-        m = rx.match(orig)
+    # "I'm currently I am looking at a multimeter": try again without the false start
+    for text in dict.fromkeys([orig, _FALSE_START.sub("", orig)]):
+        for rx, need_article in ((_TEACH_AS, False), (_TEACH, True)):
+            m = rx.match(text)
+            if m:
+                name = _name(m.group("name"), need_article)
+                if name:
+                    return {"steps": [{"skill": "remember_part", "name": name}]}
+    answer = _HEDGE.sub("", orig)        # "maybe a sensor", "I think it's a resistor"
+    if (asked and not _NOT_ANSWER.search(answer) and not _QUESTION_OR_VERB.match(answer)
+            and not re.match(r"^i\s+\w+", answer, re.I)):      # "I have no clue", "I already told you"
+        m = _ANSWER.match(answer)
         if m:
-            name = _name(m.group("name"), need_article)
-            if name:
+            # "a battery pack used for a motor": the name ends before what it's for
+            # ("that is ..." / "which is ..." stay: _name() picks the more specific name from them)
+            raw_name = re.split(r"\s+(?:used|for|to|with|from)\s+", m.group("name"), maxsplit=1, flags=re.I)[0]
+            name = _name(raw_name)
+            if name and len(name.split()) <= 6 and not _QUESTION_OR_VERB.match(name):
                 return {"steps": [{"skill": "remember_part", "name": name}]}
     return None
 
@@ -946,6 +1101,8 @@ class LLMPlanner:
             plan = repair_placeholders(plan, command, PROMPT_PLACEHOLDERS[self.prompt_version])
         if self.prompt_version in ("v4", "v5"):
             check_names_grounded(plan, command)
+        if self.prompt_version == "v5":
+            plan, info["guarded"] = guard_echo(plan, command, self.prompt_version)
         return plan, info
 
 

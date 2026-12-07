@@ -689,13 +689,8 @@ def _is_ready(p, inv):
     return False
 
 
-def make_plan(goal, inventory, hardware):
-    """Goal text + part names + HardwareHub.motors() -> PLAN dict. Pure and deterministic."""
-    goal = (goal or "").strip()
-    inv = Inventory(inventory, hardware)
-    p = parse_goal(goal)
-    if p["type"] == "unknown":
-        return design_unknown(goal, inv)
+def _best(goal, p, inv):
+    """The best design for a parsed goal: (score, plan, key). Lower score is better."""
     best = None
     for rank, key in enumerate(CANDIDATES[p["type"]]):
         plan = DESIGNS[key](goal, p, inv)
@@ -707,6 +702,17 @@ def make_plan(goal, inventory, hardware):
         score = (core_have == 0, core_need, rank, len(plan["need"]) - core_need)
         if best is None or score < best[0]:
             best = (score, plan, key)
+    return best
+
+
+def make_plan(goal, inventory, hardware):
+    """Goal text + part names + HardwareHub.motors() -> PLAN dict. Pure and deterministic."""
+    goal = (goal or "").strip()
+    inv = Inventory(inventory, hardware)
+    p = parse_goal(goal)
+    if p["type"] == "unknown":
+        return design_unknown(goal, inv)
+    best = _best(goal, p, inv)
     plan, key = best[1], best[2]
     del plan["_core"]
     plan["summary"] = _summary_text(p, plan, key, inv, _is_ready(p, inv))
@@ -748,6 +754,59 @@ def _cap(text, n=300):
         return text
     cut = text[: n - 1].rsplit(" ", 1)[0]
     return cut.rstrip(",;:") + "."
+
+
+# ── suggestions: "what can I build with my parts?" ─────────────────────────────
+
+SUGGEST_GOALS = ["a motor that spins", "a robot car", "a robot arm that waves",
+                 "a pointer that turns to an angle", "a tilt reader"]
+
+
+def suggest(inventory, hardware):
+    """The build that fits the user's parts best, as a PLAN dict whose summary is the
+    spoken answer, plus "ideas": the other goals and what each still needs.
+    No recognised parts -> a plan with no code (nothing to send) asking to be shown parts."""
+    inv = Inventory(inventory, hardware)
+    known = [n for n in (inventory or []) if part_kind(n)]
+    if not known and not inv.connected:
+        plan = design_unknown("what can I build", inv)
+        plan["code"] = {"filename": "", "language": "python", "text": ""}
+        if inventory:
+            plan["summary"] = _cap(f"I can't build anything that moves with your {_join(list(inventory)[:3])} yet. "
+                                   "Show me a motor, a servo or a LEGO motor and say \"this is a ...\".")
+        else:
+            plan["summary"] = ("I don't know your parts yet. Show me each one and say \"this is a ...\", "
+                               "then ask me again.")
+        plan["ideas"] = []
+        return plan
+    ranked = []
+    for order, goal in enumerate(SUGGEST_GOALS):
+        p = parse_goal(goal)
+        if p["type"] == "unknown":
+            continue
+        best = _best(goal, p, inv)
+        if best is None:
+            continue
+        score, plan, key = best
+        core_have, core_need = plan["_core"]
+        # fewest main parts to buy; then the build that uses MORE of your parts; then the
+        # goal's natural design (a servo waves an arm before it "spins"); then extras
+        ranked.append(((core_need, -core_have, score[2], len(plan["need"]), order), goal, plan, key, p))
+    ranked.sort(key=lambda r: r[0])
+    _, goal, plan, key, p = ranked[0]
+    del plan["_core"]
+    plan["ideas"] = [{"goal": g, "need": pl["need"]} for _, g, pl, _, _ in ranked[1:]]
+    have = [n for n in plan.get("have", [])][:3]
+    main_need = [n for n in plan["need"] if "jumper" not in n.lower()]   # wires: on the phone, not said
+    if not main_need:
+        text = f"With your {_join(have) or 'parts'} you can build {goal}. I sent the wiring and code to your phone."
+        if len(ranked) > 1:
+            text += f" You could also build {ranked[1][1]}."
+    else:
+        text = (f"The closest build with your parts is {goal}: you still need {_join(main_need[:2])}. "
+                f"I sent the plan to your phone.")
+    plan["summary"] = _cap(text)
+    return plan
 
 
 def summary(plan):

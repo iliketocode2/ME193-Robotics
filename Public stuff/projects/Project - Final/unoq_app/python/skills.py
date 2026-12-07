@@ -76,6 +76,7 @@ class Executor:
         self.builder = builder         # the build_plans module (make_plan, summary), or None
         self.plan_topic = plan_topic   # where build plans go as JSON (the phone shows them)
         self.seen = {}                 # part name (lowercase) -> as said: parts jim identified or was taught
+        self.asked_at = None           # when jim last asked "What is it?" (the next answer names the part)
         self.publish = publish
         self.status_fn = status_fn
         self.default_topic = default_topic
@@ -147,8 +148,9 @@ class Executor:
             self._saw(r["label"])
             values["part"] = _with_article(r["label"])
             return
+        # Short, because it's spoken: one guess or two, then the question (was 4 sentences, ~6 s).
         g = [_with_article(x) for x in r["guesses"]]
-        question = f"It looks like {g[0]} or {g[1]}." if len(g) > 1 else f"It looks like {g[0]}."
+        question = f"I think it's {g[0]}, or maybe {g[1]}." if len(g) > 1 else f"I think it's {g[0]}."
         if web and r.get("jpeg"):
             try:
                 name = self.web.identify(r["jpeg"], hints=list(r["guesses"]), cancel=self._cancel)
@@ -157,7 +159,8 @@ class Executor:
             except Exception as e:        # LookupFailed, or anything odd: just leave the hint out
                 print(f"[web] no hint: {e}", flush=True)
             self._check()
-        missing["part"] = ASK + question + " What is it? Tell me \"this is a ...\"."
+        missing["part"] = ASK + question + " What is it?"
+        self.asked_at = time.monotonic()  # a short answer next ("an Arduino Uno Q") names the part
 
     def _look_web(self, values, missing):
         """Fill {part_web} ("look it up"): a photo from the phone, named by a
@@ -216,7 +219,7 @@ class Executor:
             if missing:
                 ask = missing.get("part", "")
                 if ask.startswith(ASK):          # not an error: jim is asking about the part
-                    return ("??" if short else "I'm not sure. " + ask[len(ASK):])[:limit]
+                    return ("??" if short else ask[len(ASK):])[:limit]
                 failed = missing.get("part_web", "")
                 if failed.startswith(LOOKUP):    # its own sentence, said as is
                     return ("no web" if short else f"I can't look it up: {failed[len(LOOKUP):]}.")[:limit]
@@ -322,6 +325,8 @@ class Executor:
             return msg
         if skill == "build_plan":
             return self._build(step["goal"])
+        if skill == "suggest_build":
+            return self._suggest(step.get("send", True))
         if skill == "declare_servo":
             if self.hardware is None:
                 raise SkillError("my motor controller isn't available")
@@ -422,16 +427,50 @@ class Executor:
         self.publish(self.default_topic, msg)
         return msg
 
-    def _build(self, goal, lead=""):
-        if self.builder is None:
-            raise SkillError("my build planner isn't available")
+    def take_question(self, window_s=60.0):
+        """True if jim asked "What is it?" less than window_s ago. Used once: the
+        next command is the answer or it isn't."""
+        asked, self.asked_at = self.asked_at, None
+        return asked is not None and time.monotonic() - asked < window_s
+
+    def _hw_and_parts(self):
+        """What's connected, and every part the user has (the phone's taught list
+        refreshed first: after a reboot it's empty until the phone answers once)."""
         hw = {}
         if self.hardware is not None:
             try:
                 hw = self.hardware.motors()
             except Exception:
                 hw = {}
-        plan = self.builder.make_plan(goal, self.inventory(), hw)
+        if self.vision is not None:
+            try:
+                self.vision.known_parts(cancel=self._cancel)
+            except Cancelled:
+                raise
+            except Exception:
+                pass             # no phone: use what we have
+        return hw, self.inventory()
+
+    def _suggest(self, send=True):
+        """ "What can I build with my parts?": the best build for the inventory."""
+        if self.builder is None or not hasattr(self.builder, "suggest"):
+            raise SkillError("my build planner isn't available")
+        hw, parts = self._hw_and_parts()
+        plan = self.builder.suggest(parts, hw)
+        said = plan.get("summary", "")
+        if send and self.plan_topic and plan.get("code", {}).get("text"):
+            self.publish(self.plan_topic, json.dumps(plan))
+        elif not send:
+            said = re.split(r"(?<=[.!?])\s", said, maxsplit=1)[0]   # a build_plan step follows with the details
+        self._check()
+        self.publish(self.default_topic, said[:MAX_SENT_MESSAGE])
+        return f"suggested builds ({len(parts)} parts)"
+
+    def _build(self, goal, lead=""):
+        if self.builder is None:
+            raise SkillError("my build planner isn't available")
+        hw, parts = self._hw_and_parts()
+        plan = self.builder.make_plan(goal, parts, hw)
         said = self.builder.summary(plan)
         if self.plan_topic:
             self.publish(self.plan_topic, json.dumps(plan))

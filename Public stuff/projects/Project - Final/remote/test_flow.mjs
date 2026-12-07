@@ -29,7 +29,7 @@ const flush = async () => { for (let i = 0; i < 20; i++) await Promise.resolve()
 
 // A Flow wired to a real Speaker with fake synth (instant) and fake audio (each sentence
 // plays for 1 s of fake time). Records what was published and what was heard.
-function rig() {
+function rig(extra = {}) {
   const c = clock();
   const published = [], heard = [], shown = [];
   const sp = new Speaker({
@@ -47,6 +47,8 @@ function rig() {
     speak: (text, opts) => sp.say(text, opts),
     dropSpeech: tag => sp.drop(i => i.tag === tag),
     add: (kind, text) => shown.push([kind, text]),
+    thinkMs: 0,            // the older tests expect "Let me think." right away
+    ...extra,
   });
   const log = (command, extra = {}) => flow.onLog({ command, ok: true, results: ["ok"], total_ms: 1000, ...extra });
   return { c, flow, sp, published, heard, shown, log };
@@ -99,7 +101,7 @@ await test("failed log without a reply says it didn't work", async () => {
   r.flow.command("fly");
   r.log("fly", { ok: false, results: ["error: x"] });
   await r.c.advance(5000);
-  assert.deepEqual(r.heard, [P.thinking, P.failed]);
+  assert.deepEqual(r.heard, [P.failed]);       // ended at once: no "Let me think" before it
 });
 
 await test("supersede: /stop then new command; old reply not spoken; new reply spoken", async () => {
@@ -157,7 +159,7 @@ await test("timeout after a reply but no log is silent", async () => {
   r.flow.command("x");
   r.flow.onReply("answer");
   await r.c.advance(50000);
-  assert.deepEqual(r.heard, [P.thinking, "answer"]);
+  assert.deepEqual(r.heard, ["answer"]);       // answered at once: no filler
 });
 
 await test("user /stop: says Stopped once, pending cleared, old log silent", async () => {
@@ -252,6 +254,42 @@ await test("someone else's command log and stray reply", async () => {
   r.flow.onLog({ command: "not ours", ok: true, results: [] });
   await r.c.advance(3000);
   assert.deepEqual(r.heard, ["hello from another client"]);
+});
+
+await test("instant answer: no 'Let me think' (jim answered within 2.5 s)", async () => {
+  const r = rig({ thinkMs: 2500 });
+  r.flow.command("what is this");
+  await r.c.advance(1000);
+  r.flow.onReply("That's a servo motor.");
+  r.log("what is this");
+  await r.c.advance(5000);
+  assert.deepEqual(r.heard, ["That's a servo motor."]);
+});
+
+await test("slow answer: 'Let me think' at 2.5 s, then the reply", async () => {
+  const r = rig({ thinkMs: 2500 });
+  r.flow.command("show a heart then tell me the time");
+  await r.c.advance(3000);
+  r.flow.onReply("It's 3 pm.");
+  r.log("show a heart then tell me the time");
+  await r.c.advance(5000);
+  assert.deepEqual(r.heard, [P.thinking, "It's 3 pm."]);
+});
+
+await test("superseding: 'Okay' at once, and the old command's filler never comes", async () => {
+  const r = rig({ thinkMs: 2500 });
+  r.flow.command("first slow thing");
+  await r.c.advance(1000);
+  r.flow.command("what is this");
+  await r.c.advance(1500);              // 2.5 s after the first command: its filler must not play
+  r.flow.onStatus("Stopped. Cleared the display and dropped 0 queued command(s).");
+  r.log("first slow thing", { results: ["stopped by /stop"] });
+  r.flow.onReply("That's a breadboard.");
+  r.log("what is this");
+  await r.c.advance(5000);
+  assert.ok(!r.heard.includes(P.thinking), JSON.stringify(r.heard));
+  assert.equal(r.heard[0], P.okay);
+  assert.ok(r.heard.includes("That's a breadboard."));
 });
 
 console.log(`${n} tests passed`);
