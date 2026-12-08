@@ -4,7 +4,7 @@
 // The servo body drops through the rectangular pocket and its two tabs sit on
 // the plate; the screws that came with the servo go through the tabs into the
 // 2 mm pilot holes. Four 4.8 mm Technic holes (two each end, 3 pitches = 24 mm
-// from the centre) attach it with Technic pins or M4 bolts.
+// from the center) attach it with Technic pins or M4 bolts.
 //
 // 56 x 24 x 2.5 mm. Print flat, 0.2 mm layers, 100 % infill around the screw
 // holes (or 4 walls). No supports.

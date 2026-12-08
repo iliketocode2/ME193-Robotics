@@ -3,10 +3,13 @@
 // pin holes 16 mm (2 pitches) either side.
 //
 // Screw the servo's single-arm or cross horn to the beam through two of the
-// four 1.5 mm pilots (7 mm and 10 mm from the centre, the usual SG90 horn hole
+// four 1.5 mm pilots (7 mm and 10 mm from the center, the usual SG90 horn hole
 // spacing) with the small horn screws, push the horn onto the servo, then put a
 // short Technic axle in the cross hole from the top or pin LEGO beams to the
-// end holes. Fit the horn's centre screw before the axle.
+// end holes. Fit the horn's center screw before the axle.
+//
+// The axle cross is 5.0 x 2.0 mm at the standard lego_hole (4.8); it grows with
+// lego_hole (see jim_common.scad), so one fit setting loosens pins and axles together.
 //
 // Print flat, 0.15 mm layers, 100 % infill (it's tiny and takes torque).
 

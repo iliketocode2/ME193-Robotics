@@ -50,7 +50,9 @@ def shape_problems(plan):
             and code["language"] in ("arduino", "python") and isinstance(code["text"], str)):
         bad.append(f"code {code}")
     for s in plan.get("stl", []):
-        if not (isinstance(s, dict) and set(s) == {"name", "file", "why"} and s["file"] == f"cad/{s['name']}.stl"):
+        if not (isinstance(s, dict) and set(s) == {"name", "file", "why", "params"} and s["file"] == f"cad/{s['name']}.stl"
+                and s["name"] in bp.PART_LIMITS and isinstance(s["params"], dict)
+                and s["params"] == bp._clamp(s["name"], s["params"])):      # every key present and in range
             bad.append(f"stl {s}")
         elif not (ROOT / "remote" / "site" / s["file"]).is_file():
             bad.append(f"missing {s['file']}")
@@ -230,6 +232,84 @@ ready = {"left": {"kind": "lego", "ready": True, "detail": ""}, "right": {"kind"
 p = plan("run the right motor", [], ready)
 check("ready: says it's connected", bp.summary(p).startswith("That's already connected"), True)
 check("ready: counts as a Double Motor", "le.MOTOR_RIGHT" in p["code"]["text"], True)
+
+# parts sized for the plan (the phone makes the STL from params: remote/site/stl.js)
+def params(p, name):
+    return next(s["params"] for s in p["stl"] if s["name"] == name)
+
+
+std = plan("how do I wave an arm", ["servo"])
+check("sized: plain servo -> SG90 mount", params(std, "sg90_mount"), {"servo": "sg90", "hole_d": 4.8})
+check("sized: waving -> 88 mm arm (5 pitches)", params(std, "lego_servo_horn_adapter")["arm_pitches"], 5)
+check("sized: summary says the parts were sized", "parts sized for you to print" in bp.summary(std), True)
+check("sized: plain servo goal keeps standard parts and wording",
+      ([s["params"] for s in plan("move the servo", ["servo"])["stl"]], "parts to print" in bp.summary(plan("move the servo", ["servo"]))),
+      ([{"servo": "sg90", "hole_d": 4.8}, {"arm_pitches": 2, "hole_d": 4.8}], True))
+check("sized: an angle -> 56 mm pointer (3 pitches)",
+      params(plan("point the servo to 45 degrees", ["servo"]), "lego_servo_horn_adapter")["arm_pitches"], 3)
+check("sized: MG996R servo -> its mount", params(plan("wave an arm", ["MG996R servo"]), "sg90_mount")["servo"], "mg996r")
+check("sized: MG90S", params(plan("wave an arm", ["mg 90s servo"]), "sg90_mount")["servo"], "mg90s")
+car = plan("build a robot car", ["2 TT motors", "L298N motor driver", "4 AA battery pack"])
+check("sized: DC car with L298N + AA -> 14 x 10 plate", params(car, "chassis_plate"), {"nx": 14, "ny": 10, "hole_d": 4.8})
+check("sized: DC car with TB6612 + LiPo -> 14 x 8",
+      params(plan("build a robot car", ["2 TT motors", "TB6612", "2S lipo"]), "chassis_plate")[("nx")], 14)
+check("sized: TB6612 + LiPo ny", params(plan("build a robot car", ["2 TT motors", "TB6612", "2S lipo"]), "chassis_plate")["ny"], 8)
+check("sized: '10 by 6' plate", params(plan("build a robot car on a 10 by 6 plate", ["2 TT motors"]), "chassis_plate")[("nx")], 10)
+check("sized: '6x10' -> longer side first",
+      [params(plan("build a robot car on a 6x10 plate", ["2 TT motors"]), "chassis_plate")[k] for k in ("nx", "ny")], [10, 6])
+check("sized: '40 by 40' clamps", [params(plan("drive forward on a 40 by 40 plate", ["2 TT motors"]), "chassis_plate")[k]
+                                   for k in ("nx", "ny")], [14, 10])
+check("sized: pins too tight -> 5.0 mm holes",
+      {s["params"]["hole_d"] for s in plan("build a robot car, the pins are too tight", ["2 TT motors"])["stl"]}, {5.0})
+check("sized: loose pins -> 4.7 mm holes", params(plan("wave an arm, pins are loose", ["servo"]), "sg90_mount")["hole_d"], 4.7)
+check("sized: motor holes 18 mm apart -> slot_dy 9",
+      params(plan("run a motor, my motor's holes are 18 mm apart", ["TT motor", "L298N", "battery"]), "tt_motor_mount")["slot_dy"], 9.0)
+check("sized: 40 mm apart clamps to 9.5 (a wider slot runs into the base)",
+      params(plan("run a motor, holes 40 mm apart", ["TT motor", "L298N", "battery"]), "tt_motor_mount")["slot_dy"], 9.5)
+check("sized: LEGO car keeps the 12 x 8 plate", params(plan("build a robot car", INVENTORIES["lego only"]), "chassis_plate"),
+      {"nx": 12, "ny": 8, "hole_d": 4.8})
+# review (Dec 7): words that aren't about sizes leave the parts standard
+for g, inv in [("make a tight turn", INVENTORIES["lego only"]), ("drive in a tight circle", INVENTORIES["lego only"]),
+               ("drive the car so it doesn't wobble", ["2 TT motors"]), ("build a 4x4 robot car", ["2 TT motors"]),
+               ("drive 1.5 x 2 meters", ["2 TT motors"]), ("build a robot car, the wheels are 120 mm apart", ["2 TT motors"])]:
+    got = {s["name"]: s["params"] for s in plan(g, inv)["stl"]}
+    check(f"review: {g!r} -> standard sizes",
+          {n: v for n, v in got.items() if v != bp._defaults(n) and not (n == "chassis_plate" and (v["nx"], v["ny"]) in ((14, 10), (14, 8)))}, {})
+check("review: 'loose technic pins' in the inventory isn't a fit complaint",
+      params(plan("wave an arm", ["servo", "loose technic pins"]), "sg90_mount")["hole_d"], 4.8)
+check("review: iOS curly apostrophe 'pins won’t fit' -> 5.0",
+      params(plan("wave an arm, the pins won’t fit", ["servo"]), "sg90_mount")["hole_d"], 5.0)
+check("review: 'the holes are too tight' -> 5.0", params(plan("wave an arm, the holes are too tight", ["servo"]), "sg90_mount")["hole_d"], 5.0)
+check("review: 'a plate of 10 x 6'", [params(plan("build a robot car on a plate of 10 x 6", ["2 TT motors"]), "chassis_plate")[k]
+                                      for k in ("nx", "ny")], [10, 6])
+_big = plan("drive forward on a 40 by 40 plate", ["2 TT motors"])
+check("review: the plate's text says the clamped size", [s["why"] for s in _big["stl"] if s["name"] == "chassis_plate"][0]
+      .startswith("the robot's base, 14 x 10 holes"), True)
+_mg = plan("wave an arm", ["MG996R servo"])
+check("review: MG996R is never wired to jim's 5V",
+      (any(w["to"] == "UNO Q 5V" for w in _mg["wiring"]), "own 5-6 V supply" in bp.summary(_mg),
+       any("separate 5-6 V supply" in s for s in _mg["steps"])), (False, True, True))
+check("review: SG90 still uses jim's 5V", any(w["to"] == "UNO Q 5V" for w in plan("wave an arm", ["servo"])["wiring"]), True)
+# _clamp agrees with stl.js clampParams on raw values (same rules, so the page builds the planned part)
+for _n, _in, _want in [("tt_motor_mount", {"slot_dy": 7.125}, 7.25), ("tt_motor_mount", {"slot_dy": 7.625}, 7.75),
+                       ("chassis_plate", {"nx": 4.5}, 5), ("chassis_plate", {"nx": "10"}, 12), ("chassis_plate", {"nx": True}, 12),
+                       ("chassis_plate", {"hole_d": float("nan")}, 4.8), ("chassis_plate", {"hole_d": float("inf")}, 4.8)]:
+    _k = next(iter(_in))
+    check(f"clamp like JS: {_n} {_in}", bp._clamp(_n, _in)[_k], _want)
+# PART_LIMITS is a copy of stl.js LIMITS: they must agree
+import re as _re  # noqa: E402
+_js = (ROOT / "remote" / "site" / "stl.js").read_text(encoding="utf8")
+for _name, _lims in bp.PART_LIMITS.items():
+    for _k, _l in _lims.items():
+        if _l["type"] == "enum":
+            continue
+        _want = f'{_l["min"]:g}, max: {_l["max"]:g}'
+        _found = _re.search(r"min: ([\d.]+), max: ([\d.]+)", _js[_js.index(f"{_k}: {{") if _k != "hole_d" else _js.index("const HOLE_D"):])
+        check(f"limits match stl.js: {_name}.{_k}", f"{float(_found.group(1)):g}, max: {float(_found.group(2)):g}", _want)
+check("limits match stl.js: servo presets", all(f"{s}: {{ label" in _js for s in bp.PART_LIMITS["sg90_mount"]["servo"]["values"]), True)
+check("sized: summaries stay <= 300 chars",
+      max(len(bp.summary(plan(g, inv))) for g in ("build a robot car, pins are too tight", "wave an arm", "drive forward")
+          for inv in INVENTORIES.values()) <= 300, True)
 
 # summary()
 check("summary of junk", bp.summary(None), "")

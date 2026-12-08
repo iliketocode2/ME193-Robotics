@@ -3,7 +3,8 @@
   ws://test.mosquitto.org:8080
   ME193/q/will/cmd      commands in (plain English, or /status /stop /help /planner)
   ME193/q/will/reply    answers when a command doesn't name its own topic
-  ME193/q/will/status   /status answers
+  ME193/q/will/status   slash-command answers (/status also goes to /reply, and
+                        to a topic you name: "/status fred")
   ME193/q/will/log      one JSON record per command (plan, results, timings)
   ME193/q/will/online   retained "online" / "offline" (MQTT last will)
   ME193/q/will/eye/req  jim -> phone camera (Jim Remote): "what do you see?" (encrypted)
@@ -67,6 +68,7 @@ class Display:
         self._scene = None            # TextScene, an 8x13 array, or None (blank)
         self._t0 = time.monotonic()
         self._last_sent = None
+        self._last_error_log = 0.0
         self.description = "blank"
 
     def show(self, scene):
@@ -94,7 +96,17 @@ class Display:
         f = self.frame()
         if self._last_sent is not None and np.array_equal(f, self._last_sent):
             return
-        Bridge.call("draw", Frame(f).to_board_bytes())
+        try:
+            Bridge.call("draw", Frame(f).to_board_bytes())
+        except Exception as e:
+            # The sketch is restarting or the Bridge timed out: keep the loop
+            # alive and try again next frame (_last_sent unchanged). Log at
+            # most every 10 s, not 15 times a second.
+            now = time.monotonic()
+            if now - self._last_error_log > 10:
+                self._last_error_log = now
+                print(f"[matrix] draw failed: {e!r}", flush=True)
+            return
         self._last_sent = f.copy()
 
 
@@ -116,13 +128,23 @@ mqtt_connected = threading.Event()
 capture = {"waiter": None}   # the /ask request waiting on the command now running, if any
 
 
-def publish(topic, text, qos=1):
+def publish(topic, text, qos=1, capture_it=True):
+    """capture_it=False: not part of the running command's answer (a /status
+    asked meanwhile, a "busy" sent from the MQTT thread)."""
     info = client.publish(topic, text, qos=qos)
     print(f"[mqtt] -> {topic}: {text}", flush=True)
     w = capture["waiter"]
-    if w is not None and topic not in (TOPIC_LOG, TOPIC_ONLINE, TOPIC_STATUS):
+    if (capture_it and w is not None and topic not in NOT_SPOKEN
+            and not (w.replies and w.replies[-1] == text)):   # one refusal sent to 2 topics is said once
         w.add(text)                # what the Shortcut will read aloud
     return info
+
+
+def reply(text, topics=(), capture_it=True):
+    """text to the reply topic and to every topic the command named
+    (planner.named_topics has already dropped the forbidden ones)."""
+    for t in [TOPIC_REPLY] + [t for t in topics if t != TOPIC_REPLY]:
+        publish(t, text, capture_it=capture_it)
 
 
 # --- planner + worker ------------------------------------------------------------
@@ -143,6 +165,8 @@ cancel_event = threading.Event()
 state = {"doing": "idle", "since": time.monotonic(), "last": "nothing yet", "done": 0}
 state_lock = threading.Lock()
 FORBIDDEN_TOPICS = {TOPIC_CMD, TOPIC_STATUS, TOPIC_LOG, TOPIC_ONLINE, TOPIC_EYE_REQ, TOPIC_EYE_RES, TOPIC_PLAN}
+# Never read aloud by /ask (Siri): logs, status, and the build plan JSON for the phone page.
+NOT_SPOKEN = {TOPIC_LOG, TOPIC_ONLINE, TOPIC_STATUS, TOPIC_PLAN, TOPIC_EYE_REQ, TOPIC_EYE_RES}
 
 # --- the phone camera ----------------------------------------------------------------
 # jim's camera is the phone running Jim Remote (phone_vision.py). They talk
@@ -355,14 +379,16 @@ def worker():
         capture["waiter"] = waiter
         t0 = time.monotonic()
         record = {"command": command}
+        topics = planner.named_topics(command, (), FORBIDDEN_TOPICS)   # until there's a plan
         try:
             steps, used, info = make_plan(command, cancel)
+            topics = planner.named_topics(command, steps, FORBIDDEN_TOPICS)
             record.update(planner=used, plan=steps,
                           plan_ms=round(info.get("ms", 0)),
                           **{k: v for k, v in info.items() if k not in ("ms", "raw")})
             print(f"[plan] {used}: {[describe(s) for s in steps]}", flush=True)
             set_doing(f"running {command!r}")
-            record["results"] = executor.run(steps, cancel)
+            record["results"] = executor.run(steps, cancel, topics)
             record["ok"] = True
         except Cancelled:
             # /stop already cleared the matrix; clear again in case a step
@@ -375,11 +401,11 @@ def worker():
         except SkillError as e:   # e.g. "I can't see the part: the phone camera is off ..."
             record["results"] = [f"couldn't: {e}"]
             record["ok"] = False
-            publish(TOPIC_REPLY, f"Sorry, {e}.")
+            reply(f"Sorry, {str(e).rstrip('.')}.", topics)
         except Exception as e:  # never let one bad command kill the worker
             record["results"] = [f"error: {e}"]
             record["ok"] = False
-            publish(TOPIC_REPLY, f"Something went wrong running {command!r}: {e}")
+            reply(f"Something went wrong running {command!r}: {e}", topics)
         record["total_ms"] = round((time.monotonic() - t0) * 1000)
         publish(TOPIC_LOG, json.dumps(record))
         with state_lock:
@@ -435,7 +461,8 @@ HELP = (f"Send plain English to {TOPIC_CMD}, e.g. 'Type \"Hi\" on the LED matrix
         f"Skills: {', '.join(planner.SKILLS)}. Live values: "
         f"{', '.join('{' + p + '}' for p in planner.PLACEHOLDERS)}. "
         f"Slash commands: /status, /stop, /help, /planner llm|rules, /cache (or /cache clear). "
-        f"Replies go to {TOPIC_REPLY} unless you name a topic; /status goes to {TOPIC_STATUS}.")
+        f"Replies go to {TOPIC_REPLY}, and also to a topic you name; slash commands answer on {TOPIC_STATUS} "
+        f"(/status also on {TOPIC_REPLY}; '/status fred' sends it to fred too).")
 
 
 def stop_everything():
@@ -464,8 +491,17 @@ def handle_slash(text):
     global mode
     word, _, arg = text.partition(" ")
     word = word.lower()
+    also = []                         # /status: more topics than TOPIC_STATUS
     if word == "/status":
         out = status_text()
+        also = [TOPIC_REPLY]
+        if arg.strip():
+            try:
+                t = planner.clean_topic(arg.strip(), FORBIDDEN_TOPICS)
+                if t and t not in also:
+                    also.append(t)
+            except planner.PlanError as e:
+                out += f" (Not sent to {arg.strip()!r}: {e}.)"
     elif word == "/stop":
         dropped = stop_everything()
         out = f"Stopped. Cleared the display and dropped {dropped} queued command(s)."
@@ -483,6 +519,10 @@ def handle_slash(text):
     else:
         out = f"Unknown command {word}. Try /help."
     publish(TOPIC_STATUS, out)
+    for t in also:
+        # Not captured: this answer goes back to its own /ask caller as the
+        # return value, and mustn't be read aloud in a running command's answer.
+        publish(t, out, capture_it=False)
     return out
 
 
@@ -526,7 +566,8 @@ def handle_message(msg):
         handle_slash(text if text.startswith("/") else "/stop")   # "stop" works like /stop: at once
         return
     if len(text) > MAX_COMMAND_CHARS:
-        publish(TOPIC_REPLY, f"That command is too long ({len(text)} characters, max {MAX_COMMAND_CHARS}).")
+        reply(f"That command is too long ({len(text)} characters, max {MAX_COMMAND_CHARS}).",
+              planner.named_topics(text, (), FORBIDDEN_TOPICS), capture_it=False)
         return
     enqueue(text)
 
@@ -539,7 +580,8 @@ def enqueue(text, waiter=None):
         return waiter
     except queue.Full:
         msg = f"I'm busy with {commands.qsize()} commands already; try again soon."
-        publish(TOPIC_REPLY, msg)
+        # An /ask caller gets msg as the return value, so it isn't captured.
+        reply(msg, planner.named_topics(text, (), FORBIDDEN_TOPICS), capture_it=False)
         return msg
 
 

@@ -6,7 +6,8 @@
 # (planner.default_llm_url). To switch models: point ~/models/active.gguf at
 # another file and `systemctl --user restart llama-server`.
 #
-# Flags: -c 2048 context (the v4 prompt is ~960 tokens, plus up to 512 generated), -t 4 = all four A53
+# Flags: -c 3072 context (the v4 prompt was ~960 tokens; v5, with motors and build plans, is
+# roughly 1.3-1.4k; plus up to 512 generated: 2048 left too little headroom), -t 4 = all four A53
 # cores, -np 1 one slot so every command reuses the cached prompt, -cram 256
 # caps the prompt cache at 256 MiB (default is 8 GiB, more than the board has).
 # Same flags as llm/bench/run_bench.py, so benchmark numbers match production.
@@ -20,7 +21,7 @@ After=network-online.target
 
 [Service]
 # readlink: pass the real file name so /props (and jim's /status) name the model, not "active".
-ExecStart=/bin/sh -c 'exec %h/llama/current/llama-server -m "$(readlink -f %h/models/active.gguf)" --host 0.0.0.0 --port 8090 -c 2048 -t 4 -np 1 -cram 256 --jinja'
+ExecStart=/bin/sh -c 'exec %h/llama/current/llama-server -m "$(readlink -f %h/models/active.gguf)" --host 0.0.0.0 --port 8090 -c 3072 -t 4 -np 1 -cram 256 --jinja'
 Restart=always
 RestartSec=5
 

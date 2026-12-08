@@ -241,7 +241,7 @@ def sg90_mount():
     """
     L, W, t = 56.0, 24.0, 2.5
     body_l, body_w, clear = 22.5, 12.2, 0.4          # SG90 body + clearance
-    screw_span, screw_d = 27.5, 2.0                   # tab hole centres (32.2 mm tab span), M2 self-tap
+    screw_span, screw_d = 27.5, 2.0                   # tab hole centers (32.2 mm tab span), M2 self-tap
     mid = 34.0                                        # middle slab length
     end = (L - mid) / 2 + 0.5
     cx, cy = mid / 2, W / 2
@@ -249,7 +249,7 @@ def sg90_mount():
            cx + (body_l + clear) / 2, cy + (body_w + clear) / 2)
     screws = [(cx - screw_span / 2, cy, screw_d, 3.0), (cx + screw_span / 2, cy, screw_d, 3.0)]
     middle = move(slab(mid, W, t, holes=screws, cutouts=[cut]), x=(L - mid) / 2)
-    # Technic holes 3 pitches (24 mm) either side of the centre, two rows 8 mm apart
+    # Technic holes 3 pitches (24 mm) either side of the center, two rows 8 mm apart
     hx = L / 2 - 3 * LEGO_PITCH                       # 4 mm from the plate end
     ends_holes = [(hx, cy + s * LEGO_PITCH / 2, LEGO_HOLE, 6.4) for s in (-1, 1)]
     left = slab(end, W, t, holes=ends_holes)
@@ -260,11 +260,13 @@ def sg90_mount():
 def tt_motor_mount():
     """tt_motor_mount.scad: L-bracket. Base pins onto the chassis; the wall bolts to a yellow TT gear motor."""
     L, base_w, t = 40.0, 16.0, 3.0
-    wall_h = 27.0
+    wall_h = 30.0
     base_holes = [(12.0 + LEGO_PITCH * k, base_w / 2 + 2, LEGO_HOLE, 6.4) for k in range(3)]
     base = slab(L, base_w, t, holes=base_holes)
     # wall drawn flat (x along the motor, y = height), then stood up at the base's back edge
-    shaft_x, axis_h = 11.2, t + 22.5 / 2              # shaft 11.2 mm from the gearbox end
+    # shaft 11.2 mm from the gearbox end, 16.5 mm up: the lower M3 head / nut (6.35 mm
+    # across a nut's corners) then clears the base top by >= 0.8 mm at every slot_dy (7-9.5)
+    shaft_x, axis_h = 11.2, 16.5
     shaft = (shaft_x, axis_h, 7.0)                    # clearance for the shaft boss
     slot_x, slot_dy, slot_w, slot_l = 29.0, 17.5 / 2, 3.4, 6.0   # M3 slots, +-1.3 mm play along x
     slots = [(slot_x - slot_l / 2, axis_h + s * slot_dy - slot_w / 2,
@@ -273,7 +275,7 @@ def tt_motor_mount():
     wall = move(rot_x90(wall), y=t)                   # occupies y 0..t, z 0..wall_h
     # the motor bolts to the outer face (y < 0) and hangs past the chassis edge;
     # the base reaches inward (y > 0) so its Technic holes stay free
-    return [base, wall], (40, 16, 27)
+    return [base, wall], (40, 16, 30)
 
 
 def lego_servo_horn_adapter():
@@ -284,7 +286,9 @@ def lego_servo_horn_adapter():
     up), the ends have the Technic pin holes.
     """
     L, W, t = 40.0, 8.0, 3.2
-    arm, wid = 4.9, 1.9                               # LEGO axle cross 4.8 x 1.8 + clearance
+    # LEGO axle cross 4.8 x 1.8 + 0.2 mm + whatever the fit setting adds to the pin holes
+    # (stl.js ties it to hole_d; at the standard 4.8 mm that is 5.0 x 2.0)
+    arm, wid = round(LEGO_HOLE + 0.2, 6), round(LEGO_HOLE - 2.8, 6)
     mid = 24.0
     cx, cy = mid / 2, W / 2
     cross = [(cx - arm / 2, cy - wid / 2, cx + arm / 2, cy + wid / 2),    # horizontal bar
@@ -293,7 +297,7 @@ def lego_servo_horn_adapter():
     pilots = [(cx + s * dx, cy, 1.5, wid) for s in (-1, 1) for dx in (7.0, 10.0)]   # horn screw pilots
     middle = move(slab(mid, W, t, holes=pilots, cutouts=cross), x=(L - mid) / 2)
     end = (L - mid) / 2 + 0.5
-    hx = L / 2 - 2 * LEGO_PITCH                       # Technic holes 16 mm either side of the centre
+    hx = L / 2 - 2 * LEGO_PITCH                       # Technic holes 16 mm either side of the center
     left = slab(end, W, t, holes=[(hx, cy, LEGO_HOLE, 6.4)])
     right = move(slab(end, W, t, holes=[(end - hx, cy, LEGO_HOLE, 6.4)]), x=L - end)
     return [left, middle, right], (40, 8, 3.2)

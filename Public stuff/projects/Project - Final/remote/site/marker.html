@@ -1,0 +1,50 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>jim AR marker</title>
+<style>
+  body { font: 15px/1.45 -apple-system, system-ui, sans-serif; margin: 24px; color: #222; }
+  h1 { font-size: 20px; margin: 0 0 8px; }
+  #marker { margin: 20px 0; }
+  #marker svg { display: block; }
+  ol { padding-left: 20px; max-width: 34em; }
+  .note { color: #666; font-size: 13px; }
+  @media print { .noprint { display: none; } body { margin: 10mm; } }
+</style>
+</head>
+<body>
+<h1>jim AR marker</h1>
+<div id="marker"></div>
+<div class="noprint">
+  <ol>
+    <li>Print this page at <b>100% scale</b> (no "fit to page"). The black square should measure
+      <b><span id="mm">80</span> mm</b> across; measure it.</li>
+    <li>Lay it flat on the table where the robot will go, printed side up.</li>
+    <li>On jim's page, open a build plan, tap <b>See it in AR</b> and point the camera at the marker.
+      The robot is drawn on it at real size. Keep the phone within about half a metre of an 80 mm
+      marker (about 1 m for a 150 mm one); if the marker leaves the view, the gyro holds the robot.</li>
+  </ol>
+  <p class="note">No printer? Show this page on a laptop screen lying flat, measure the black square,
+    and enter that width with the <b>Marker ... mm</b> button in the AR view.</p>
+  <p class="note">ArUco MIP 36h12 marker, id <span id="id"></span>. Bigger marker: add <code>?mm=100</code> to this page's address.</p>
+</div>
+<script src="vendor/js-aruco2/cv.js?v=1"></script>
+<script src="vendor/js-aruco2/aruco.js?v=1"></script>
+<script type="module">
+import { MARKER_ID, svgWidthMm, markerPageSize } from "./arpose.js?v=2";
+let stored = null;
+try { stored = localStorage.getItem("jimMarkerMm"); } catch {}
+const { mm, store } = markerPageSize(location.search, stored);
+const svg = new AR.Dictionary("ARUCO_MIP_36h12").generateSVG(MARKER_ID)
+  .replace("<svg ", `<svg width="${svgWidthMm(mm)}mm" height="${svgWidthMm(mm)}mm" shape-rendering="crispEdges" `);
+document.getElementById("marker").innerHTML = svg;
+document.getElementById("mm").textContent = String(mm);
+document.getElementById("id").textContent = String(MARKER_ID);
+// the AR view (same site) uses this size, so a bigger printed marker draws the robot at the right
+// scale. Only when ?mm is given: opening the page plainly must not reset a size set in the AR view.
+if (store) { try { localStorage.setItem("jimMarkerMm", String(mm)); } catch {} }
+</script>
+</body>
+</html>

@@ -21,6 +21,7 @@ Design preference, cheapest working build first:
 A design that needs fewer missing parts beats a preferred one that needs more.
 """
 
+import math
 import re
 
 STL_BASE = "cad/"
@@ -450,8 +451,87 @@ void loop() {
 
 # ── designs ──────────────────────────────────────────────────────────────────
 
-def _stl(name, why):
-    return {"name": name, "file": f"{STL_BASE}{name}.stl", "why": why}
+# Printable parts are sized per plan: each stl entry carries "params" and the phone
+# page (remote/site/stl.js) makes the STL from them; "file" is the standard size.
+# These bounds are a copy of stl.js's LIMITS (tests/test_build_plans.py checks they
+# match); tests/test_stl.mjs proves every value in them makes a closed part.
+_HOLE_D = {"type": "float", "min": 4.6, "max": 5.2, "step": 0.1, "def": 4.8}
+PART_LIMITS = {
+    "chassis_plate": {"nx": {"type": "int", "min": 4, "max": 14, "def": 12},
+                      "ny": {"type": "int", "min": 3, "max": 10, "def": 8}, "hole_d": _HOLE_D},
+    "sg90_mount": {"servo": {"type": "enum", "values": ["sg90", "mg90s", "mg996r"], "def": "sg90"}, "hole_d": _HOLE_D},
+    "tt_motor_mount": {"slot_dy": {"type": "float", "min": 7.0, "max": 9.5, "step": 0.25, "def": 8.75}, "hole_d": _HOLE_D},
+    "lego_servo_horn_adapter": {"arm_pitches": {"type": "int", "min": 2, "max": 6, "def": 2}, "hole_d": _HOLE_D},
+}
+
+
+def _clamp(name, params):
+    """Every key present, in range and on its step (same rules as stl.js clampParams)."""
+    out = {}
+    for k, lim in PART_LIMITS[name].items():
+        v = (params or {}).get(k)
+        if lim["type"] == "enum":
+            out[k] = v if v in lim["values"] else lim["def"]
+            continue
+        # numbers only (strings, bools, NaN, inf -> the default); halves round up, like JS Math.round
+        x = v if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) else lim["def"]
+        x = min(lim["max"], max(lim["min"], x))
+        out[k] = math.floor(x + 0.5) if lim["type"] == "int" else \
+            round(lim["min"] + math.floor((x - lim["min"]) / lim["step"] + 0.5) * lim["step"], 6)
+    return out
+
+
+def _defaults(name):
+    return {k: lim["def"] for k, lim in PART_LIMITS[name].items()}
+
+
+def _stl(name, why, **params):
+    return {"name": name, "file": f"{STL_BASE}{name}.stl", "why": why, "params": _clamp(name, params)}
+
+
+def _fit(goal, inv):
+    """Pin hole size from what the user said: tight pins -> bigger holes, loose -> smaller."""
+    # only about pins/holes in the same clause: "a tight turn" or "doesn't wobble" isn't about fit
+    text = (goal or "").lower().replace("’", "'")
+    about = r"\b(?:pins?|holes?|pegs?|axles?)\b[^.,;]{0,25}?"
+    if re.search(about + r"\b(?:too\s+tight|tight|too\s+small|(?:won't|don't|doesn't)\s+(?:fit|go\s+in)|hard\s+to\s+push)\b", text):
+        return {"hole_d": 5.0}
+    if re.search(about + r"\b(?:loose|too\s+big|fall\w*\s+out|wobbl\w*)\b", text):
+        return {"hole_d": 4.7}
+    return {}
+
+
+def _plate_size(goal):
+    """ "a 10 by 6 plate", "10x6 holes", "a plate of 10 x 6" -> (10, 6), longer side first; None if
+    not said. Needs a plate word, so "a 4x4 robot car" (four-wheel drive) or "1.5 x 2 meters" isn't a size."""
+    g = goal or ""
+    m = re.search(r"(?<![\d.])(\d{1,2})\s*(?:x|×|by)\s*(\d{1,2})\s*(?:holes?\s+)?(?:plate|holes|base|grid|chassis)\b", g, re.I) \
+        or re.search(r"\b(?:plate|base|grid|chassis)\s+(?:of\s+|that'?s\s+|that\s+is\s+)?(\d{1,2})\s*(?:x|×|by)\s*(\d{1,2})\b(?![.\d])", g, re.I)
+    if not m:
+        return None
+    a, b = int(m.group(1)), int(m.group(2))
+    return max(a, b), min(a, b)
+
+
+def _bolt_spacing(goal):
+    """ "my motor's holes are 18 mm apart" -> 18.0; only about holes/bolts/screws ("the wheels are
+    120 mm apart" is not a bolt spacing)."""
+    m = re.search(r"\b(?:holes?|bolts?|screws?|mounting)\b[^.;]{0,30}?(\d+(?:\.\d+)?)\s*mm\s+apart", goal or "", re.I)
+    return float(m.group(1)) if m else None
+
+
+def _servo_model(inv):
+    name = inv.names.get("servo", "").lower()
+    if re.search(r"mg[\s-]?996", name):
+        return "mg996r"
+    if re.search(r"mg[\s-]?90", name):
+        return "mg90s"
+    return "sg90"
+
+
+def _sized(plan):
+    """True if any part in the plan isn't the standard size."""
+    return any(s.get("params") != _defaults(s["name"]) for s in plan.get("stl", []))
 
 
 def _plan(goal, p, have, need, wiring, code, stl, steps, core=(0, 0)):
@@ -497,7 +577,9 @@ def design_lego(goal, p, inv):
             need.append("2 LEGO wheels")
         if inv.n("lego_piece"):
             have.append(inv.name("lego_piece"))
-        stl.append(_stl("chassis_plate", "base with LEGO Technic holes: pin the motor and a skid on"))
+        nx, ny = _plate_size(goal) or (12, 8)
+        stl.append(_stl("chassis_plate", "base with LEGO Technic holes: pin the motor and a skid on",
+                        nx=nx, ny=ny, **_fit(goal, inv)))
     if t in ("servo", "wave") and inv.n("lego_piece"):
         have.append(inv.name("lego_piece"))
     filename = re.sub(r"\W+", "_", _phrase(p)).strip("_") + ".py"
@@ -536,11 +618,26 @@ def design_servo(goal, p, inv):
         {"from": "servo power (red)", "to": "UNO Q 5V", "note": "one small servo only; 2+ servos need their own 5-6 V supply"},
         {"from": "servo ground (brown/black)", "to": "UNO Q GND", "note": "with a separate supply, join its ground here too"},
     ]
-    stl = [_stl("sg90_mount", "holds the servo and pins onto LEGO Technic or the chassis plate"),
-           _stl("lego_servo_horn_adapter", "turns the servo horn into a LEGO axle / beam connection")]
+    fit, model = _fit(goal, inv), _servo_model(inv)
+    label = {"sg90": "SG90", "mg90s": "MG90S", "mg996r": "MG996R"}[model]
+    arm = 5 if p["type"] == "wave" else 3 if p.get("angle_given") else 2
+    length = 16 * arm + 8                               # 40 (2 pitches), 56 (3, pointer), 88 (5, waving arm) mm
+    if model == "mg996r":
+        # stalls near 2.5 A: far more than jim's 5V pin can give (review, Dec 7)
+        wiring[1] = {"from": "servo power (red)", "to": "a separate 5-6 V supply (4 x AA or a 2 A adapter)",
+                     "note": "an MG996R draws up to 2.5 A: never power it from jim's 5V pin"}
+        wiring[0]["note"] = "PWM pin; 3.3 V signal works for most MG996Rs"
+    stl = [_stl("sg90_mount", f"holds your {label} servo and pins onto LEGO Technic or the chassis plate"
+                + ("; MG996R sizes vary, so measure yours first; its tabs bolt on with four M3 bolts and nuts (3.4 mm holes)" if model == "mg996r" else ""),
+                servo=model, **fit),
+           _stl("lego_servo_horn_adapter",
+                f"{'an' if str(length).startswith('8') else 'a'} {length} mm arm for the servo horn, "
+                "LEGO axle and pin holes" if arm > 2
+                else "turns the servo horn into a LEGO axle / beam connection", arm_pitches=arm, **fit)]
     steps = ["Print the servo mount and the horn adapter (optional, but it keeps the servo steady).",
              "Screw the servo into the mount and the horn onto the adapter.",
-             "Wire signal to D9, red to 5V, brown to GND.",
+             "Wire signal to D9, red to a separate 5-6 V supply, brown to GND (join the supply's minus to GND too)."
+             if model == "mg996r" else "Wire signal to D9, red to 5V, brown to GND.",
              "Upload the sketch with Arduino App Lab or the Arduino IDE."]
     if p["type"] == "motor":
         steps.append("A servo only turns 0-180 degrees; for a motor that keeps spinning use a DC or LEGO motor.")
@@ -612,10 +709,20 @@ def design_dc(goal, p, inv):
         wiring.append({"from": "TB6612 VCC, STBY", "to": "UNO Q 3.3V", "note": "logic supply and enable"})
     pwm_pins = _join(sorted({w["to"].replace("UNO Q ", "") for w in wiring if w["note"].startswith("PWM")},
                             key=lambda d: int(d[1:])))
-    stl = [_stl("tt_motor_mount", f"bolts a TT motor to the chassis plate or LEGO beams (print {n_motors})")]
+    fit = _fit(goal, inv)
+    apart = _bolt_spacing(goal)                         # "my motor's holes are 18 mm apart"
+    mount = _stl("tt_motor_mount", "", slot_dy=apart / 2 if apart else 8.75, **fit)
+    mount["why"] = f"bolts a TT motor to the chassis plate or LEGO beams (print {n_motors})" + \
+        (f", bolt holes {2 * mount['params']['slot_dy']:g} mm apart" if apart else "")   # the clamped spacing
+    stl = [mount]
     if n_motors == 2:
-        stl.insert(0, _stl("chassis_plate", "the robot's base: motor mounts, battery and jim sit on it"))
-    steps = [f"Print {'the chassis plate and ' if n_motors == 2 else ''}{n_motors} TT motor mount{'s' * (n_motors > 1)}; bolt the motor{'s' * (n_motors > 1)} on with M3 screws.",
+        # room for two motors, the driver and the battery beside jim; a LiPo is smaller than 4 x AA
+        nx, ny = _plate_size(goal) or (14, 8 if inv.n("lipo") and not inv.n("battery") and driver != "L298N" else 10)
+        plate = _stl("chassis_plate", "", nx=nx, ny=ny, **fit)
+        plate["why"] = (f"the robot's base, {plate['params']['nx']} x {plate['params']['ny']} holes: motor mounts, "
+                        f"the {driver}, the battery and jim sit on it")
+        stl.insert(0, plate)
+    steps = [f"Print {'the chassis plate and ' if n_motors == 2 else ''}{n_motors} TT motor mount{'s' * (n_motors > 1)}; bolt the motor{'s' * (n_motors > 1)} on with M3 x 25 bolts and nuts.",
              f"Wire the {driver} to jim as in the table ({pwm_pins} must be PWM pins).",
              "Connect the battery to the driver, then join the battery minus to jim's GND.",
              "Upload the sketch with Arduino App Lab or the Arduino IDE.",
@@ -735,12 +842,15 @@ def _summary_text(p, plan, key, inv, ready):
         return f"That's already connected, so I can {phrase} right now. The code is on your phone if you want to run it yourself."
     lego = "LEGO Double Motor" if inv.n("lego_double") or p["type"] in ("drive", "turn", "car", "imu") else "LEGO motor"
     how = {"lego": f"switch on the {lego} and it pairs over Bluetooth, no wires",
-           "servo": "wire the servo to D9, 5V and GND",
+           "servo": "wire the servo to D9 and GND, with its own 5-6 V supply, not jim's 5V"
+                    if any("separate" in w.get("to", "") for w in plan.get("wiring", []))
+                    else "wire the servo to D9, 5V and GND",
            "dc": f"wire the DC motor{'s' if p['type'] != 'motor' else ''} through the "
                  f"{inv.driver_model() if inv.n('motor_driver') else 'motor driver'} with a battery",
            "imu": "wire the MPU-6050 to 3.3V, GND, SDA and SCL"}[key]
     first = f"To {phrase} with your parts: {how}."
-    sent = " I sent " + _join(["the wiring", "the code"] + (["parts to print"] if plan["stl"] else [])) + " to your phone."
+    parts = ["parts sized for you to print" if _sized(plan) else "parts to print"] if plan["stl"] else []
+    sent = " I sent " + _join(["the wiring", "the code"] + parts) + " to your phone."
     if not plan["need"]:
         return _cap(first + sent)
     need = f" You still need {_join(plan['need'])}."

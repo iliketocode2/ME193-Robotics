@@ -787,12 +787,14 @@ class FakeHub:
 
 
 class FakeBuilder:
-    def __init__(self):
+    def __init__(self, empty=False):
         self.calls = []
+        self.empty = empty           # True: a plan with no wiring and no STL (not sent to the phone)
 
     def make_plan(self, goal, inventory, hardware):
         self.calls.append((goal, list(inventory), dict(hardware)))
-        return {"goal": goal, "summary": "s", "have": inventory, "need": [], "wiring": [],
+        wiring = [] if self.empty else [{"from": "motor", "to": "port A"}]
+        return {"goal": goal, "summary": "s", "have": inventory, "need": [], "wiring": wiring,
                 "code": {"filename": "a.py", "language": "python", "text": ""}, "stl": [], "steps": []}
 
     def summary(self, plan):
@@ -950,6 +952,154 @@ check("build: 'a robot arm that waves' is the waving design", _bp2.parse_goal("a
 check("build: no angle said -> 'move a servo'", _bp2.make_plan("the servo", [], {})["summary"].startswith("To move a servo"), True)
 check("review: lone servo -> the waving arm first",
       _bp.suggest(["servo"], {})["summary"].startswith("With your servo you can build a robot arm that waves"), True)
+
+# --- Dec 7 board fixes ------------------------------------------------------------------
+import datetime  # noqa: E402
+import threading  # noqa: E402
+from imu import Imu, GYRO_PER_DPS  # noqa: E402
+from skills import Cancelled, SkillError  # noqa: E402
+
+FORB = {"ME193/q/will/cmd", "ME193/q/will/status", "ME193/q/will/log", "ME193/q/will/online",
+        "ME193/q/will/plan", "ME193/q/will/eye/req", "ME193/q/will/eye/res"}
+# Item 2: refusals and errors also reach the topic the command named.
+check("topics: named in a command the LLM refuses",
+      planner.named_topics('Show a cat on the matrix then send on topic fred message "done"', (), FORB), ["fred"])
+check("topics: from the plan's send_message steps, then the command, no repeats",
+      planner.named_topics("tell me the yaw on topic fred", [{"skill": "send_message", "topic": "alice", "message": "x"},
+                                                              {"skill": "send_message", "topic": "", "message": "y"}], FORB),
+      ["alice", "fred"])
+check("topics: 'to the topic ME193/q/fred/reply.' (trailing period dropped)",
+      planner.named_topics("send your time to the topic ME193/q/fred/reply.", (), FORB), ["ME193/q/fred/reply"])
+for cmd in ["send it to topic ME193/q/will/cmd", "reply on topic ME193/q/fred/cmd", "send on topic ME193/#",
+            "send on topic ME193/q/will/plan", "send a message to every topic", "what topic are you on?"]:
+    check(f"topics: nothing usable in {cmd!r}", planner.named_topics(cmd, (), FORB), [])
+
+sent2 = []
+ex_t = Executor(disp, FakeImu(None), lambda t, m: sent2.append((t, m)), lambda: "fine", "ME193/q/will/reply")
+ex_t.run([{"skill": "refuse", "reason": "I have no 'cat' picture"}], None, ["fred", "ME193/q/will/reply"])
+check("refuse: said on the reply topic and on fred (once each)", [t for t, _ in sent2], ["ME193/q/will/reply", "fred"])
+sent2.clear()
+ex_t.run([{"skill": "refuse", "reason": "no"}])
+check("refuse: no named topic -> reply topic only; topics don't leak into the next command",
+      [t for t, _ in sent2], ["ME193/q/will/reply"])
+
+# Item 3: reset_yaw with no IMU is an honest error, not "yaw reset to 0".
+sent2.clear()
+try:
+    Executor(disp, FakeImu(None), lambda t, m: sent2.append((t, m)), lambda: "fine", "r").run(
+        planner.intent_plan("reset your yaw")["steps"])
+    check("reset_yaw: no IMU raises SkillError", "no error", "SkillError")
+except SkillError as e:
+    check("reset_yaw: no IMU raises SkillError", str(e), "I can't reset yaw: no IMU is connected.")
+check("reset_yaw: no IMU -> 'My yaw is now 0.' is never sent", sent2, [])
+resets = []
+imu_ok = FakeImu({"yaw": 30.0, "calibrated": True})
+imu_ok.reset_yaw = lambda: resets.append(1)
+sent2.clear()
+Executor(disp, imu_ok, lambda t, m: sent2.append((t, m)), lambda: "fine", "r").run(planner.intent_plan("reset your yaw")["steps"])
+check("reset_yaw: with an IMU it resets and says to keep still",
+      (resets, "keep me still" in sent2[0][1].lower()), ([1], True))
+
+
+def batch(gz_dps, n=10, noise=0.0, k=[0]):
+    rows = []
+    for i in range(n):
+        k[0] += 1
+        jitter = noise * (1 if k[0] % 2 else -1)
+        rows.append(f"0,0,2048,0,0,{round((gz_dps + jitter) * GYRO_PER_DPS)},0")
+    return ";".join(rows)
+
+
+real = Imu()
+for _ in range(20):                     # 2 s still at a 1 deg/s offset -> calibrated, bias ~1
+    real.on_batch(batch(1.0))
+check("imu: boot calibration", (real.calibrated, round(real._bias[2], 1)), (True, 1.0))
+for _ in range(20):                     # the offset drifts to 2 deg/s: yaw creeps
+    real.on_batch(batch(2.0))
+check("imu: a drifted bias makes yaw creep", abs(real.yaw) > 1.5, True)
+real.reset_yaw()
+for _ in range(20):                     # still for 2 s after the reset
+    real.on_batch(batch(2.0))
+check("imu: reset_yaw re-measures the bias when still", round(real._bias[2], 1), 2.0)
+check("imu: yaw stays ~0 after the re-measure (window corrected)", abs(real.yaw) < 0.1, True)
+check("imu: stays calibrated throughout", real.calibrated, True)
+real.reset_yaw()
+for _ in range(60):                     # shaking for 6 s: every window rejected
+    real.on_batch(batch(5.0, noise=20.0))
+check("imu: shaken after reset_yaw -> old bias kept, gives up after 3 windows",
+      (round(real._bias[2], 1), real._rebias_left, real.calibrated), (2.0, 0, True))
+
+# Item 4b: {time}/{date} in US Eastern, with or without tzdata.
+U = datetime.timezone.utc
+for utc, want in [((2026, 7, 1, 12, 0), "2026-07-01 08:00 -0400"), ((2026, 1, 15, 12, 0), "2026-01-15 07:00 -0500"),
+                  ((2026, 3, 8, 6, 59), "2026-03-08 01:59 -0500"), ((2026, 3, 8, 7, 0), "2026-03-08 03:00 -0400"),
+                  ((2026, 11, 1, 5, 59), "2026-11-01 01:59 -0400"), ((2026, 11, 1, 6, 0), "2026-11-01 01:00 -0500"),
+                  ((2026, 12, 8, 3, 30), "2026-12-07 22:30 -0500")]:
+    got = skills._eastern_fallback(datetime.datetime(*utc, tzinfo=U)).strftime("%Y-%m-%d %H:%M %z")
+    check(f"time: fallback Eastern for {utc} UTC", got, want)
+    check(f"time: local_now agrees for {utc} UTC",
+          skills.local_now(datetime.datetime(*utc, tzinfo=U)).strftime("%Y-%m-%d %H:%M %z"), want)
+_real_now = skills.local_now
+skills.local_now = lambda utc=None: _real_now(datetime.datetime(2026, 12, 8, 15, 30, 5, tzinfo=U))
+sent2.clear()
+Executor(disp, FakeImu(None), lambda t, m: sent2.append((t, m)), lambda: "fine", "r").run(
+    [{"skill": "send_message", "topic": "", "message": "{date} {time}"}])
+skills.local_now = _real_now
+check("time: {date} {time} are Eastern (demo at 10:30 a.m.)", sent2, [("r", "2026-12-08 10:30:05")])
+
+# Build plans: no wiring and no STL -> said, not sent to the phone; /stop -> nothing sent.
+out, _ = run_hw(FakeHub({}), [{"skill": "build_plan", "goal": "a time machine"}], builder=FakeBuilder(empty=True))
+check("build: empty plan is said but not published as JSON", [t for t, _ in out], ["r"])
+stop_ev = threading.Event()
+
+
+class StoppingBuilder(FakeBuilder):
+    def make_plan(self, goal, inventory, hardware):
+        stop_ev.set()                      # /stop arrives while the plan is being made
+        return super().make_plan(goal, inventory, hardware)
+
+
+out = []
+try:
+    Executor(disp, FakeImu(None), lambda t, m: out.append((t, m)), lambda: "fine", "r", None, None,
+             hardware=FakeHub({}), builder=StoppingBuilder(), plan_topic="ME193/q/will/plan").run(
+        [{"skill": "build_plan", "goal": "a car"}], stop_ev)
+    check("build: /stop during planning -> Cancelled", "ran", "Cancelled")
+except Cancelled:
+    check("build: /stop during planning -> nothing published (not even the plan JSON)", out, [])
+
+# Item 1: the benchmark can run v5, and old prompts keep their old expectations.
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "llm" / "bench"))
+import run_bench  # noqa: E402
+
+_CASES = Path(__file__).resolve().parent.parent / "llm" / "bench" / "cases.jsonl"
+check("bench: the shipping prompt is a --prompt choice", planner.PROMPT_VERSION in run_bench.PROMPT_ORDER, True)
+check("bench: server flags match llama-server.service",
+      " ".join(run_bench.SERVER_FLAGS) in (_CASES.parent.parent / "llama-server.service").read_text(), True)
+v4c = {c["id"]: c for c in run_bench.load_cases(_CASES, "v4")}
+v5c = {c["id"]: c for c in run_bench.load_cases(_CASES, "v5")}
+check("bench: v4 still has its 62 cases, v5 adds the v5-only ones", (len(v4c), sorted(set(v5c) - set(v4c))),
+      (62, list(range(63, 70))))
+check("bench: #33 (spin the motor) is a refusal for v4, run_motor for v5",
+      (v4c[33]["expect"][-1]["skill"], v4c[33]["cat"], v5c[33]["expect"][-1]["skill"], v5c[33]["cat"]),
+      ("refuse", "ood", "run_motor", "motor"))
+check("bench: #29 (drive 1 meter) stays a refusal in v5", v5c[29]["expect"], [{"skill": "refuse"}])
+for cid, c in sorted(v5c.items()):
+    if c["expect"][0]["skill"] == "refuse":
+        continue
+    # A concrete plan built from the expectation must pass validate() and score as correct.
+    concrete = [{k: (" ".join(v["contains"]) if isinstance(v, dict) and "contains" in v else
+                     "x" if isinstance(v, dict) else v) for k, v in e.items()} for e in c["expect"]]
+    for e in concrete:
+        e.setdefault("topic", "") if e["skill"] == "send_message" else None
+    try:
+        ok = run_bench.plan_ok(c["expect"], planner.validate({"steps": concrete}, run_bench.FORBIDDEN))
+    except planner.PlanError as err:
+        ok = f"PlanError: {err}"
+    if not ok:
+        check(f"bench: expected plan for #{cid} is valid and scores itself correct", ok, True)
+check("bench: v5 servo 270 is refused by validate (case 69 expects a refusal)",
+      run_bench.plan_ok(v5c[69]["expect"], [{"skill": "refuse", "reason": "x"}]), True)
 
 # --- matrix ---------------------------------------------------------------------------
 check("matrix: 'Hi' fits without scrolling", matrix.TextScene("Hi").scrolls, False)

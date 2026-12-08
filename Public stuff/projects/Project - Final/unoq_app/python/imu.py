@@ -24,6 +24,7 @@ DT = 0.01                 # 100 Hz
 BIAS_SAMPLES = 200        # 2 s of gyro averaged at start-up for the zero-rate bias
 STILL_DPS = 3.0           # a bias window counts as "still" if every axis's std dev is below this
 MAX_BIAS_DPS = 20.0       # MPU-6050 zero-rate offset is within about +-20 deg/s
+REBIAS_TRIES = 3          # after reset_yaw: up to 3 windows (~6 s) to find a still one
 ALPHA = 0.98             # complementary filter: gyro weight for pitch/roll
 STALE_S = 1.0             # no batch for this long = IMU considered disconnected
 
@@ -38,6 +39,7 @@ class Imu:
         self._bias_sq = [0.0, 0.0, 0.0]
         self._bias_n = 0
         self.calibrated = False
+        self._rebias_left = 0      # windows left to re-measure the bias (set by reset_yaw)
         self.yaw = 0.0
         self.pitch = 0.0
         self.roll = 0.0
@@ -92,6 +94,28 @@ class Imu:
                     self.yaw = 0.0
                 self._bias_acc, self._bias_sq, self._bias_n = [0.0] * 3, [0.0] * 3, 0
             # Until calibrated, pitch/roll still track gravity; yaw stays 0.
+        elif self._rebias_left:
+            # After reset_yaw: measure the bias again (it drifts with temperature)
+            # while yaw keeps integrating with the old one. A still window
+            # replaces it; a moving one is thrown away, and after
+            # REBIAS_TRIES of those the old bias simply stays. calibrated
+            # never goes back to False, so {yaw} keeps working throughout.
+            g = (gx, gy, gz)
+            self._bias_acc = [s + v for s, v in zip(self._bias_acc, g)]
+            self._bias_sq = [s + v * v for s, v in zip(self._bias_sq, g)]
+            self._bias_n += 1
+            if self._bias_n >= BIAS_SAMPLES:
+                n = self._bias_n
+                mean = [s / n for s in self._bias_acc]
+                std = [math.sqrt(max(0.0, q / n - m * m)) for q, m in zip(self._bias_sq, mean)]
+                if max(std) < STILL_DPS and max(map(abs, mean)) < MAX_BIAS_DPS:
+                    # yaw integrated during the window used the old bias: correct it.
+                    self.yaw -= (mean[2] - self._bias[2]) * n * DT
+                    self._bias = mean
+                    self._rebias_left = 0
+                else:
+                    self._rebias_left -= 1
+                self._bias_acc, self._bias_sq, self._bias_n = [0.0] * 3, [0.0] * 3, 0
         gx, gy, gz = gx - self._bias[0], gy - self._bias[1], gz - self._bias[2]
         self.gyro_dps = (gx, gy, gz)
         if self.calibrated:
@@ -105,9 +129,14 @@ class Imu:
     def connected(self):
         return time.monotonic() - self._last_batch < STALE_S
 
-    def reset_yaw(self):
+    def reset_yaw(self, rebias=True):
+        """yaw = 0 now. rebias: also re-measure the gyro's zero-rate bias over
+        the next 2 s (only kept if the board was still; see _step)."""
         with self._lock:
             self.yaw = 0.0
+            if rebias and self.calibrated:
+                self._rebias_left = REBIAS_TRIES
+                self._bias_acc, self._bias_sq, self._bias_n = [0.0] * 3, [0.0] * 3, 0
 
     def snapshot(self):
         """Values for message placeholders, or None if there's no IMU."""

@@ -11,7 +11,11 @@
 // line up, measure from the gearbox end (the end nearest the shaft) and edit
 // tt_slot_x / tt_slot_dy.
 //
-// 40 x 16 x 27 mm. Print standing on the base, 0.2 mm layers, 4 walls,
+// The shaft axis is 16.5 mm above the base underside so the head or nut of the
+// lower bolt (up to 6.35 mm across a nut's corners) clears the 3 mm base by at
+// least 0.8 mm for any tt_slot_dy from 7 to 9.5.
+//
+// 40 x 16 x 30 mm. Print standing on the base, 0.2 mm layers, 4 walls,
 // 30 % infill. No supports.
 
 include <jim_common.scad>
@@ -19,11 +23,11 @@ include <jim_common.scad>
 length     = 40;
 base_w     = 16;
 thickness  = 3;
-wall_h     = 27;
-axis_h     = thickness + tt_width / 2;   // shaft height above the base underside
+wall_h     = 30;
+axis_h     = 16.5;                       // shaft height above the base underside (bolt heads clear the base)
 shaft_hole = 7;                          // clearance for the gearbox shaft boss
-tt_slot_x  = 29;                         // slot centre from the gearbox end
-tt_slot_dy = 17.5 / 2;                   // slots above / below the shaft axis
+tt_slot_x  = 29;                         // slot center from the gearbox end
+tt_slot_dy = 17.5 / 2;                   // slots above / below the shaft axis (7-9.5; measure your motor)
 slot_w     = 3.4;                        // M3 clearance
 slot_l     = 6;
 

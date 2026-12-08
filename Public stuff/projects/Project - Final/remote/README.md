@@ -107,6 +107,33 @@ bench's `text_mobileclip_s0.npy` (cosine ≥ 0.999).
 | `eye/labels_s0.json` | text embeddings of the part names and "not a part" phrases (S0, 512-d) |
 | `eye/web_s0.json` | image embeddings of 297 web photos of the parts (S0 fp16, int8; optional: without it the page works by name) |
 | `clips/` | Will's old voice clips; no longer used (see below) |
+| `demo.js` | two sample build plans (real `make_plan()` output) for `?demo=car` / `?demo=arm` |
+| `preview.js` | the per-part 3D preview (Preview button on a plan's printed part) |
+
+## Demo without the board, part preview, AR (Dec 7)
+
+- **`?demo=car`, `?demo=arm`** (`?demo=1` = car): after Start the page shows a
+  sample build plan with a "Demo plan" badge. The plans are real output of
+  `unoq_app/python/build_plans.py` (see the top of `site/demo.js` for the exact
+  calls). In demo mode the page never connects to the broker, so nothing is
+  published (typed commands say "Not connected"; "Send log" is disabled).
+- **Preview** on each printed part opens that one part in 3D (made by stl.js from
+  the plan's params, the same shells as the STL). Drag to turn, pinch or scroll to
+  zoom, double tap to reset. three.js loads on that tap, and closing the panel frees
+  the WebGL context and the geometry.
+- **AR opens the camera at once**, straight from the tap, without waiting for jim's
+  voice and without the camera key (the key only unlocks jim's eye requests). The
+  screen stays on while AR is open (Wake Lock API, where Safari has it).
+- **The vision model loads lazily**: on jim's first look/teach, or when you tap
+  Camera, and always after jim's voice has loaded or failed (both at once crashed
+  the iPhone, Dec 6). Never for AR: while AR is open no model load starts, and a
+  look then gets "busy". A first look that has to start the model waits up to
+  3.5 s for it (fast from the cache), else jim hears "still loading".
+- `marker.html` stores the marker size for the AR view only when `?mm=` is given;
+  without it, it draws the size the AR view already uses.
+- `node tests/test_phone_page.mjs` covers these (demo plan shape vs stl.js and
+  assembly.js, marker size, wake lock, preview math, the lazy model, index.html's
+  inline scripts parse).
 
 ## Why the page needs the encrypted broker port
 

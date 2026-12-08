@@ -8,6 +8,7 @@ same validation) and score the plan against the expected one.
 
     python3 run_bench.py --planner ~/ArduinoApps/jim/python --models ~/models/*.gguf
     python3 run_bench.py ... --no-grammar        # same, without the JSON grammar
+    python3 run_bench.py ... --prompt v5         # the shipping prompt (planner.PROMPT_VERSION)
 
 Writes results/<tag>_<model>.json (every case) and prints a summary table.
 Standard library only (runs on the board's own Python 3.13).
@@ -19,6 +20,13 @@ Scoring per case:
              the same order, and for each expected argument either an exact
              (case/punctuation-insensitive) match, {"contains": [...]} all
              present, or {"any": true}. A refuse step matches any reason.
+
+Per-prompt expectations: when jim gains a skill, a command that used to be
+out of domain can become doable (v5 added motors, so 'Type "Hi" ... and then
+spin the motor' is no longer a refusal). Such a case keeps its old "expect"
+(so earlier runs re-score the same) and adds "expect_v5" / "cat_v5", which
+apply from that prompt on. Cases with "min_prompt": "v5" exist only from v5
+(they test skills older prompts don't have) and are skipped for older ones.
 """
 
 import argparse
@@ -34,8 +42,35 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 # Same forbidden set as the app (main.FORBIDDEN_TOPICS).
-FORBIDDEN = {"ME193/q/will/cmd", "ME193/q/will/status", "ME193/q/will/log", "ME193/q/will/online"}
-SERVER_FLAGS =["-c", "2048", "-t", "4", "-np", "1", "-cram", "256", "--jinja"]
+FORBIDDEN = {"ME193/q/will/cmd", "ME193/q/will/status", "ME193/q/will/log", "ME193/q/will/online",
+             "ME193/q/will/eye/req", "ME193/q/will/eye/res", "ME193/q/will/plan"}
+# Same as llm/llama-server.service.
+SERVER_FLAGS = ["-c", "3072", "-t", "4", "-np", "1", "-cram", "256", "--jinja"]
+PROMPT_ORDER = ["v1", "v2", "v3", "v4", "v5"]
+
+
+def _at_least(version, since):
+    return PROMPT_ORDER.index(version) >= PROMPT_ORDER.index(since)
+
+
+def for_prompt(case, version):
+    """The case as scored for this prompt version, or None if it doesn't apply.
+    expect_<v>/cat_<v> override from version <v> on (the latest one that applies)."""
+    if case.get("min_prompt") and not _at_least(version, case["min_prompt"]):
+        return None
+    out = dict(case)
+    for v in PROMPT_ORDER:
+        if _at_least(version, v):
+            if f"expect_{v}" in case:
+                out["expect"] = case[f"expect_{v}"]
+            if f"cat_{v}" in case:
+                out["cat"] = case[f"cat_{v}"]
+    return out
+
+
+def load_cases(path, version):
+    raw = [json.loads(line) for line in open(path, encoding="utf-8") if line.strip()]
+    return [c for c in (for_prompt(r, version) for r in raw) if c is not None]
 
 
 def norm(s):
@@ -138,7 +173,11 @@ def run_model(model_path, args, planner, cases):
                     rec.update(valid=False, steps=steps, error=str(e))
                 rec["correct"] = plan_ok(case["expect"], steps)
             except planner.PlanError as e:
-                rec.update(json_ok=False, valid=False, correct=False, error=str(e))
+                # Not JSON, or refused by the planner's own checks (an ungrounded
+                # part name). main.make_plan turns either into a refusal: score that.
+                steps = [{"skill": "refuse", "reason": f"(planner) {e}"}]
+                rec.update(json_ok=not str(e).startswith("model output is not JSON"), valid=False,
+                           steps=steps, error=str(e), correct=plan_ok(case["expect"], steps))
             except OSError as e:
                 rec.update(json_ok=False, valid=False, correct=False, error=f"request failed: {e}")
             out["cases"].append(rec)
@@ -204,13 +243,13 @@ def main():
     ap.add_argument("--port", type=int, default=8091)
     ap.add_argument("--no-grammar", action="store_true")
     ap.add_argument("--limit", type=int, default=0)
-    ap.add_argument("--prompt", default="v4", choices=["v1", "v2", "v3", "v4"])
+    ap.add_argument("--prompt", default="v5", choices=PROMPT_ORDER)
     args = ap.parse_args()
 
     sys.path.insert(0, args.planner)
     import planner  # the app's own planner.py
 
-    cases = [json.loads(l) for l in open(args.cases) if l.strip()]
+    cases = load_cases(args.cases, args.prompt)
     if args.limit:
         cases = cases[:args.limit]
     (HERE / "results").mkdir(exist_ok=True)

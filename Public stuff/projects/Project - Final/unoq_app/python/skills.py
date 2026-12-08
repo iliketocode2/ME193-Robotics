@@ -21,6 +21,7 @@ moment the step runs, so "wait 5 seconds then tell me the yaw" reports the
 yaw after the wait, not when the command arrived.
 """
 
+import datetime
 import json
 import re
 import threading
@@ -32,6 +33,32 @@ from phone_vision import NoCamera
 _PLACEHOLDER = re.compile(r"\{(\w+)\}")
 MAX_SHOWN_TEXT = 80      # ~10 s of scrolling at most
 MAX_SENT_MESSAGE = 1000
+TIMEZONE = "America/New_York"   # {time}/{date}: the board's container clock is UTC
+
+
+def _eastern_fallback(utc):
+    """US Eastern without tzdata: EST (UTC-5), or EDT (UTC-4) from 2 a.m. on
+    the second Sunday of March to 2 a.m. on the first Sunday of November
+    (the US rule since 2007)."""
+    def sunday(month, nth):
+        first = datetime.datetime(utc.year, month, 1)
+        return first + datetime.timedelta(days=(6 - first.weekday()) % 7 + 7 * (nth - 1))
+    start = sunday(3, 2) + datetime.timedelta(hours=2 + 5)    # 2:00 EST = 07:00 UTC
+    end = sunday(11, 1) + datetime.timedelta(hours=2 + 4)     # 2:00 EDT = 06:00 UTC
+    naive = utc.replace(tzinfo=None)
+    offset = -4 if start <= naive < end else -5
+    return utc.astimezone(datetime.timezone(datetime.timedelta(hours=offset)))
+
+
+def local_now(utc=None):
+    """Now in America/New_York: zoneinfo if the container has tzdata,
+    otherwise the fixed US Eastern DST rule above."""
+    utc = utc or datetime.datetime.now(datetime.timezone.utc)
+    try:
+        from zoneinfo import ZoneInfo
+        return utc.astimezone(ZoneInfo(TIMEZONE))
+    except Exception:          # ImportError, ZoneInfoNotFoundError (no tzdata), ...
+        return _eastern_fallback(utc)
 
 
 class Cancelled(Exception):
@@ -82,15 +109,16 @@ class Executor:
         self.default_topic = default_topic
         self._cancel = threading.Event()
         self.current = "idle"          # human-readable, read by /status
+        self.topics = []               # extra topics the command named (refusals go there too)
 
     # --- live values -------------------------------------------------------
     def _values(self, names):
         """Returns (values, missing): missing maps a name to why it can't be read."""
         values, missing = {}, {}
         if names & {"time", "date"}:
-            now = time.localtime()
-            values["time"] = time.strftime("%H:%M:%S", now)
-            values["date"] = time.strftime("%Y-%m-%d", now)
+            now = local_now()
+            values["time"] = now.strftime("%H:%M:%S")
+            values["date"] = now.strftime("%Y-%m-%d")
         if "status" in names:
             values["status"] = self.status_fn()
         imu_names = names & {"yaw", "pitch", "roll", "temperature", "accel", "gyro"}
@@ -246,13 +274,19 @@ class Executor:
             raise Cancelled()
 
     # --- the skills ----------------------------------------------------------
-    def run(self, steps, cancel=None):
+    def run(self, steps, cancel=None, topics=()):
         """Run every step. Returns a list of result strings (one per step).
 
         cancel: a threading.Event that /stop sets. The caller owns it and
         never clears it (main.py swaps in a fresh one for the next command),
-        so a /stop can't be erased by a command that is just starting."""
+        so a /stop can't be erased by a command that is just starting.
+
+        topics: topics the command named (planner.named_topics, already
+        checked against the forbidden ones). A refusal goes there as well
+        as to the default topic, so 'show a cat ... send on topic fred'
+        tells fred why nothing came."""
         self._cancel = cancel or threading.Event()
+        self.topics = [t for t in topics if t and t != self.default_topic]
         results = []
         try:
             for i, step in enumerate(steps, 1):
@@ -282,8 +316,10 @@ class Executor:
             self.display.clear()
             return "cleared the display"
         if skill == "reset_yaw":
-            self.imu.reset_yaw()
-            return "yaw reset to 0"
+            if not self.imu.snapshot():
+                raise SkillError("I can't reset yaw: no IMU is connected.")
+            self.imu.reset_yaw()          # also re-measures the gyro bias (board must be still ~2 s)
+            return "yaw reset to 0 (re-measuring the gyro bias; keep the board still for 2 s)"
         if skill == "wait":
             self._sleep(step["seconds"])
             return f"waited {step['seconds']:g}s"
@@ -339,7 +375,8 @@ class Executor:
             return msg
         if skill == "refuse":
             reason = step["reason"]
-            self.publish(self.default_topic, f"Sorry, I can't do that: {reason}")
+            for topic in [self.default_topic] + self.topics:
+                self.publish(topic, f"Sorry, I can't do that: {reason}")
             return f"refused: {reason}"
         raise ValueError(f"unknown skill {skill}")
 
@@ -458,11 +495,11 @@ class Executor:
         hw, parts = self._hw_and_parts()
         plan = self.builder.suggest(parts, hw)
         said = plan.get("summary", "")
+        self._check()          # a /stop during the phone refresh: send nothing
         if send and self.plan_topic and plan.get("code", {}).get("text"):
             self.publish(self.plan_topic, json.dumps(plan))
         elif not send:
             said = re.split(r"(?<=[.!?])\s", said, maxsplit=1)[0]   # a build_plan step follows with the details
-        self._check()
         self.publish(self.default_topic, said[:MAX_SENT_MESSAGE])
         return f"suggested builds ({len(parts)} parts)"
 
@@ -472,12 +509,20 @@ class Executor:
         hw, parts = self._hw_and_parts()
         plan = self.builder.make_plan(goal, parts, hw)
         said = self.builder.summary(plan)
-        if self.plan_topic:
-            self.publish(self.plan_topic, json.dumps(plan))
         msg = f"{lead} {said}".strip() if lead else said
-        self._check()
+        self._check()          # after a /stop, neither the plan nor the summary goes out
+        if self.plan_topic and _has_build_content(plan):
+            self.publish(self.plan_topic, json.dumps(plan))
         self.publish(self.default_topic, msg[:MAX_SENT_MESSAGE])
         return f"build plan for {goal!r}"
+
+
+def _has_build_content(plan):
+    """Worth sending to the phone page: some wiring or a part to print. A plan
+    with neither (e.g. "I don't know how to build that") is only said."""
+    if not isinstance(plan, dict):
+        return False
+    return bool(plan.get("wiring")) or bool(plan.get("stl"))
 
 
 def describe(step):

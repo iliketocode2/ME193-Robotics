@@ -57,6 +57,8 @@ const TEACH_GAP_MS = 300;
 const LAST_LOOK_MS = 120000;
 const MAX_SKEW_MS = 120000;        // drop requests older (or newer) than this
 const CAMERA_WAIT_MS = 2500;       // a request while the camera is (re)starting waits this long
+const MODEL_WAIT_MS = 3500;        // a look/teach that starts the model load waits this long for it
+                                   // (jim waits 6 s for a look; from the cache the model is ~1-3 s)
 const MAX_QUEUE = 4;
 const JPEG_LONG_SIDE = 512;
 const JPEG_QUALITY = 0.6;
@@ -224,7 +226,14 @@ const S = {
   video: null, stream: null, overlay: null, mb: 0, dtype: DTYPE,
   key: null, keyStr: null, rows: [], labels: null, web: null, lastLook: null,
   queue: [], current: null, seen: new Map(), unreadable: 0, opened: 0, stale: 0, triedFallback: false,
+  held: false,                     // holdModel(true): don't start loading the model (the AR view is open)
 };
+// The model loads lazily: when jim asks for a look/teach, or when the page asks for it
+// (the Camera button). Never just because the camera started (the AR view uses the camera
+// too). Before downloading it waits for gate() (the page: until jim's voice has loaded or
+// failed; both at once was too much memory for an iPhone, Dec 6) and while held.
+let gate = () => Promise.resolve();
+let unhold = null, heldP = Promise.resolve();
 const listeners = new Set();
 let ort = null, session = null, loading = null, debugTimer = null;
 let embedChain = Promise.resolve();
@@ -237,10 +246,12 @@ function statusText() {
   if (S.camera === "error") return S.note || "camera blocked";
   if (!S.wanted) return "camera off";
   if (S.paused) return "camera paused while you talk";
+  if (S.model === "waiting") return S.held ? "camera on · the vision model loads after the AR view closes"
+                                            : "camera on · the vision model loads after jim's voice";
   if (S.model === "loading") return `loading model ${Math.round(S.mb)}/${MODEL_MB[S.dtype].toFixed(0)} MB…`;
   if (S.model === "failed") return "the vision model failed to load: " + S.note;
   if (S.camera !== "live") return "starting camera…";
-  if (S.model !== "ready") return "camera on";
+  if (S.model !== "ready") return "camera on · the vision model loads when jim first looks";
   const n = knownLabels(S.rows).length;
   // Blame the key only while nothing has opened: once one request has, unreadable
   // messages are someone else's noise on the public broker.
@@ -309,8 +320,16 @@ if (typeof document !== "undefined") {
 // ---- model --------------------------------------------------------------------------
 function loadModel() {
   if (loading) return loading;
-  S.model = "loading"; S.mb = 0; emit();
+  S.model = "waiting"; S.mb = 0; emit();
   loading = (async () => {
+    await Promise.resolve(gate()).catch(() => {});      // jim's voice first (memory)
+    while (S.held) await heldP;                         // not while the AR view is open
+    if (!S.wanted) {                                    // Camera turned off meanwhile: not needed yet
+      S.model = "idle"; loading = null; emit();
+      return;
+    }
+    S.model = "loading"; emit();
+    log("loading the vision model");
     ort = await getOrt();
     const labelsP = fetch(LABELS_URL).then(r => { if (!r.ok) throw new Error("labels " + r.status); return r.json(); });
     // (a timeout, so a fetch that never settles can't hold up "ready")
@@ -555,8 +574,13 @@ async function ready() {           // -> null or an error code
   if (!S.wanted || S.camera === "error") return "camera_off";
   if (!(await waitForCamera(CAMERA_WAIT_MS))) return "camera_off";
   if (S.model === "failed") return "model_failed";
-  if (S.model !== "ready") return "model_loading";
-  return null;
+  if (S.model === "ready") return null;
+  if (S.held) return "busy";                     // the AR view is open: no model load now
+  // first look/teach: start the model now and give it a moment (fast from the cache)
+  const p = loadModel();
+  await Promise.race([p, new Promise(r => setTimeout(r, MODEL_WAIT_MS))]);
+  if (S.model === "ready") return null;
+  return S.model === "failed" ? "model_failed" : "model_loading";
 }
 
 async function run(job) {
@@ -627,18 +651,32 @@ function debugLoop() {
 }
 
 // ---- public API -----------------------------------------------------------------------
-// start({video, key, overlay}): turn the camera on (asks permission the first time)
-// and load the model if it isn't yet. overlay: an element for the debug readout.
+// start({video, key, overlay, model}): turn the camera on (asks permission the first
+// time). getUserMedia is called synchronously inside this call, so calling start() from
+// a tap handler keeps iOS's "user gesture" rule. model: true also loads the vision model
+// (after gate() and while not held); false (the AR view) leaves it for the first look.
+// overlay: an element for the debug readout.
 async function start(opts = {}) {
   if (opts.video) S.video = opts.video;
   if ("key" in opts) setKey(opts.key);
   if ("overlay" in opts) S.overlay = opts.overlay;
   S.wanted = true; S.paused = false;
+  const cam = startCamera();       // first: nothing async before getUserMedia
   loadMemory();
-  const cam = startCamera();
-  loadModel();
+  if (opts.model) loadModel();
   debugLoop();
   await cam;
+}
+
+// The page's memory rules for the model (see "gate" above).
+function setModelGate(f) { gate = typeof f === "function" ? f : () => Promise.resolve(); }
+function holdModel(on) {
+  on = !!on;
+  if (on === S.held) return;
+  S.held = on;
+  if (on) heldP = new Promise(r => { unhold = r; });
+  else if (unhold) { unhold(); unhold = null; }
+  emit();
 }
 
 function stop() {
@@ -659,6 +697,6 @@ function resume() {
 }
 
 if (typeof window !== "undefined") {
-  window.jimEye = { start, stop, pause, resume, handle, state, onState, setKey };
+  window.jimEye = { start, stop, pause, resume, handle, state, onState, setKey, loadModel, setModelGate, holdModel };
   window.dispatchEvent(new Event("jimeye"));
 }

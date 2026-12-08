@@ -15,11 +15,11 @@ Search ([vision/](vision)).
 | Requirement | Where |
 |---|---|
 | Commands on `ws://test.mosquitto.org:8080`, topic `ME193/q/will/cmd` | [unoq_app/python/main.py](unoq_app/python/main.py) (paho-mqtt over websockets) |
-| `/status`: running, and what it's doing right now | `/status` → `ME193/q/will/status`, answered from the MQTT thread so it works mid-command |
+| `/status`: running, and what it's doing right now | `/status` → `ME193/q/will/status` and `ME193/q/will/reply` (`/status fred` also sends it to `fred`), answered from the MQTT thread so it works mid-command |
 | Run commands through an LLM, with skills | [planner.py](unoq_app/python/planner.py) (prompt + JSON-schema grammar) → [skills.py](unoq_app/python/skills.py) |
 | Return requested info (yaw etc.) or "I am done" | `send_message` skill with live values (`{yaw}`, `{temperature}`, ...) filled in when the step runs |
-| Knows its limits | `refuse` skill, plan validation, honest "I can't read yaw: no IMU is connected" instead of made-up numbers |
-| Compare two or more models | [llm/bench](llm/bench) (6 LLMs on the board, 62 test commands) and [vision/](vision) (3 vision models, MobileCLIP-S0, MobileCLIP-S2 and CLIP ViT-B/32, each at fp32 and int8: 6 versions) |
+| Knows its limits | `refuse` skill, plan validation, honest "I can't read yaw: no IMU is connected" instead of made-up numbers. Refusals and errors go to `/reply` *and* to the topic the command named (never to a command or system topic) |
+| Compare two or more models | [llm/bench](llm/bench) (6 LLMs on the board, 62 test commands; prompt v4, see below) and [vision/](vision) (3 vision models, MobileCLIP-S0, MobileCLIP-S2 and CLIP ViT-B/32, each at fp32 and int8: 6 versions) |
 
 ## How it works
 
@@ -136,6 +136,48 @@ files in the same folder: `gemini_model.txt` (another model name) and
 
 ## Model comparison
 
+> **Which prompt these numbers are for.** Every accuracy number in this section was
+> measured with prompts **v1-v4**. The app now ships prompt **v5**
+> (`PROMPT_VERSION` in [planner.py](unoq_app/python/planner.py)), which adds motors
+> (`run_motor`, `stop_motors`, `set_servo`) and `build_plan`, and drops "motors or
+> wheels" from what jim lacks. **v5 has not been benchmarked yet**; its row below is a
+> placeholder until the board run.
+>
+> | Prompt | Model | Correct (of 62) | Held-out | Out-of-domain refused | Median per command |
+> |---|---|---|---|---|---|
+> | v4 (published, runs 4-5) | Qwen3-1.7B Q4_K_M | 60/62 (97%) | see run 4 | see run 4 | 17.6 s |
+> | **v5 (shipping)** | Qwen3-1.7B Q4_K_M | *pending board run* | *pending* | *pending* | *pending* |
+>
+> **Test-set changes for v5** ([cases.jsonl](llm/bench/cases.jsonl)). With motors, case #33
+> ('Type "Hi" ... and then spin the motor') is no longer out of domain, so it has an
+> `expect_v5` (show "Hi", then `run_motor`) next to its old refusal. v1-v4 runs still score
+> against the refusal, so their published numbers don't change (re-scored: v4 still 60/62,
+> v3 still 51/52). Case #29 ("drive forward 1 meter") stays a refusal in v5: `run_motor`
+> takes speed and seconds, and jim has no wheel size, encoders or distance sensor, so any
+> motor plan for "1 meter" would be a made-up distance. Cases #63-69 are new, v5-only and
+> held out (motors, servo, a wiring question, two refusals). They were written after the v5
+> prompt was frozen and have never been used to tune it. [rescore.py](llm/bench/rescore.py)
+> can't stand in for the v5 run: a different prompt changes what the model writes.
+>
+> **Run the v5 benchmark on the board** (~25-30 min; it starts its own llama-server on
+> port 8091, so stop the app's server first to leave RAM for it):
+>
+> ```bash
+> python tools/deploy.py                                   # the board gets the current planner.py
+> scp -r llm arduino@<board-ip>:~/final-llm                # bench + the new llama-server.service
+> ssh arduino@<board-ip>
+> systemctl --user stop llama-server
+> cd ~/final-llm/bench && python3 run_bench.py --prompt v5 --models ~/models/Qwen3-1.7B-Q4_K_M.gguf 2>&1 | tee results/run6_v5.log
+> cp ~/final-llm/llama-server.service ~/.config/systemd/user/ && systemctl --user daemon-reload
+> systemctl --user start llama-server                      # now with -c 3072
+> exit
+> scp "arduino@<board-ip>:~/final-llm/bench/results/{grammar_v5_Qwen3-1.7B-Q4_K_M.json,summary_grammar_v5.json,run6_v5.log}" llm/bench/results/
+> ```
+>
+> Then replace the "pending" row with `first40_correct_pct`, `heldout_correct_pct`,
+> `ood_refused_pct` and `median_s` from `summary_grammar_v5.json` (the first-40 column covers
+> the 50 non-held-out cases, the held-out column covers #41-52 and #63-69).
+
 Every number below was measured on jim itself (4x Cortex-A53, 4 GB) by
 [llm/bench/run_bench.py](llm/bench/run_bench.py). It runs each model in llama-server with the
 production flags and sends every command in [cases.jsonl](llm/bench/cases.jsonl) through the
@@ -232,6 +274,12 @@ Both files then ran the 62 test commands back to back, with the app running
 | Q4_K_M | **60/62** | 17.6 s | 32.6 s | 195 s | 1432 MB |
 | Q4_0 | 54/62 | 12.8 s | 23.2 s | 75 s | 1889 MB |
 
+These runs used `-c 2048`. For v5's longer prompt (roughly 1.3-1.4k tokens instead of
+~960, plus up to 512 generated) the service now uses `-c 3072`. By our estimate that adds
+about 0.1 GB of KV cache (Qwen3-1.7B: 28 layers x 8 KV heads x 128 x 2 (K and V) x 2 bytes, about
+112 KiB per token), so expect a peak near 1.55 GB, still well inside the board's 3.6 GB.
+The v5 board run will measure the real number.
+
 Q4_K_M reproduced run 4's 60/62. Q4_0 saves ~5 s per command but gets important commands
 wrong. "What am I holding?" copies an example's part name, so jim refuses it. "How far away
 is the wall?" becomes "The wall is {accel} meters away", a made-up distance. jim stays on
@@ -263,6 +311,9 @@ python tools/mqtt_cmd.py --listen
 
 # tests that need no board
 python tests/test_offline.py
+python tests/test_main.py
+python tests/test_build_plans.py
+python tests/test_hardware.py
 python tests/test_web_lookup.py
 node tests/test_eye_web.mjs        # web examples on the phone page (Node 18+, no packages)
 ```
@@ -275,14 +326,15 @@ From Git Bash, prefix slash commands with `MSYS_NO_PATHCONV=1` (otherwise `/stat
 |---|---|
 | `unoq_app/` | The App Lab app (`python/` runs in Docker on the board, `sketch/` on the STM32) |
 | `llm/setup_jim.sh`, `llm/llama-server.service` | Board setup and the LLM service |
-| `llm/bench/` | Benchmark: `cases.jsonl` (52 commands; 41-52 held out), `run_bench.py`, `results/` |
+| `llm/bench/` | Benchmark: `cases.jsonl` (69 commands: 62 for every prompt, 41-52 held out; 63-69 v5-only, held out), `run_bench.py` (`--prompt v1`...`v5`), `rescore.py`, `results/` |
 | `unoq_app/python/phone_vision.py`, `eye_crypto.py` | Board side of the phone camera: requests to the phone, AES-GCM for the eye topics |
 | `unoq_app/python/web_lookup.py` | Gemini + Google Search lookup (Claude fallback), with rate limits |
 | `unoq_app/python/vision.py` | The old board webcam version; not imported, kept as a fallback plan |
 | `vision/` | Part recognition: part list, phone labels, benchmark, results ([README](vision/README.md)) |
 | `remote/` | Jim Remote page (GitHub Pages) with the phone camera (`site/eye.js`), voice clips, iOS Shortcut guide ([README](remote/README.md)) |
 | `tools/` | `deploy.py`, `mqtt_cmd.py`, `eye_cli.py` (talks to the phone camera like the board does, for testing the page) |
-| `tests/test_offline.py` | Rule planner, validation, executor and phone-camera checks with fakes |
+| `tests/test_offline.py` | Rule planner, validation, executor, IMU, time zone, bench cases and phone-camera checks with fakes |
+| `tests/test_main.py` | `main.py` with a fake Bridge and MQTT client: refusals/errors to the named topic, `/status`, `/ask`, the matrix loop |
 | `tests/test_web_lookup.py` | Web lookup with a fake Gemini client: setup, retries, rate limits, timeout, `/stop` |
 | `tests/test_eye_web.mjs` | The phone page's web examples file and how `identify()` uses it |
 

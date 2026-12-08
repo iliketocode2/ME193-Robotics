@@ -381,6 +381,36 @@ def clean_topic(topic, forbidden=()):
     return topic
 
 
+_TOPIC_NAMED = re.compile(
+    r"\b(?:on|to)\s+(?:the\s+)?(?:mqtt\s+)?topic\s+[\"“'‘]?(?P<topic>[A-Za-z0-9_\-/.]{1,60})"
+    r"(?=[\s\"”'’,;:!?]|$)", re.I)   # must end cleanly: "ME193/#" is not read as "ME193/"
+
+
+def named_topics(command="", steps=(), forbidden=()):
+    """The topics a command asked to be answered on, so a refusal or an error
+    reaches the user there too (not only the default reply topic).
+
+    From the plan's send_message steps first, then from the raw command with
+    a strict pattern ("on topic fred", "to the topic ME193/q/fred/reply").
+    Every topic goes through clean_topic, so command and system topics,
+    wildcards and any robot's .../cmd are never returned."""
+    found = []
+    for s in steps or ():
+        if isinstance(s, dict) and s.get("skill") == "send_message" and s.get("topic"):
+            found.append(str(s["topic"]))
+    for m in _TOPIC_NAMED.finditer(command or ""):
+        found.append(m.group("topic").rstrip("."))
+    out = []
+    for t in found:
+        try:
+            t = clean_topic(t, forbidden)
+        except PlanError:
+            continue
+        if t and t not in out:
+            out.append(t)
+    return out
+
+
 def validate(plan, forbidden_topics=()):
     """Return a cleaned list of steps, or raise PlanError."""
     if not isinstance(plan, dict) or not isinstance(plan.get("steps"), list):
@@ -860,7 +890,10 @@ def _intent_one(command, asked=False):
         return {"steps": [{"skill": "send_message", "topic": "",
                            "message": f"My {word} is {{{what}}} {_IMU_UNITS[what]}."}]}
     if _RESET_YAW.match(t):
-        return {"steps": [{"skill": "reset_yaw"}, {"skill": "send_message", "topic": "", "message": "My yaw is now 0."}]}
+        # reset_yaw raises SkillError ("no IMU is connected") before this message
+        # is sent, so "now 0" is only said when it's true.
+        return {"steps": [{"skill": "reset_yaw"}, {"skill": "send_message", "topic": "", "message":
+                           "My yaw is now 0. Keep me still for 2 seconds while I re-measure the gyro."}]}
     m = _DECLARE_SERVO.match(t)
     if m:
         return {"steps": [{"skill": "declare_servo", "pin": int(m.group("pin"))}]}
@@ -1117,13 +1150,24 @@ class LLMPlanner:
             plan = json.loads(_strip_fences(text))
         except json.JSONDecodeError as e:
             raise PlanError(f"model output is not JSON: {text[:120]!r}") from e
-        if self.prompt_version in ("v3", "v4", "v5"):
-            plan = repair_placeholders(plan, command, PROMPT_PLACEHOLDERS[self.prompt_version])
-        if self.prompt_version in ("v4", "v5"):
-            check_names_grounded(plan, command)
+        plan, guarded = postprocess(plan, command, self.prompt_version)
         if self.prompt_version == "v5":
-            plan, info["guarded"] = guard_echo(plan, command, self.prompt_version)
+            info["guarded"] = guarded
         return plan, info
+
+
+def postprocess(plan, command, version=PROMPT_VERSION):
+    """What the app does to the model's JSON before validate(). Shared with
+    llm/bench/rescore.py so a re-score runs exactly the shipping steps.
+    Returns (plan, guarded). Raises PlanError (ungrounded part name)."""
+    guarded = False
+    if version in ("v3", "v4", "v5"):
+        plan = repair_placeholders(plan, command, PROMPT_PLACEHOLDERS[version])
+    if version in ("v4", "v5"):
+        check_names_grounded(plan, command)
+    if version == "v5":
+        plan, guarded = guard_echo(plan, command, version)
+    return plan, guarded
 
 
 class PlanCancelled(Exception):

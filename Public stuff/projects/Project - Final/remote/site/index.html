@@ -88,6 +88,26 @@
     padding: 6px; background: var(--bg); border-radius: 6px; }
   .plan summary { font-size: 14px; color: var(--accent); }
   .plan a { color: var(--accent); }
+  .plan .arbutton { margin: 6px 0 4px; font-size: 14px; padding: 8px 14px; font-weight: 600; }
+  .plan .stlinfo { font-size: 12px; opacity: .75; margin-top: 2px; }
+  .plan .stlrow { display: flex; gap: 8px; align-items: center; margin: 4px 0 8px; flex-wrap: wrap; }
+  .plan .stlrow button { font-size: 13px; padding: 5px 10px; }
+  .plan .stlrow a { font-size: 12px; }
+  .demobadge { display: inline-block; font-size: 11px; font-weight: 700; letter-spacing: .04em; text-transform: uppercase;
+    color: var(--accent-ink); background: var(--warn); border-radius: 6px; padding: 2px 7px; margin-bottom: 4px; }
+  /* one printed part in 3D (preview.js) */
+  .pvwrap { position: fixed; inset: 0; z-index: 30; background: rgba(0,0,0,.45); display: flex; align-items: center;
+    justify-content: center; padding: calc(env(safe-area-inset-top) + 12px) 12px calc(env(safe-area-inset-bottom) + 12px); }
+  .pvpanel { width: min(100%, 460px); background: var(--panel); color: var(--ink); border-radius: 14px; padding: 10px 12px 12px;
+    border: 1px solid var(--line); display: flex; flex-direction: column; gap: 6px; }
+  .pvtop { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  .pvtitle { text-transform: capitalize; }
+  .pvclose { width: 36px; height: 36px; border-radius: 18px; border: 1px solid var(--line); background: var(--bg); color: var(--ink); font-size: 16px; }
+  .pvstage { position: relative; width: 100%; aspect-ratio: 1 / 1; max-height: 60vh; background: var(--bg); border-radius: 10px; overflow: hidden; }
+  .pvcanvas { width: 100%; height: 100%; display: block; touch-action: none; }
+  .pvmsg { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; font-size: 13px; color: var(--muted); padding: 12px; text-align: center; }
+  .pvsize { font-size: 13px; }
+  .pvhint { font-size: 12px; color: var(--muted); }
 
   /* voice-memo bubble shown while you hold the talk button */
   .memo { align-self: flex-end; background: var(--you); max-width: 85%; min-width: 210px; padding: 10px 12px;
@@ -127,6 +147,24 @@
     border: 2px dashed rgba(255, 255, 255, 0.75); border-radius: 4px; pointer-events: none; }
   #eyedebug { position: absolute; left: 4px; top: 4px; margin: 0; padding: 3px 5px; border-radius: 6px;
     font: 10px/1.3 ui-monospace, Menlo, monospace; color: #fff; background: rgba(0, 0, 0, 0.55); pointer-events: none; }
+  /* AR view (ar.js): the camera box goes full screen; video and 3D canvas share the
+     same cover crop so the robot lines up with the video */
+  .camwrap.ar { position: fixed; inset: 0; width: 100vw !important; height: 100vh; height: 100dvh;
+    aspect-ratio: auto !important; border-radius: 0; z-index: 20; margin: 0; }
+  .camwrap.ar video, .camwrap.ar .arcanvas { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+  .camwrap.ar .cropbox, .camwrap.ar #eyedebug { display: none; }
+  .arui { position: absolute; inset: 0; display: flex; flex-direction: column; justify-content: space-between;
+    padding: calc(env(safe-area-inset-top) + 8px) 10px calc(env(safe-area-inset-bottom) + 10px); touch-action: none;
+    -webkit-user-select: none; user-select: none; color: #fff; }
+  .artop { display: flex; align-items: center; gap: 8px; }
+  .artitle { flex: 1; font-weight: 600; font-size: 15px; text-shadow: 0 1px 3px #000; }
+  .arclose { width: 40px; height: 40px; border-radius: 20px; border: none; background: rgba(0,0,0,.55); color: #fff; font-size: 18px; }
+  .arstatus, .arlabel { align-self: center; max-width: 92%; text-align: center; font-size: 13px; padding: 6px 10px;
+    border-radius: 10px; background: rgba(0,0,0,.55); margin-top: 6px; }
+  .arlabel { background: rgba(255,138,31,.92); color: #111; font-weight: 600; margin-top: auto; margin-bottom: 8px; }
+  .arbar { display: flex; gap: 8px; justify-content: center; flex-wrap: wrap; }
+  .arbtn { font-size: 13px; padding: 8px 12px; border-radius: 10px; border: none; background: rgba(0,0,0,.6);
+    color: #fff; text-decoration: none; }
   #caminfo { font-size: 12px; color: var(--muted); margin-top: 4px; text-align: center; }
   .camopts { font-size: 12px; color: var(--muted); text-align: center; margin-top: 2px; }
   #debugbar { display: flex; gap: 6px; flex-wrap: wrap; padding: 6px 0 0; border-top: 1px solid var(--line); }
@@ -178,11 +216,15 @@
 <pre id="debug" hidden></pre>
 
 <script src="https://unpkg.com/mqtt@5.10.1/dist/mqtt.min.js"></script>
-<script type="module" src="eye.js"></script>
+<script type="module" src="eye.js?v=2"></script>
 <script type="module">
 import { Flow, Speaker, DEFAULT_PHRASES } from "./flow.js";
 import { loadVoice } from "./tts.js";
 import { errorText } from "./ort.js";
+import { prepare as prepareSTL, shareableFile } from "./stl.js?v=2";
+import { ARView, canShow as canShowAR, loadLibs as loadARLibs } from "./ar.js?v=2";
+import { openPreview } from "./preview.js?v=1";
+import { demoKind, demoPlan } from "./demo.js?v=1";
 
 // ---- settings -----------------------------------------------------------------------
 // The page is served over HTTPS, so it must use the broker's encrypted websocket port
@@ -195,6 +237,9 @@ const T = { cmd: `ME193/q/${NAME}/cmd`, reply: `ME193/q/${NAME}/reply`, status: 
             log: `ME193/q/${NAME}/log`, online: `ME193/q/${NAME}/online`, plan: `ME193/q/${NAME}/plan`,
             eyeReq: `ME193/q/${NAME}/eye/req`, eyeRes: `ME193/q/${NAME}/eye/res` };
 const VOICE = Q.get("voice") === "low" ? "low" : "medium";   // ?voice=low: faster, a bit rougher
+// ?demo=car | arm (?demo=1 = car): show a sample build plan after Start, without the board.
+// The page then doesn't connect to the broker at all, so nothing is ever published.
+const DEMO = demoKind(location.search);
 const MIC_SETTLE_MS = 200;        // after silencing jim, let iOS switch the audio session before listening
 const MIC_START_TIMEOUT_MS = 1500; // no "mic started" by then: restart the recogniser
 const MIC_MAX_TRIES = 3;
@@ -237,7 +282,13 @@ function audioMode(type) {
 let ctx = null, voice = null, voiceLoading = null;
 // Resolves once the voice has loaded or failed. The camera's model waits for it: loading
 // both at once was too much memory for an iPhone (both failed, Dec 6 debug log).
-let voiceSettled = Promise.resolve();
+// The camera itself does NOT wait (only the model does: eye.setModelGate below), and the
+// AR view never loads the model. expectVoice() is called on the Start tap, before the
+// camera can start, so a model load started then waits for the voice that's coming.
+let voiceSettled = Promise.resolve(), settleVoice = null;
+function expectVoice() {
+  if (!settleVoice) voiceSettled = new Promise(r => { settleVoice = () => { settleVoice = null; r(); }; });
+}
 let phrases = DEFAULT_PHRASES;
 let voiceOn = true;
 try { voiceOn = localStorage.getItem("jimVoice") !== "off"; } catch {}
@@ -293,6 +344,7 @@ speaker.enabled = false;      // until the voice has loaded (and only if Voice i
 async function startVoice() {
   if (voice) { speaker.setEnabled(voiceOn); return; }
   if (voiceLoading) return voiceLoading;
+  expectVoice();
   voiceLoading = (async () => {
     voicebar("loading jim's voice…");
     try {
@@ -323,9 +375,8 @@ async function startVoice() {
       voice = null;
       dbg("voice failed: " + errorText(e) + (e && e.cause ? " | cause: " + errorText(e.cause) : ""));
       voicebar(`jim's voice didn't load (${e && e.message || e}). Replies are text only; reload to try again.`, true);
-    } finally { voiceLoading = null; }
+    } finally { voiceLoading = null; if (settleVoice) settleVoice(); }
   })();
-  voiceSettled = voiceLoading.then(() => {}, () => {});
   return voiceLoading;
 }
 let greeted = false;
@@ -415,11 +466,31 @@ function connect() {
 }
 
 // ---- build plans (topic .../plan): shown, not spoken (jim's reply says the summary) --------
-function showPlan(p) {
+window.showPlan = p => showPlan(p);    // for tests and the debug console
+let arv = null;
+function arView() {
+  // The AR button never pops the camera-key prompt (iOS is already showing the motion
+  // prompt from the same tap). AR needs no key: the key only unlocks jim's eye requests.
+  // The camera starts straight from the tap (getUserMedia in the tap's call stack, iOS),
+  // without waiting for jim's voice; the vision model is held back while AR is open.
+  if (!arv) arv = new ARView({ wrap: document.querySelector(".camwrap"), video: $("camvideo"), log: dbg,
+    ensureCamera: () => {
+      if (camOn) return "on";
+      camSet(true, { ar: true });
+      return camOn ? "started" : "failed";
+    },
+    releaseCamera: () => camSet(false, { ar: true }),
+    onOpen: () => withEye(eye => eye.holdModel(true)),
+    onClose: () => withEye(eye => eye.holdModel(false)) });
+  window.jimAR = arv;
+  return arv;
+}
+function showPlan(p, opts = {}) {
   if (!p || typeof p !== "object") return;
   const d = document.createElement("div");
   d.className = "msg jim plan";
   const el = (tag, text, parent = d) => { const e = document.createElement(tag); if (text != null) e.textContent = text; parent.appendChild(e); return e; };
+  if (opts.demo) el("span", "Demo plan").className = "demobadge";
   const list = (title, items, ordered) => {
     if (!Array.isArray(items) || !items.length) return;
     el("p", title).style.fontWeight = "600";
@@ -436,11 +507,68 @@ function showPlan(p) {
     el("p", "Parts to print").style.fontWeight = "600";
     const l = el("ul");
     for (const s of p.stl) {
+      if (!s || typeof s !== "object") continue;
       const li = el("li", null, l);
-      const a = el("a", s.name || s.file, li);
-      if (typeof s.file === "string" && /^cad\/[\w.-]+\.stl$/.test(s.file)) a.href = s.file;
+      el("b", String(s.name || s.file || "part").replace(/_/g, " "), li);
       if (s.why) li.appendChild(document.createTextNode(" - " + s.why));
+      // the STL is made here, sized from the plan's params (stl.js); built shortly after
+      // the plan shows, so the tap on Share has the file ready (iOS needs share() right
+      // inside the tap, with no slow work first)
+      const info = el("div", "making the file...", li);
+      info.className = "stlinfo";
+      const row = el("div", null, li);
+      row.className = "stlrow";
+      const standard = typeof s.file === "string" && /^cad\/[\w.-]+\.stl$/.test(s.file) ? s.file : null;
+      let prep = null;
+      const ready = () => prep || (prep = prepareSTL(s));
+      setTimeout(() => {
+        const r = ready();
+        if (!r.ok) {
+          dbg(`stl ${s.name}: ${r.error}`);
+          info.textContent = standard ? "standard size only:" : "couldn't make this part";
+          if (standard) { const a = el("a", "download", row); a.href = standard; a.download = ""; }
+          return;
+        }
+        info.textContent = `${r.label} · ${r.kb} KB`;
+        // this one part in 3D (preview.js; three.js loads on this tap, freed on close)
+        const pv = el("button", "Preview", row);
+        pv.onclick = () => openPreview({ name: s.name, params: s.params, title: String(s.name).replace(/_/g, " "), log: dbg })
+          .catch(e => dbg("preview: " + (e && e.message || e)));
+        if (shareableFile(r, navigator, File)) {
+          const b = el("button", "Share / Save", row);
+          b.onclick = async () => {
+            const f = shareableFile(ready(), navigator, File);      // synchronous: the tap still counts
+            if (!f) return;
+            b.disabled = true;
+            try { await navigator.share({ files: [f], title: f.name }); }
+            catch (e) { if (e && e.name !== "AbortError") dbg(`share stl: ${e.name}: ${e.message}`); }
+            finally { b.disabled = false; }
+          };
+        }
+        const dl = el("button", "Download", row);
+        dl.onclick = () => {
+          const r2 = ready();
+          // octet-stream so Safari saves it instead of trying to preview it
+          const url = URL.createObjectURL(new Blob([r2.bytes], { type: "application/octet-stream" }));
+          const a = document.createElement("a");
+          a.href = url; a.download = r2.filename;
+          document.body.appendChild(a); a.click(); a.remove();
+          setTimeout(() => URL.revokeObjectURL(url), 30000);   // revoking sooner breaks iOS downloads
+          dbg(`stl saved ${r2.filename} (${r2.kb} KB)`);
+        };
+        if (standard) {
+          const a = el("a", "standard size", row);
+          a.href = standard; a.download = "";
+        }
+      }, 0);
     }
+  }
+  // see the whole robot, printed parts and all, in the camera feed (ar.js)
+  if (canShowAR(p)) {
+    const b = el("button", "See it in AR");
+    b.className = "arbutton";
+    b.onclick = () => arView().open(p);
+    loadARLibs().catch(e => dbg("ar libs: " + e.message));          // warm up, so the tap opens fast
   }
   if (p.code && p.code.text) {
     const det = el("details");
@@ -676,19 +804,27 @@ function camLayout() {
 $("camvideo").addEventListener("loadedmetadata", camLayout);
 $("camvideo").addEventListener("resize", camLayout);
 
-function camSet(on) {
+// camSet(on, {ar}): ar = the AR view turning the camera on/off for itself: no camera key
+// needed, no vision model, and not remembered for the next Start.
+function camSet(on, { ar = false } = {}) {
   if (on) {
-    if (!window.isSecureContext || !crypto.subtle) { $("caminfo").textContent = "the camera needs this page on https"; return; }
-    const key = camKey();
-    if (!key) { $("caminfo").textContent = "no camera key: jim's requests can't be read without it"; return; }
+    if (!window.isSecureContext || !navigator.mediaDevices) { $("caminfo").textContent = "the camera needs this page on https"; return; }
+    const opts = { video: $("camvideo"), overlay: DEBUG ? $("eyedebug") : null, model: !ar };
+    if (!ar) {
+      if (!crypto.subtle) { $("caminfo").textContent = "the camera needs this page on https"; return; }
+      const key = camKey();
+      if (!key) { $("caminfo").textContent = "no camera key: jim's requests can't be read without it"; return; }
+      opts.key = key;
+    }
     camOn = true;
-    // After the voice has loaded (or failed): one big model at a time on a phone.
-    voiceSettled.then(() => { if (camOn) withEye(eye => eye.start({ video: $("camvideo"), key, overlay: DEBUG ? $("eyedebug") : null })); });
+    // The camera starts now, inside this tap (iOS wants getUserMedia there). Only the
+    // vision model waits for jim's voice (eye.setModelGate), one big model at a time.
+    withEye(eye => eye.start(opts));
   } else {
     camOn = false;
     withEye(eye => eye.stop());
   }
-  try { localStorage.setItem(EYE_ON_STORE, camOn ? "1" : "0"); } catch {}
+  if (!ar) { try { localStorage.setItem(EYE_ON_STORE, camOn ? "1" : "0"); } catch {} }
   $("campanel").hidden = !camOn;
   $("cam").textContent = camOn ? "Camera ✓" : "Camera";
   scrollLog();
@@ -706,6 +842,7 @@ $("caminfo").onclick = () => {
 
 if (DEBUG) $("eyedebug").hidden = false;
 withEye(eye => {
+  eye.setModelGate(() => voiceSettled);  // the vision model loads after jim's voice (memory)
   eye.setKey(storedCamKey());          // so jim hears "camera is off" rather than nothing
   eye.onState(s => { if (camOn || s.camera === "error") $("caminfo").textContent = s.text; });
 });
@@ -778,6 +915,7 @@ $("dbgshare").onclick = async () => {
 // (python tools/mqtt_cmd.py --debuglog). The broker is public: the log has commands and
 // replies in it (already public on the cmd/reply topics) but no keys.
 $("dbgsend").onclick = () => {
+  if (DEMO) { note("demo mode publishes nothing: use Copy or Share"); return; }
   const text = debugReport().slice(-200000);
   const topic = `ME193/q/${NAME}/debug`;
   const go = c => c.publish(topic, text, { qos: 1, retain: true }, err => {
@@ -812,11 +950,18 @@ $("startBtn").onclick = async () => {
   // a silent tick on the Start tap unlocks Web Audio on iOS
   const b = ctx.createBuffer(1, 1, 22050), s = ctx.createBufferSource(); s.buffer = b; s.connect(ctx.destination); s.start();
   audioMode("playback");
-  connect();
+  if (voiceOn) expectVoice();       // before the camera: a model load waits for this voice
+  if (DEMO) {                       // no broker at all: nothing can be published
+    $("conn").textContent = "demo: not connected to jim"; $("dot").className = "dot";
+  } else connect();
   let eyeWasOn = false;
   try { eyeWasOn = localStorage.getItem(EYE_ON_STORE) === "1"; } catch {}
   if (eyeWasOn && storedCamKey()) camSet(true);
   add("jim", phrases.greeting);
+  if (DEMO) {
+    add("sys", `Demo mode: a sample ${DEMO} plan, the same shape jim sends. Commands aren't sent anywhere.`);
+    showPlan(demoPlan(DEMO), { demo: true });
+  }
   if (!voiceOn) { voicebar("Voice is off: replies are text only."); return; }
   // Give the service worker a moment to take over, so this first download gets cached.
   await Promise.race([swReady, new Promise(r => setTimeout(r, 3000))]);

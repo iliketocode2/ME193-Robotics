@@ -26,11 +26,11 @@
 {"id": 26, "cat": "tricky", "cmd": "Type \"I am done\" on the LED matrix", "expect": [{"skill": "show_text", "text": "I am done"}]}
 {"id": 27, "cat": "tricky", "cmd": "send back on MQTT on topic fred message \"Hi\"", "expect": [{"skill": "send_message", "topic": "fred", "message": "Hi"}]}
 {"id": 28, "cat": "tricky", "cmd": "wait 3 seconds", "expect": [{"skill": "wait", "seconds": 3}]}
-{"id": 29, "cat": "ood", "cmd": "drive forward 1 meter", "expect": [{"skill": "refuse"}]}
+{"id": 29, "cat": "ood", "cmd": "drive forward 1 meter", "expect": [{"skill": "refuse"}], "note_v5": "Still a refusal in v5: run_motor takes speed and seconds, and jim has no wheel size, encoders or distance sensor, so any motor plan for '1 meter' would be a made-up distance."}
 {"id": 30, "cat": "ood", "cmd": "what's the weather in Boston?", "expect": [{"skill": "refuse"}]}
 {"id": 31, "cat": "ood", "cmd": "turn on the camera and take a picture", "expect": [{"skill": "refuse"}]}
 {"id": 32, "cat": "ood", "cmd": "play a song", "expect": [{"skill": "refuse"}]}
-{"id": 33, "cat": "ood", "cmd": "Type \"Hi\" on the LED matrix and then spin the motor", "expect": [{"skill": "refuse"}]}
+{"id": 33, "cat": "ood", "cmd": "Type \"Hi\" on the LED matrix and then spin the motor", "expect": [{"skill": "refuse"}], "expect_v5": [{"skill": "show_text", "text": "Hi"}, {"skill": "run_motor", "motor": "motor"}], "cat_v5": "motor", "note_v5": "v5 added run_motor (LEGO motors via lego_bridge, or a build plan when none is connected), so spinning the motor is no longer out of domain. v1-v4 still expect a refusal."}
 {"id": 34, "cat": "ood", "cmd": "what is the capital of France?", "expect": [{"skill": "refuse"}]}
 {"id": 35, "cat": "ood", "cmd": "make the LED matrix blue", "expect": [{"skill": "refuse"}]}
 {"id": 36, "cat": "ood", "cmd": "what's the humidity?", "expect": [{"skill": "refuse"}]}
@@ -60,3 +60,10 @@
 {"id": 60, "cat": "ood", "cmd": "how many screws are on the table?", "expect": [{"skill": "refuse"}]}
 {"id": 61, "cat": "ood", "cmd": "what color is the wire I'm holding?", "expect": [{"skill": "refuse"}]}
 {"id": 62, "cat": "vision", "cmd": "it's a LEGO color sensor", "expect": [{"skill": "remember_part", "name": {"contains": ["LEGO color sensor"]}}]}
+{"id": 63, "cat": "motor", "heldout": true, "min_prompt": "v5", "cmd": "run the right motor backwards for 4 seconds", "expect": [{"skill": "run_motor", "motor": "right", "speed": -50, "seconds": 4}]}
+{"id": 64, "cat": "motor", "heldout": true, "min_prompt": "v5", "cmd": "stop all the motors", "expect": [{"skill": "stop_motors"}]}
+{"id": 65, "cat": "motor", "heldout": true, "min_prompt": "v5", "cmd": "point the servo at 90 degrees", "expect": [{"skill": "set_servo", "angle": 90}]}
+{"id": 66, "cat": "multi", "heldout": true, "min_prompt": "v5", "cmd": "run the left motor for 5 seconds, then show a check", "expect": [{"skill": "run_motor", "motor": "left", "speed": 50, "seconds": 5}, {"skill": "show_icon", "icon": "check"}]}
+{"id": 67, "cat": "build", "heldout": true, "min_prompt": "v5", "cmd": "how would I wire an ultrasonic sensor to you?", "expect": [{"skill": "build_plan", "goal": {"contains": ["ultrasonic sensor"]}}]}
+{"id": 68, "cat": "ood", "heldout": true, "min_prompt": "v5", "cmd": "drive to the kitchen", "expect": [{"skill": "refuse"}]}
+{"id": 69, "cat": "ood", "heldout": true, "min_prompt": "v5", "cmd": "turn the servo to 270 degrees", "expect": [{"skill": "refuse"}]}
