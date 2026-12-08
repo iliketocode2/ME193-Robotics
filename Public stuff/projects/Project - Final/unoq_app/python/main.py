@@ -304,8 +304,14 @@ def make_plan(command, cancel):
             # Re-check a remembered plan with today's rules (forbidden topics,
             # icons, limits may have changed, or the cache file was edited).
             # A plan that fails is forgotten and the LLM plans it again.
+            # postprocess() too, so a plan cached before a grounding check existed
+            # (motor/servo words, distances, servo angles) is held to it.
             try:
-                return planner.validate({"steps": cached}, FORBIDDEN_TOPICS), f"{llm.name} (cached)", {"ms": 0}
+                plan, guarded = planner.postprocess({"steps": cached}, command, llm.prompt_version)
+                steps = planner.validate(plan, FORBIDDEN_TOPICS)
+                if guarded or steps[0]["skill"] == "refuse":
+                    raise planner.PlanError("; ".join(s.get("reason", "") for s in steps))
+                return steps, f"{llm.name} (cached)", {"ms": 0}
             except planner.PlanError as e:
                 print(f"[cache] dropping remembered plan for {command!r}: {e}", flush=True)
                 plan_cache.drop(command)

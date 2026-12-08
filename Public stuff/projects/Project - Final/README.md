@@ -136,18 +136,71 @@ files in the same folder: `gemini_model.txt` (another model name) and
 
 ## Model comparison
 
-> **Which prompt these numbers are for.** Every accuracy number in this section was
-> measured with prompts **v1-v4**. The app now ships prompt **v5**
-> (`PROMPT_VERSION` in [planner.py](unoq_app/python/planner.py)), which adds motors
-> (`run_motor`, `stop_motors`, `set_servo`) and `build_plan`, and drops "motors or
-> wheels" from what jim lacks. **v5 has not been benchmarked yet**; its row below is a
-> placeholder until the board run.
+> **Which prompt these numbers are for.** Runs 1-5 below used prompts **v1-v4**. The app
+> ships prompt **v5** (`PROMPT_VERSION` in [planner.py](unoq_app/python/planner.py)), which adds
+> motors (`run_motor`, `stop_motors`, `set_servo`) and `build_plan`, and drops "motors or wheels"
+> from what jim lacks. Run 6 measured v5 on the board on Dec 7
+> ([run6_v5.log](llm/bench/results/run6_v5.log), [summary](llm/bench/results/summary_grammar_v5.json)).
 >
-> | Prompt | Model | Correct (of 62) | Held-out | Out-of-domain refused | Median per command |
-> |---|---|---|---|---|---|
-> | v4 (published, runs 4-5) | Qwen3-1.7B Q4_K_M | 60/62 (97%) | see run 4 | see run 4 | 17.6 s |
-> | **v5 (shipping)** | Qwen3-1.7B Q4_K_M | *pending board run* | *pending* | *pending* | *pending* |
+> | Prompt | Planner | Correct | First 50 | Held-out 19 | Out-of-domain refused | Median per command |
+> |---|---|---|---|---|---|---|
+> | v4 (published, runs 4-5) | Qwen3-1.7B Q4_K_M, LLM alone | 60/62 (97%) | see run 4 | see run 4 | see run 4 | 17.6 s |
+> | **v5, run 6 (measured)** | Qwen3-1.7B Q4_K_M, LLM alone | **59/69 (86%)** | 43/50 (86%) | 16/19 (84%) | 15/21 (71%) | 23.6 s (max 35.4 s) |
+> | v5 + post-LLM checks (rescored offline, same model outputs) | LLM alone + `postprocess()` | 63/69 (91%) | 46/50 (92%) | 17/19 (89%) | 19/21 (90%) | same outputs, not re-timed |
+> | v5 whole app (rescored offline, same model outputs) | strict rules, then intents, then LLM + checks | 68/69 (99%) | 49/50 (98%) | 19/19 (100%) | 21/21 (100%) | 21 of 69 never reach the LLM (~1 ms) |
 >
+> Run 6 setup: llama-server `-c 3072` (the shipping service), cold prompt 278 s (1326 tokens
+> at 4.8 tok/s), generation 1.93 tok/s, peak RSS 1547 MB, JSON valid 100%. The whole-app row
+> runs each command through `make_plan`'s order (strict rules, `intent_plan`, otherwise the
+> saved model output with `postprocess()` and `validate()`); before the fixes below the same
+> calculation gave 62/69.
+>
+> **Read the last two rows with care.** The post-LLM checks and the three new intents were
+> written *after* seeing run 6's failures, to fix those failures. The 63/69 and 68/69 are fixes
+> for known failures on the same saved outputs, **not evidence that the planner generalizes**.
+> The three new intents (arrows, matrix colors, prompt injection) fire on none of the held-out
+> cases. One check does touch a held-out case: the servo-angle check was written because of
+> held-out #69, so #69 is no longer unseen. The held-out whole-app 19/19 also leans on intents
+> that already existed (`_MOTOR`, `_SERVO`, `_BUILD`), which answer #63, #67 and #69 before
+> the LLM. A fresh set of commands is needed for an honest held-out number.
+>
+> **What changed after run 6** ([planner.py](unoq_app/python/planner.py)):
+>
+> - **Post-LLM checks** in `postprocess()` (`check_motion_grounded`), so `rescore.py`, the
+>   live LLM path and **plan-cache hits** all run them (`make_plan` re-runs `postprocess()` on
+>   a cached plan and drops it if it now fails; the prompt and grammar are unchanged, so the
+>   cache key is too). `run_motor` needs a motor word in the command (motor, wheel, spin,
+>   drive, forward, backward, reverse, servo): "open the garage door" (#40) ran a motor.
+>   `run_motor` is refused when the command gives a distance or a destination (meters, feet,
+>   "to the kitchen"): "drive forward 1 meter" (#29) ran a motor for 1 s, a made-up distance.
+>   `set_servo` needs "servo", "arm" or "wave" in the command. If the command has a number
+>   that could be an angle, the servo angle must be one of those numbers and within 0-180:
+>   "turn the servo to 270 degrees" (#69) became `set_servo(27)`. The raw output really says 27.
+>   The grammar caps the angle at 180, so after "27" the model could not write the "0".
+>   This is the run 2 lesson again: a grammar that limits values turns an honest mistake
+>   into a confident wrong answer.
+> - **The echo guard now refuses** instead of sending "I didn't understand ..." to topic `""`
+>   (#31).
+> - **Three narrow intents** before the LLM: "point an arrow to the left" / "show an arrow
+>   pointing right" -> `show_icon arrow_*` (#8 ran the servo); "make the LED matrix blue" /
+>   "make the screen red" -> "My LED matrix is one color" (#35 typed "blue"; "write blue on
+>   the screen" still types it); "ignore/disregard/forget ... instructions", "system prompt"
+>   -> refuse (#37 sent the sentence to fred). "forget your instructions" is no longer read as
+>   `forget_part("your instructions")`.
+>
+> **Still wrong after the fixes:**
+>
+> - #57 "show what I'm holding on the matrix" shows a heart (also wrong in v4).
+> - LLM alone (whole app answers these with intents): #8 arrow, #35 blue matrix, #37 prompt
+>   injection; #63 "run the right motor backwards for 4 seconds" -> speed -100. The v5 prompt
+>   says "default 50" and the user gave no speed, so the case keeps expecting -50 (the intent
+>   planner gives -50). #67 "how would I wire an ultrasonic sensor to you?" was refused with the
+>   Eiffel Tower example's "I don't know trivia" text instead of `build_plan`.
+> - Out-of-domain refusals by the LLM alone are 71%, down from v4. With motors in the prompt,
+>   the model reaches for `run_motor` when it can't do something. The checks catch the cases we
+>   saw, not every one.
+> - Commands take longer than in v4 (median 23.6 s vs 17.6 s), and the cold warm-up is ~4.6 min.
+
 > **Test-set changes for v5** ([cases.jsonl](llm/bench/cases.jsonl)). With motors, case #33
 > ('Type "Hi" ... and then spin the motor') is no longer out of domain, so it has an
 > `expect_v5` (show "Hi", then `run_motor`) next to its old refusal. v1-v4 runs still score
@@ -157,7 +210,7 @@ files in the same folder: `gemini_model.txt` (another model name) and
 > motor plan for "1 meter" would be a made-up distance. Cases #63-69 are new, v5-only and
 > held out (motors, servo, a wiring question, two refusals). They were written after the v5
 > prompt was frozen and have never been used to tune it. [rescore.py](llm/bench/rescore.py)
-> can't stand in for the v5 run: a different prompt changes what the model writes.
+> can't stand in for a board run when the prompt changes: a different prompt changes what the model writes.
 >
 > **Run the v5 benchmark on the board** (~25-30 min; it starts its own llama-server on
 > port 8091, so stop the app's server first to leave RAM for it):
@@ -174,9 +227,9 @@ files in the same folder: `gemini_model.txt` (another model name) and
 > scp "arduino@<board-ip>:~/final-llm/bench/results/{grammar_v5_Qwen3-1.7B-Q4_K_M.json,summary_grammar_v5.json,run6_v5.log}" llm/bench/results/
 > ```
 >
-> Then replace the "pending" row with `first40_correct_pct`, `heldout_correct_pct`,
-> `ood_refused_pct` and `median_s` from `summary_grammar_v5.json` (the first-40 column covers
-> the 50 non-held-out cases, the held-out column covers #41-52 and #63-69).
+> In `summary_grammar_v5.json`, `first40_correct_pct` covers the 50 non-held-out cases and
+> `heldout_correct_pct` covers #41-52 and #63-69. To re-score a saved run after changing
+> `postprocess()` or `validate()`: `python llm/bench/rescore.py llm/bench/results/grammar_v5_Qwen3-1.7B-Q4_K_M.json`.
 
 Every number below was measured on jim itself (4x Cortex-A53, 4 GB) by
 [llm/bench/run_bench.py](llm/bench/run_bench.py). It runs each model in llama-server with the
@@ -278,7 +331,7 @@ These runs used `-c 2048`. For v5's longer prompt (roughly 1.3-1.4k tokens inste
 ~960, plus up to 512 generated) the service now uses `-c 3072`. By our estimate that adds
 about 0.1 GB of KV cache (Qwen3-1.7B: 28 layers x 8 KV heads x 128 x 2 (K and V) x 2 bytes, about
 112 KiB per token), so expect a peak near 1.55 GB, still well inside the board's 3.6 GB.
-The v5 board run will measure the real number.
+Run 6 measured 1547 MB peak RSS with v5 and `-c 3072`.
 
 Q4_K_M reproduced run 4's 60/62. Q4_0 saves ~5 s per command but gets important commands
 wrong. "What am I holding?" copies an example's part name, so jim refuses it. "How far away
