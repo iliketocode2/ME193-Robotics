@@ -52,6 +52,15 @@ Search ([vision/](vision)).
                                                                        ─► Gemini 2.5 Flash-Lite + Google Search
 ```
 
+**LLM telemetry.** Each `/log` record also carries `ts`, `planner_kind` (rule, intent, cache,
+llm, fallback or refused), `refused`, `skills`, and an `llm` object when the model was asked:
+token counts and speeds from llama-server's `timings`, the first 400 characters of its output,
+and the post-LLM checks that changed the plan. `ME193/q/will/llm` is a retained JSON summary
+(model, context size, prompt version and hash, state warming/ready/down, warm-up time,
+command and LLM-call counts, mean tokens/s, RAM in use, v5 benchmark scores). jim publishes it
+at startup, on every state change, and at most every 30 s while the counters change. These
+numbers come from replies the app already gets, so no command waits on an extra request.
+
 Design decisions, each from a measurement:
 
 - **The grammar fixes the structure; validation checks the values.** llama-server turns

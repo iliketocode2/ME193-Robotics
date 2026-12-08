@@ -13,6 +13,8 @@
 //    session restore; the status pill and Stop Jim; the glass fallbacks
 //  * build.js / thumbs.js / buildtab.js (third pass): steps and inventory from a plan, have/need,
 //    plan updates with New tags, one shared thumbnail renderer, lazy pictures, placeholders
+//  * stats.js / charts.js / statstab.js (fourth pass): old and new /log records, /llm, aggregation,
+//    the 100-entry store, sample data, charts with aria-labels and table views, the details sheet
 //   node tests/test_phone_page.mjs
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -554,9 +556,9 @@ await ok("index.html: the camera no longer waits for the voice; only the model d
   assert.ok(start.indexOf("expectVoice()") < start.indexOf("camSet(true)"));
 });
 await ok("index.html: versioned imports agree (one copy of each module)", () => {
-  const files = ["index.html", "ar.js", "preview.js", "assembly.js", "marker.html", "fullscreen.js", "screens.js", "build.js", "buildtab.js", "thumbs.js"].map((f) => fs.readFileSync(join(SITE, f), "utf8"));
+  const files = ["index.html", "ar.js", "preview.js", "assembly.js", "marker.html", "fullscreen.js", "screens.js", "build.js", "buildtab.js", "thumbs.js", "stats.js", "statstab.js", "charts.js"].map((f) => fs.readFileSync(join(SITE, f), "utf8"));
   const vers = {};
-  for (const src of files) for (const m of src.matchAll(/\.\/(stl|ar|assembly|arpose|preview|demo|fullscreen|screens|build|buildtab|thumbs)\.js\?v=(\d+)/g)) (vers[m[1]] ||= new Set()).add(m[2]);
+  for (const src of files) for (const m of src.matchAll(/\.\/(stl|ar|assembly|arpose|preview|demo|fullscreen|screens|build|buildtab|thumbs|stats|statstab|charts)\.js\?v=(\d+)/g)) (vers[m[1]] ||= new Set()).add(m[2]);
   for (const [k, s] of Object.entries(vers)) assert.equal(s.size, 1, `${k}.js imported as ?v=${[...s].join(" and ?v=")}`);
 });
 
@@ -792,7 +794,7 @@ await ok("index.html: stable IDs, a tab bar, no prompt(), real buttons with 44 p
   for (const id of ["startBtn", "talk", "typed", "send", "status", "stop", "cam", "sound", "campanel", "camvideo", "caminfo",
     "eyepause", "log", "doing", "voicebar", "conn", "dot", "debug", "debugbar", "dbgcopy", "dbgshare", "dbgsend",
     "camkey", "markermm", "debugtoggle", "camfull", "camchip", "startnote", "pill", "pilltext", "stopmore", "tabbar",
-    "tab-talk", "tab-build", "tab-camera", "tab-more", "screen-talk", "screen-build", "screen-camera", "screen-more",
+    "tab-talk", "tab-build", "tab-camera", "tab-stats", "tab-more", "screen-talk", "screen-build", "screen-camera", "screen-stats", "screen-more", "statsview",
     "buildbadge", "toast", "toastview", "buildview", "noplans", "latest", "lastseen", "doing2"]) {
     assert.equal((html.match(new RegExp(`id="${id}"`, "g")) || []).length, 1, `#${id} exactly once`);
   }
@@ -836,7 +838,7 @@ await ok("tabs: exactly one screen visible, aria-current on its tab, remembered 
     assert.deepEqual(visible(f.doc), [t]); assert.deepEqual(current(f.doc), [t]);
     assert.equal(f.store.get("jimTab"), t);
   }
-  assert.deepEqual(changes, ["talk", "build", "camera", "more"], "onChange once per real change");
+  assert.deepEqual(changes, SC.TABS, "onChange once per real change");
   // a reload in the same session opens where you were
   const s2 = new SC.Screens({ doc: f.doc, storage: f.storage });
   assert.equal(s2.restore("talk"), "more");
@@ -886,12 +888,12 @@ await ok("toast: hides itself after a few seconds; opening Build by its tab also
   assert.ok(f.doc.byId.toast.hidden && f.doc.byId.buildbadge.hidden);
 });
 
-await ok("index.html: four screens, a tab bar outside them, demo opens Build, plans go to Build", () => {
+await ok("index.html: five screens, a tab bar outside them, demo opens Build, plans go to Build", () => {
   for (const t of SC.TABS) {
     assert.match(html, new RegExp(`<section id="screen-${t}" class="screen"`));
     assert.match(html, new RegExp(`<button id="tab-${t}" type="button" class="tab" data-tab="${t}"`));
   }
-  assert.equal((html.match(/<section id="screen-[a-z]+" class="screen"[^>]*\bhidden>/g) || []).length, 3, "three screens start hidden");
+  assert.equal((html.match(/<section id="screen-[a-z]+" class="screen"[^>]*\bhidden>/g) || []).length, SC.TABS.length - 1, "all screens but Talk start hidden");
   assert.ok(html.indexOf('<nav id="tabbar"') > html.indexOf("</main>"), "tab bar isn't inside a screen");
   assert.match(html, /import \{ Screens \} from "\.\/screens\.js\?v=\d+"/);
   assert.match(html, /screens\.show\(DEMO \? "build" : screens\.restore\("talk"\)\)/);
@@ -1214,6 +1216,205 @@ await ok("index.html: plans go to the Build tab module; three.js warms only on t
   assert.match(html, /createThumbs\(\{ loadThree, shellsGeometry, buildPart, extent, stepLook, log: dbg \}\)/);
   const bt = fs.readFileSync(join(SITE, "buildtab.js"), "utf8");
   assert.match(bt, /if \(e\.demo\) this\.el\("span", "demobadge", "Demo plan", head\)/);
+});
+
+// ── Dec 8, fourth pass: the Stats tab (stats.js, charts.js, statstab.js) ─────────────────
+const SX = await imp("stats.js");
+const CH = await imp("charts.js");
+const STB = await imp("statstab.js");
+const BENCH = JSON.parse(fs.readFileSync(join(SITE, "bench.json"), "utf8"));
+
+await ok("stats: old log records (no ts / planner_kind / llm) parse, and the planner name gives the kind", () => {
+  const old = SX.parseLog({ command: "show a heart", planner: "rules (instant)", plan: [{ skill: "show_icon", icon: "heart" }], plan_ms: 1, results: ["ok"], ok: true, total_ms: 420 }, 1765190000000);
+  assert.equal(old.kind, "rule"); assert.deepEqual(old.skills, ["show_icon"]); assert.equal(old.llm, null);
+  assert.equal(old.tsKnown, false); assert.equal(old.ts, 1765190000); assert.equal(old.totalMs, 420); assert.equal(old.refused, false);
+  assert.equal(SX.parseLog({ command: "x", planner: "intent (instant)", plan: [] }).kind, "intent");
+  assert.equal(SX.parseLog({ command: "x", planner: "Qwen3-1.7B (cached)", plan: [] }).kind, "cache");
+  assert.equal(SX.parseLog({ command: "x", planner: "rules (LLM down)", plan: [] }).kind, "fallback");
+  const r = SX.parseLog({ command: "weather?", planner: "Qwen3-1.7B", plan: [{ skill: "refuse", reason: "no" }], plan_ms: 9000 });
+  assert.equal(r.kind, "llm"); assert.equal(r.refused, true);
+  assert.equal(SX.parseLog(JSON.stringify({ command: "json text", planner: "intent (instant)" })).kind, "intent", "JSON text works too");
+  for (const junk of [null, 5, "not json", {}, { command: 3 }]) assert.equal(SX.parseLog(junk), null);
+});
+await ok("stats: new log records carry kind, refusal, skills and the model's numbers; extra fields are ignored", () => {
+  const e = SX.parseLog({ ts: 1765190100, command: "scroll hi", planner: "Qwen3-1.7B", planner_kind: "llm", refused: false, skills: ["scroll_text"],
+    plan: [{ skill: "scroll_text", text: "hi" }], plan_ms: 7400, ok: true, total_ms: 8000, future_field: { x: 1 },
+    llm: { model: "Qwen3-1.7B-Q4_K_M", prompt_version: "v5", prompt_hash: "abc", prompt_tokens: 812, cached_tokens: 742, gen_tokens: 30,
+           prompt_ms: 4300, gen_ms: 6000, prompt_tok_s: 16.3, max_tokens: 256, temperature: 0, grammar: "json-schema", raw: "x".repeat(900),
+           postprocess: ["trimmed", 7] } });
+  assert.equal(e.kind, "llm"); assert.equal(e.tsKnown, true); assert.deepEqual(e.skills, ["scroll_text"]);
+  assert.equal(e.llm.promptTokens, 812); assert.equal(e.llm.cachedTokens, 742); assert.equal(e.llm.genTokens, 30);
+  assert.equal(e.llm.genTokS, 5, "worked out from tokens and time when missing");
+  assert.equal(e.llm.raw.length, 400, "raw output capped at 400 characters");
+  assert.deepEqual(e.llm.postprocess, ["trimmed"], "only strings");
+  assert.equal(SX.parseLog({ command: "x", planner_kind: "refused", refused: true }).kind, "refused");
+  assert.equal(SX.parseLog({ command: "x", planner_kind: "weird", planner: "intent (instant)" }).kind, "intent", "unknown kind -> from the planner name");
+});
+await ok("stats: aggregation -- medians, percentages, the kind mix, latency split, tokens", () => {
+  const recs = [
+    { command: "a", planner_kind: "rule", plan_ms: 1 }, { command: "b", planner_kind: "intent", plan_ms: 0 }, { command: "c", planner_kind: "cache", plan_ms: 2 },
+    { command: "d", planner_kind: "llm", refused: true, llm: { prompt_ms: 2000, gen_ms: 6000, prompt_tokens: 800, cached_tokens: 900, gen_tokens: 20, gen_tok_s: 4 } },
+    { command: "e", planner_kind: "llm", llm: { prompt_ms: 1000, gen_ms: 3000, prompt_tokens: 790, cached_tokens: 742, gen_tokens: 12, gen_tok_s: 5 } },
+    { command: "f", planner: "Qwen3-1.7B", plan_ms: 12000 },                     // an old LLM record: no breakdown
+  ].map((r) => SX.parseLog(r));
+  const a = SX.aggregate(recs);
+  assert.equal(a.count, 6); assert.equal(a.instant, 3); assert.equal(a.instantPct, 50); assert.equal(a.llmPct, 50); assert.equal(a.refusals, 1);
+  assert.equal(a.medianLlmMs, 8000, "median of 8000, 4000, 12000");
+  assert.equal(a.meanGenTokS, 4.5);
+  assert.deepEqual(a.mix.map((m) => [m.kind, m.n]), [["llm", 3], ["rule", 1], ["intent", 1], ["cache", 1], ["fallback", 0], ["refused", 0]]);
+  assert.deepEqual(a.latency.map((c) => [c.instant, c.promptMs, c.genMs, c.ms]),
+    [[true, null, null, 1], [true, null, null, 0], [true, null, null, 2], [false, 2000, 6000, 8000], [false, 1000, 3000, 4000], [false, null, null, 12000]]);
+  assert.equal(a.tokens[0].cached, 800, "cached never more than the prompt");
+  assert.equal(a.speed.length, 2);
+  assert.equal(SX.median([3, 1, 2]), 2); assert.equal(SX.median([4, 1, 2, 3]), 2.5); assert.equal(SX.median([]), null);
+  assert.equal(SX.aggregate([]).instantPct, null);
+  assert.equal(SX.aggregate(recs, { last: 2 }).latency.length, 2, "the charts use the last N");
+});
+await ok("stats: the store keeps the last 100 in localStorage, survives a reload, and clears", () => {
+  const mem = new Map(), storage = { getItem: (k) => mem.get(k) ?? null, setItem: (k, v) => mem.set(k, v) };
+  const s = new SX.StatsStore({ storage });
+  for (let i = 0; i < 130; i++) s.add({ ts: 1000 + i, command: `c${i}`, planner_kind: "rule" });
+  assert.equal(s.entries.length, 100); assert.equal(s.entries[0].command, "c30"); assert.equal(s.entries[99].command, "c129");
+  s.setModel({ model: "Qwen3-1.7B", state: "ready" });
+  const s2 = new SX.StatsStore({ storage });
+  assert.equal(s2.entries.length, 100); assert.equal(s2.model.model, "Qwen3-1.7B");
+  assert.equal(s.add("junk"), null); assert.equal(s.entries.length, 100);
+  s2.clear(); assert.equal(new SX.StatsStore({ storage }).entries.length, 0);
+  mem.set("jimStats", "{broken"); assert.equal(new SX.StatsStore({ storage }).entries.length, 0, "junk in storage -> empty");
+  const d = new SX.StatsStore({ storage: { getItem() { throw new Error("no"); }, setItem() { throw new Error("must not write"); } }, persist: false });
+  d.add({ command: "x" }); assert.equal(d.entries.length, 1, "demo store: memory only");
+});
+await ok("stats: /llm summary parses with every field optional", () => {
+  const m = SX.parseModel(SX.sampleData().model);
+  assert.equal(m.model, "Qwen3-1.7B"); assert.equal(m.paramsB, 1.7); assert.equal(m.quant, "Q4_K_M"); assert.equal(m.ctx, 3072);
+  assert.equal(m.threads, 4); assert.equal(m.state, "ready"); assert.deepEqual(m.bench, { llmAlone: 86, checks: 91, wholeApp: 99 });
+  const p = SX.parseModel('{"state":"melting","model":"x"}');
+  assert.equal(p.state, null); assert.equal(p.ctx, null); assert.equal(SX.parseModel("nope"), null);
+});
+await ok("stats: demo sample data is realistic -- instant and LLM commands, tokens, a refusal, a ready model", () => {
+  const { recs, model } = SX.sampleData(1765190000);
+  const e = recs.map((r) => SX.parseLog(r));
+  assert.ok(e.every(Boolean));
+  const a = SX.aggregate(e);
+  assert.ok(a.count >= 20 && a.llmCount >= 8 && a.instant >= 8, JSON.stringify([a.count, a.llmCount, a.instant]));
+  assert.ok(a.refusals >= 1);
+  assert.ok(a.medianLlmMs > 4000 && a.medianLlmMs < 20000, `median ${a.medianLlmMs}`);
+  assert.ok(a.meanGenTokS > 3 && a.meanGenTokS < 7);
+  assert.ok(e.filter((x) => x.llm).every((x) => x.llm.cachedTokens <= x.llm.promptTokens && x.llm.raw.length > 0));
+  assert.equal(model.state, "ready"); assert.equal(model.ctx, 3072);
+});
+
+// charts with the fake DOM
+function chartDom() {
+  const { doc } = fakeDom();
+  FakeEl.prototype.replaceChildren = function (...k) { for (const c of [...this.children]) c.remove(); k.forEach((c) => this.appendChild(c)); };
+  return doc;
+}
+const tagged = (root, tag) => root.all().filter((e) => e.tagName === tag.toUpperCase());
+await ok("charts: every chart has a title, a summary as its aria-label, and a 'Show as table' toggle with the same numbers", () => {
+  const C = new CH.Charts(chartDom());
+  const fig = C.columns({ title: "Time", summary: "Two commands.", fmt: String,
+    cols: [{ tip: "<b>a</b>", parts: [{ cls: "m-prompt", v: 10 }, { cls: "m-gen", v: 30 }] }, { tip: "b", parts: [{ cls: "m-instant", v: 0, min: 3 }] }],
+    legend: [{ cls: "m-prompt", label: "Prompt" }, { cls: "m-gen", label: "Writing" }],
+    table: { head: ["Command", "Ms"], rows: [["<b>a</b>", 40], ["b", 0]] } });
+  const svg = tagged(fig, "svg")[0];
+  assert.equal(svg.getAttribute("role"), "img"); assert.equal(svg.getAttribute("aria-label"), "Time. Two commands.");
+  const table = tagged(fig, "table")[0], btn = fig.all().find((e) => e.classList && e.classList.contains("tablebtn"));
+  assert.equal(table.hidden, true); assert.equal(btn.getAttribute("aria-expanded"), "false");
+  btn.onclick(); assert.equal(table.hidden, false); assert.equal(btn.getAttribute("aria-expanded"), "true"); assert.equal(btn.textContent, "Hide table");
+  btn.onclick(); assert.equal(table.hidden, true);
+  assert.equal(tagged(table, "tr").length, 3, "a header row + one per column");
+  assert.ok(tagged(fig, "th").some((t) => t.textContent === "<b>a</b>"), "user text stays text (textContent)");
+  assert.equal(tagged(fig, "li").length, 2, "a legend for two series");
+  const marks = tagged(svg, "path").filter((p) => /\bmark\b/.test(p.getAttribute("class")));
+  assert.deepEqual(marks.map((m) => m.getAttribute("class")), ["mark m-prompt", "mark m-gen", "mark m-instant"]);
+  const one = C.columns({ title: "One", summary: "s", fmt: String, cols: [{ tip: "x", parts: [{ cls: "m-gen", v: 5 }] }], legend: [{ cls: "m-gen", label: "Writing" }] });
+  assert.equal(tagged(one, "ul").length, 0, "no legend for one series");
+  // bars never wider than 24 px, even with few columns
+  const wide = C.columns({ title: "W", summary: "s", fmt: String, cols: [{ tip: "x", parts: [{ cls: "m-gen", v: 5 }] }] });
+  const d = tagged(wide, "path").find((p) => /mark/.test(p.getAttribute("class"))).getAttribute("d");
+  const xs = [...d.matchAll(/[MHLQ]\s?(-?[\d.]+)/g)].map((m) => Number(m[1]));
+  assert.ok(Math.max(...xs) - Math.min(...xs) <= 24.01, d);
+  assert.equal(CH.niceMax(7300), 10000); assert.equal(CH.niceMax(180), 200); assert.equal(CH.niceMax(0), 1);
+  const line = C.line({ title: "Speed", summary: "s", points: [4, 5, 4.5], fmt: String, table: { head: ["a"], rows: [["1"]] } });
+  assert.ok(tagged(line, "circle").some((c) => c.getAttribute("r") === "4"), "end dot");
+  assert.equal(tagged(line, "svg")[0].getAttribute("aria-label"), "Speed. s");
+});
+function statsHarness(store) {
+  const doc = chartDom();
+  const root = new FakeEl("div", doc); doc.body.appendChild(root);
+  const tab = new STB.StatsTab({ root, doc, store, loadBench: async () => BENCH });
+  const byCls = (c, from = root) => from.all().filter((e) => e.classList && e.classList.contains(c));
+  return { doc, root, tab, byCls };
+}
+await ok("Stats tab: sample data -> labeled, model card, five numbers, charts with tables, recent activity", async () => {
+  const store = new SX.StatsStore({ persist: false });
+  const sd = SX.sampleData(); sd.recs.forEach((r) => store.add(r)); store.setModel(sd.model); store.sample = true;
+  const h = statsHarness(store);
+  h.tab.render(); await tick(); await tick();
+  assert.equal(h.byCls("samplebadge")[0].textContent, "Sample data");
+  const dd = h.byCls("mgrid")[0].all().filter((e) => e.tagName === "DD").map((e) => e.textContent);
+  for (const v of ["1.7B", "Q4_K_M", "3,072 tokens", "4", "2,210 MB"]) assert.ok(dd.includes(v), `${v} in ${dd}`);
+  assert.ok(dd.some((v) => /^v5/.test(v)));
+  assert.match(h.byCls("statepill")[0].all().map((e) => e.textContent).join("") + h.byCls("statepill")[0].children.map((c) => c.textContent).join(""), /Ready · warmed up in 118 s/);
+  assert.equal(h.byCls("tile").length, 5);
+  assert.deepEqual(h.byCls("tlabel").map((t) => t.textContent), ["Commands", "Answered instantly", "Median LLM time", "Writing speed", "Refusals"]);
+  const figs = h.byCls("chart");
+  assert.ok(figs.length >= 7, `${figs.length} charts (5 + 2 benchmark)`);
+  for (const f of figs) {
+    assert.ok(tagged(f, "svg")[0].getAttribute("aria-label").length > 10);
+    assert.ok(f.all().some((e) => e.classList && e.classList.contains("tablebtn")), "each chart has a table view");
+  }
+  assert.ok(figs.some((f) => /Five models compared/.test(f.children[0].textContent)), "benchmark from bench.json");
+  assert.equal(h.byCls("arow").length, Math.min(30, sd.recs.length));
+  assert.equal(h.byCls("clearstats").length, 0, "nothing to clear in the demo");
+});
+await ok("Stats tab: tapping a command shows what the model wrote, the checks, the plan and the timing", () => {
+  const store = new SX.StatsStore({ persist: false });
+  const sd = SX.sampleData(); sd.recs.forEach((r) => store.add(r));
+  const h = statsHarness(store);
+  h.tab.render();
+  const llm = [...store.entries].reverse().find((e) => e.llm && e.llm.postprocess.length);
+  const row = h.byCls("arow").find((b) => b.getAttribute("aria-label").startsWith(llm.command));
+  row.onclick();
+  const dlg = h.doc.body.children.filter((c) => c.tagName === "DIALOG").pop();
+  const text = dlg.all().map((e) => e.textContent).join("\n");
+  assert.ok(text.includes(llm.llm.raw), "the raw output");
+  assert.ok(llm.llm.postprocess.every((p) => text.includes(p)), "the checks that fired");
+  assert.ok(text.includes(JSON.stringify(llm.plan, null, 2)), "the full plan");
+  for (const k of ["Reading the prompt", "Writing the answer", "Total, with running it", "From the cache", "Temperature"]) assert.ok(text.includes(k), k);
+  const inst = [...store.entries].reverse().find((e) => e.kind === "rule");
+  h.byCls("arow").find((b) => b.getAttribute("aria-label").startsWith(inst.command)).onclick();
+  const d2 = h.doc.body.children.filter((c) => c.tagName === "DIALOG").pop();
+  assert.ok(d2.all().some((e) => /answered without the language model/.test(e.textContent)));
+});
+await ok("Stats tab: empty -> a friendly note; Clear needs two taps", () => {
+  const mem = new Map(), storage = { getItem: (k) => mem.get(k) ?? null, setItem: (k, v) => mem.set(k, v) };
+  const store = new SX.StatsStore({ storage });
+  const h = statsHarness(store);
+  h.tab.render();
+  assert.ok(h.root.all().some((e) => /No commands yet/.test(e.textContent)));
+  assert.ok(h.root.all().some((e) => /Waiting for Jim's model info/.test(e.textContent)));
+  store.add({ command: "show a heart", planner: "rules (instant)" });
+  h.tab.render();
+  const clr = h.byCls("clearstats")[0];
+  clr.onclick(); assert.equal(store.entries.length, 1); assert.equal(clr.textContent, "Tap again to clear");
+  clr.onclick(); assert.equal(store.entries.length, 0);
+  clearTimeout(h.tab.clearArmed);
+});
+await ok("index.html: Stats is wired to /log and the retained /llm, demo uses labeled sample data, bench.json is complete", () => {
+  assert.match(html, /llm: `ME193\/q\/\$\{NAME\}\/llm`/);
+  assert.match(html, /client\.subscribe\(\[[^\]]*T\.log[^\]]*T\.llm\]\)/);
+  const msg = html.slice(html.indexOf('client.on("message"'), html.indexOf("// ---- build plans"));
+  assert.ok(msg.indexOf("if (topic === T.llm)") < msg.indexOf("if (packet.retain) return;"), "/llm is read although it's retained");
+  assert.match(msg, /statsLog\(rec\); flow\.onLog\(rec\);/);
+  assert.match(html, /const statsStore = DEMO \? new StatsStore\(\{ persist: false \}\)/);
+  assert.match(html, /statsStore\.sample = true;/);
+  assert.match(html, /if \(name === "stats"\) statsTab\.render\(\);/);
+  assert.equal(BENCH.v5.llm_alone_pct, 86); assert.equal(BENCH.v5.checks_pct, 91); assert.equal(BENCH.v5.whole_app_pct, 99);
+  assert.equal(BENCH.run1.models.length, 5); assert.ok(BENCH.run1.models.find((m) => m.chosen).model === "Qwen3-1.7B");
+  const pubs = html.match(/\.publish\(/g) || [];
+  assert.equal(pubs.length, 3, "the Stats tab publishes nothing");
 });
 
 console.log(`${passed} passed, ${failed} failed`);

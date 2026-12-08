@@ -5,7 +5,8 @@
   ME193/q/will/reply    answers when a command doesn't name its own topic
   ME193/q/will/status   slash-command answers (/status also goes to /reply, and
                         to a topic you name: "/status fred")
-  ME193/q/will/log      one JSON record per command (plan, results, timings)
+  ME193/q/will/log      one JSON record per command (plan, results, timings, LLM stats)
+  ME193/q/will/llm      retained JSON: the model, its state and running averages
   ME193/q/will/online   retained "online" / "offline" (MQTT last will)
   ME193/q/will/eye/req  jim -> phone camera (Jim Remote): "what do you see?" (encrypted)
   ME193/q/will/eye/res  phone camera -> jim: the answer (encrypted; see phone_vision.py)
@@ -20,6 +21,7 @@ down or PLANNER_MODE = "rules"), checks it (planner.validate), and runs it
 import json
 import os
 import queue
+import re
 import secrets
 import threading
 import time
@@ -49,6 +51,7 @@ TOPIC_ONLINE = f"ME193/q/{NAME}/online"
 TOPIC_EYE_REQ = f"ME193/q/{NAME}/eye/req"     # requests to the phone camera
 TOPIC_EYE_RES = f"ME193/q/{NAME}/eye/res"     # its answers
 TOPIC_PLAN = f"ME193/q/{NAME}/plan"           # build plans (JSON) for the phone page
+TOPIC_LLM = f"ME193/q/{NAME}/llm"             # retained LLM telemetry for the phone page
 LEGO_BRIDGE_PORT = 8092                       # unoq_app/host/lego_bridge.py on jim's Linux side
 PLANNER_MODE = "llm"          # "llm" (falls back to rules if the server is down) or "rules"
 MAX_COMMAND_CHARS = 500
@@ -165,9 +168,9 @@ epoch = 0
 cancel_event = threading.Event()
 state = {"doing": "idle", "since": time.monotonic(), "last": "nothing yet", "done": 0}
 state_lock = threading.Lock()
-FORBIDDEN_TOPICS = {TOPIC_CMD, TOPIC_STATUS, TOPIC_LOG, TOPIC_ONLINE, TOPIC_EYE_REQ, TOPIC_EYE_RES, TOPIC_PLAN}
+FORBIDDEN_TOPICS = {TOPIC_CMD, TOPIC_STATUS, TOPIC_LOG, TOPIC_ONLINE, TOPIC_EYE_REQ, TOPIC_EYE_RES, TOPIC_PLAN, TOPIC_LLM}
 # Never read aloud by /ask (Siri): logs, status, and the build plan JSON for the phone page.
-NOT_SPOKEN = {TOPIC_LOG, TOPIC_ONLINE, TOPIC_STATUS, TOPIC_PLAN, TOPIC_EYE_REQ, TOPIC_EYE_RES}
+NOT_SPOKEN = {TOPIC_LOG, TOPIC_ONLINE, TOPIC_STATUS, TOPIC_PLAN, TOPIC_EYE_REQ, TOPIC_EYE_RES, TOPIC_LLM}
 
 # --- the phone camera ----------------------------------------------------------------
 # jim's camera is the phone running Jim Remote (phone_vision.py). They talk
@@ -318,6 +321,7 @@ def make_plan(command, cancel):
         if llm_warm.is_set():
             set_doing(f"thinking about {command!r} with {llm.model}")
             info = {}
+            plan_trace["llm"] = True
             try:
                 plan, info = ask_llm(command, cancel)
                 steps = planner.validate(plan, FORBIDDEN_TOPICS)
@@ -330,6 +334,11 @@ def make_plan(command, cancel):
                 return steps, llm.name, info
             except planner.PlanError as e:
                 # A plan jim can't carry out (unknown icon, 5-minute wait...): say why.
+                # Keep the model's timings for /log (planner attaches them to the error).
+                if not info and isinstance(getattr(e, "info", None), dict):
+                    info = e.info
+                elif info:
+                    info = dict(info, postprocess=list(info.get("postprocess") or []) + ["validate:refuse"])
                 return [{"skill": "refuse", "reason": str(e)}], llm.name, info
             except OSError as e:
                 print(f"[llm] request failed: {e}; using rules", flush=True)
@@ -348,6 +357,224 @@ def make_plan(command, cancel):
     return steps, rules.name, info
 
 
+# --- LLM telemetry (ME193/q/will/log fields and the retained ME193/q/will/llm) -------
+# Everything here is bookkeeping on data the planner already has: no extra
+# llama-server calls per command, and nothing that can raise into the worker.
+
+MODEL_DEFAULT = "Qwen3-1.7B-Q4_K_M"
+LLM_THREADS, LLM_CTX_DEFAULT, LLM_SLOTS_DEFAULT = 4, 3072, 1     # llm/llama-server.service flags
+MODEL_FILE_MB = {"Qwen3-1.7B-Q4_K_M": 1056}                     # summary_grammar_v5.json file_mb
+BENCH_DEFAULT = {"v5_llm_alone_pct": 86, "v5_checks_pct": 91, "whole_app_pct": 99}   # README, run 6
+TELEMETRY_MIN_S = 30          # counters republish at most this often
+# info keys that are only for the "llm" block, not the record's top level
+_LLM_ONLY = ("ms", "raw", "cached_tokens", "prompt_tok_s", "gen_tok_s", "max_tokens", "temperature",
+             "grammar", "postprocess", "prompt_version")
+plan_trace = {"llm": False}   # make_plan sets "llm" when it asks the model (worker thread only)
+
+
+def _num(x, cast=float, nd=None):
+    try:
+        v = cast(x)
+        return round(v, nd) if nd is not None else v
+    except (TypeError, ValueError):
+        return None
+
+
+def planner_kind(used, steps, llm_called=False):
+    """The /log "planner" string -> rule | intent | cache | llm | fallback | refused."""
+    u = (used or "").lower()
+    if "(cached)" in u:
+        return "cache"
+    if u.startswith("llm"):
+        return "llm"
+    if u.startswith("rules (instant)"):
+        return "rule"
+    if u.startswith("intent"):
+        return "intent"
+    if not u:
+        return "llm" if llm_called else "fallback"
+    refused = bool(steps) and isinstance(steps[0], dict) and steps[0].get("skill") == "refuse"
+    return "refused" if refused else "fallback"
+
+
+def llm_block(info, model=None):
+    """The record's "llm" object from planner.LLMPlanner.plan()'s info, or None
+    if the model wasn't called (or answered nothing we can measure)."""
+    if not isinstance(info, dict) or ("raw" not in info and info.get("gen_tokens") is None):
+        return None
+    version = info.get("prompt_version") or llm.prompt_version
+    prompt_ms, gen_ms = _num(info.get("prompt_ms"), float, 1), _num(info.get("gen_ms"), float, 1)
+    p_n, g_n = _num(info.get("prompt_tokens"), int), _num(info.get("gen_tokens"), int)
+    p_s, g_s = _num(info.get("prompt_tok_s"), float, 2), _num(info.get("gen_tok_s"), float, 2)
+    if p_s is None and p_n and prompt_ms:
+        p_s = round(p_n * 1000 / prompt_ms, 2)
+    if g_s is None and g_n and gen_ms:
+        g_s = round(g_n * 1000 / gen_ms, 2)
+    temp = info.get("temperature", planner.LLM_TEMPERATURE)
+    return {"model": model or llm.model or MODEL_DEFAULT, "prompt_version": version,
+            "prompt_hash": planner.prompt_tag(version).rsplit("-", 1)[-1],
+            "prompt_tokens": p_n, "cached_tokens": _num(info.get("cached_tokens"), int),
+            "gen_tokens": g_n, "prompt_ms": prompt_ms, "gen_ms": gen_ms,
+            "prompt_tok_s": p_s, "gen_tok_s": g_s,
+            "max_tokens": _num(info.get("max_tokens", planner.LLM_MAX_TOKENS), int),
+            "temperature": _num(temp, float),
+            "grammar": bool(info.get("grammar", llm.use_grammar)),
+            "raw": str(info.get("raw") or "")[:400],
+            "postprocess": [str(n)[:40] for n in (info.get("postprocess") or [])]}
+
+
+def add_telemetry(record, steps, used, info, llm_called=False):
+    """The contract's extra /log fields, added in place."""
+    steps = steps if isinstance(steps, list) else []
+    kind = planner_kind(used, steps, llm_called)
+    record["planner_kind"] = kind
+    record["llm"] = llm_block(info) if kind == "llm" else None
+    record["refused"] = bool(steps) and isinstance(steps[0], dict) and steps[0].get("skill") == "refuse"
+    record["skills"] = [s.get("skill") for s in steps if isinstance(s, dict)]
+    return record
+
+
+def ram_used_mb(path="/proc/meminfo"):
+    """MemTotal - MemAvailable in MB, or None (not Linux)."""
+    try:
+        vals = {}
+        with open(path) as f:
+            for line in f:
+                k, _, v = line.partition(":")
+                vals[k.strip()] = int(v.split()[0])
+        return (vals["MemTotal"] - vals["MemAvailable"]) // 1024
+    except (OSError, KeyError, ValueError, IndexError):
+        return None
+
+
+def load_bench(path=None):
+    """v5 benchmark percentages: the LLM-alone figure from summary_grammar_v5.json
+    when the file is here (it's in the repo, not in the app on the board), the
+    rescored ones from the README."""
+    out = dict(BENCH_DEFAULT)
+    path = path or os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "llm", "bench",
+                                "results", "summary_grammar_v5.json")
+    try:
+        with open(path, encoding="utf-8") as f:
+            rows = json.load(f)
+        row = next(r for r in rows if r.get("prompt") == "v5" and r.get("grammar"))
+        out["v5_llm_alone_pct"] = int(row["correct_pct"])
+    except Exception:
+        pass
+    return out
+
+
+def model_facts(model, props=None):
+    """file size, quantization and size in billions from the model's name (and /props)."""
+    model = model or MODEL_DEFAULT
+    props = props or {}
+    mb = MODEL_FILE_MB.get(model)
+    path = props.get("model_path") or ""
+    try:
+        if path and os.path.isfile(path):      # only true when the app runs next to the model file
+            mb = round(os.path.getsize(path) / 1e6)
+    except OSError:
+        pass
+    q = re.search(r"(?:^|[-_.])(I?Q\d+_[A-Z0-9]+(?:_[A-Z0-9]+)?|BF16|F16|F32)(?:$|[-_.])", model, re.I)
+    b = re.search(r"(?:^|[-_])(\d+(?:\.\d+)?)[bB](?:$|[-_.])", model)
+    return {"model_file_mb": mb, "quant": q.group(1).upper() if q else "Q4_K_M",
+            "params_b": float(b.group(1)) if b else 1.7}
+
+
+class LlmTelemetry:
+    """State for the retained ME193/q/will/llm message. Thread-safe; publish_fn
+    is paho's publish (non-blocking: it only queues the message)."""
+
+    def __init__(self, publish_fn, clock=time.monotonic, min_interval=TELEMETRY_MIN_S):
+        self._publish_fn = publish_fn
+        self._clock = clock
+        self.min_interval = min_interval
+        self._lock = threading.Lock()
+        self.state = "down"
+        self.model = None
+        self.props = {}
+        self.warmup_s = None
+        self.system_prompt_tokens = None
+        self.commands_total = 0
+        self.llm_calls = 0
+        self._gen_tok_s = []      # (sum, n) would do; a list keeps it simple and small enough
+        self._llm_ms = []
+        self.dirty = False
+        self.last_publish = None
+        self.bench = load_bench()
+
+    def on_command(self, record):
+        with self._lock:
+            self.commands_total += 1
+            block = record.get("llm")
+            if block:
+                self.llm_calls += 1
+                if block.get("gen_tok_s") is not None:
+                    self._gen_tok_s = (self._gen_tok_s + [block["gen_tok_s"]])[-500:]
+                if record.get("plan_ms") is not None:
+                    self._llm_ms = (self._llm_ms + [record["plan_ms"]])[-500:]
+            self.dirty = True
+
+    def set_state(self, state, model=None, props=None, warmup_s=None, system_prompt_tokens=None):
+        """warming / ready / down: published at once (not throttled)."""
+        with self._lock:
+            self.state = state
+            if model:
+                self.model = model
+            if props:
+                self.props = props
+            if warmup_s is not None:
+                self.warmup_s = round(warmup_s, 1)
+            if system_prompt_tokens is not None:
+                self.system_prompt_tokens = system_prompt_tokens
+        self.publish()
+
+    def snapshot(self):
+        with self._lock:
+            props = self.props or {}
+            dgs = props.get("default_generation_settings") or {}
+            ctx = _num(dgs.get("n_ctx") or props.get("n_ctx"), int) or LLM_CTX_DEFAULT
+            slots = _num(props.get("total_slots"), int) or LLM_SLOTS_DEFAULT
+            model = self.model or MODEL_DEFAULT
+            out = {"ts": round(time.time(), 3), "model": model}
+            out.update(model_facts(model, props))
+            out.update({
+                "ctx": ctx, "threads": LLM_THREADS, "slots": slots,
+                "prompt_version": llm.prompt_version,
+                "prompt_hash": planner.prompt_tag(llm.prompt_version).rsplit("-", 1)[-1],
+                "system_prompt_tokens": self.system_prompt_tokens,
+                "state": self.state, "warmup_s": self.warmup_s,
+                "plan_cache_entries": len(plan_cache.plans),
+                "commands_total": self.commands_total, "llm_calls": self.llm_calls,
+                "mean_gen_tok_s": (round(sum(self._gen_tok_s) / len(self._gen_tok_s), 2)
+                                   if self._gen_tok_s else None),
+                "mean_llm_ms": round(sum(self._llm_ms) / len(self._llm_ms)) if self._llm_ms else None,
+                "ram_used_mb": ram_used_mb(),
+                "bench": dict(self.bench)})
+            return out
+
+    def publish(self):
+        try:
+            text = json.dumps(self.snapshot())
+            with self._lock:
+                self.dirty = False
+                self.last_publish = self._clock()
+            self._publish_fn(TOPIC_LLM, text, qos=0, retain=True)
+        except Exception as e:      # telemetry never breaks a command
+            print(f"[llm] telemetry publish failed: {e!r}", flush=True)
+
+    def tick(self):
+        """Republish changed counters, at most every min_interval seconds."""
+        with self._lock:
+            due = self.dirty and (self.last_publish is None
+                                  or self._clock() - self.last_publish >= self.min_interval)
+        if due:
+            self.publish()
+
+
+telemetry = LlmTelemetry(lambda *a, **kw: client.publish(*a, **kw))
+
+
 llm_warm = threading.Event()
 llm_up = threading.Event()    # last health check, so /status never blocks the MQTT thread on HTTP
 
@@ -356,7 +583,7 @@ def llm_watch():
     """Whenever llama-server (re)appears, send it one throwaway command so
     the long, fixed system prompt is processed and cached before a real
     command arrives (that first pass takes ~0.5-2 min on the A53 cores)."""
-    was_up = False
+    was_up = None                 # None: first check, so "down" is published at startup too
     while True:
         up = llm.healthy()   # never raises
         if up:
@@ -365,20 +592,28 @@ def llm_watch():
             llm_up.clear()
         if up and not was_up:
             print(f"[llm] {llm.model} is up; warming the prompt cache", flush=True)
+            telemetry.set_state("warming", model=llm.model, props=llm.props)
             t0 = time.monotonic()
             try:
                 # The first pass over the whole prompt can take minutes on
                 # these cores, far longer than a normal command's timeout.
-                llm.plan("clear the screen", timeout=600)
+                _, winfo = llm.plan("clear the screen", timeout=600)
                 llm_warm.set()
                 print(f"[llm] warm after {time.monotonic() - t0:.0f}s", flush=True)
+                # The warm-up prompt is the whole system prompt + examples + 3 words.
+                n = (winfo.get("prompt_tokens") or 0) + (winfo.get("cached_tokens") or 0)
+                telemetry.set_state("ready", warmup_s=time.monotonic() - t0,
+                                    system_prompt_tokens=n or None)
             except Exception as e:
                 print(f"[llm] warm-up failed: {e}", flush=True)
                 up = False
         if not up:
             llm_warm.clear()
             llm.model = None          # the model may be different when it comes back
+            if telemetry.state != "down" or was_up is None:
+                telemetry.set_state("down")
         was_up = up
+        telemetry.tick()
         time.sleep(10)
 
 
@@ -395,12 +630,14 @@ def worker():
         t0 = time.monotonic()
         record = {"command": command}
         topics = planner.named_topics(command, (), FORBIDDEN_TOPICS)   # until there's a plan
+        steps, used, info = None, None, {}
+        plan_trace["llm"] = False
         try:
             steps, used, info = make_plan(command, cancel)
             topics = planner.named_topics(command, steps, FORBIDDEN_TOPICS)
             record.update(planner=used, plan=steps,
                           plan_ms=round(info.get("ms", 0)),
-                          **{k: v for k, v in info.items() if k not in ("ms", "raw")})
+                          **{k: v for k, v in info.items() if k not in _LLM_ONLY})
             print(f"[plan] {used}: {[describe(s) for s in steps]}", flush=True)
             set_doing(f"running {command!r}")
             record["results"] = executor.run(steps, cancel, topics)
@@ -422,7 +659,14 @@ def worker():
             record["ok"] = False
             reply(f"Something went wrong running {command!r}: {e}", topics)
         record["total_ms"] = round((time.monotonic() - t0) * 1000)
+        record["ts"] = round(time.time(), 3)
+        try:
+            add_telemetry(record, steps, used, info, plan_trace["llm"])
+        except Exception as e:    # never let telemetry cost a command its log
+            print(f"[llm] telemetry failed: {e!r}", flush=True)
         publish(TOPIC_LOG, json.dumps(record))
+        telemetry.on_command(record)
+        telemetry.tick()
         with state_lock:
             state["last"] = f"{command!r} -> {'; '.join(record['results'])} ({record['total_ms']} ms)"
             state["done"] += 1
@@ -546,6 +790,7 @@ def on_connect(client, userdata, flags, reason_code, properties):
     client.subscribe(TOPIC_CMD, qos=0)
     client.subscribe(TOPIC_EYE_RES, qos=0)
     client.publish(TOPIC_ONLINE, "online", qos=1, retain=True)
+    telemetry.publish()           # retained, so a phone that opens later still gets it
     mqtt_connected.set()
 
 

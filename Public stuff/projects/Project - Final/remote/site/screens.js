@@ -1,4 +1,4 @@
-// screens.js: the page's four screens (Talk, Build, Camera, More), one visible at a time,
+// screens.js: the page's five screens (Talk, Build, Camera, Stats, More), one visible at a time,
 // switched by the floating tab bar. Also the Build tab's "new plan" badge and the small
 // toast ("New build plan · View"), so a plan that arrives mid-conversation doesn't pull
 // you away from the Talk screen.
@@ -6,8 +6,8 @@
 // Elements (by id): screen-<tab>, tab-<tab>, tabbar, buildbadge, toast, toasttext, toastview.
 // No DOM is touched at import time, so the tests can drive it with a fake document.
 
-export const TABS = ["talk", "build", "camera", "more"];
-const LABELS = { talk: "Talk", build: "Build", camera: "Camera", more: "More" };
+export const TABS = ["talk", "build", "camera", "stats", "more"];
+const LABELS = { talk: "Talk", build: "Build", camera: "Camera", stats: "Stats", more: "More" };
 
 function sessionStore() {
   try { return globalThis.sessionStorage || null; } catch { return null; }   // private mode can throw

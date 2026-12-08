@@ -142,10 +142,10 @@
   /* ---- floating tab bar ---- */
   #tabbar { position: fixed; z-index: 10; left: 50%; transform: translateX(-50%);
     bottom: calc(env(safe-area-inset-bottom) + 10px); width: min(calc(100% - 24px), 440px);
-    display: grid; grid-template-columns: repeat(4, 1fr); gap: 4px; padding: 6px; border-radius: 30px; }
+    display: grid; grid-template-columns: repeat(5, 1fr); gap: 2px; padding: 6px; border-radius: 30px; }
   .tab { position: relative; min-height: 54px; border: none; background: transparent; box-shadow: none; border-radius: 24px; padding: 0 4px;
     display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px;
-    font-size: 12px; font-weight: 600; color: var(--muted); }
+    font-size: 11px; font-weight: 600; color: var(--muted); }
   .tab svg { width: 24px; height: 24px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
   .tab[aria-current="page"] { color: var(--accent-text); background: var(--tab-on); box-shadow: inset 0 1px 0 var(--hi), 0 2px 8px rgba(24,32,64,.10); }
   .badge { position: absolute; top: 4px; left: calc(50% + 6px); min-width: 20px; height: 20px; padding: 0 5px; border-radius: 10px;
@@ -275,6 +275,80 @@
   .sheetacts { display: grid; gap: 8px; margin-top: 12px; }
   .sheetacts button { min-height: 50px; font-size: 17px; border-radius: 16px; }
 
+  /* ---- Stats: jim's language model at work (statstab.js, charts.js) ----
+     Series colors from the dataviz reference palette, validated for color-blind
+     separation on these card surfaces (light and dark): prompt = blue, writing = orange,
+     cached = aqua; one-series bars = violet; instant = gray. Text never wears them. */
+  #screen-stats { --s-prompt: #257de0; --s-gen: #f47230; --s-cached: #00b894; --s-count: #6a4ce2; --s-instant: #a3a3a8; --s-total: #4b5563;
+    --grid: #e3e4e8; --axis: #c2c2c2; }
+  @media (prefers-color-scheme: dark) {
+    #screen-stats { --s-prompt: #338ced; --s-gen: #e76624; --s-cached: #00a888; --s-count: #9887ef; --s-instant: #6b6c75; --s-total: #9aa3b5;
+      --grid: #33343d; --axis: #474747; }
+  }
+  #statsview { display: flex; flex-direction: column; gap: 12px; }
+  .samplebadge { align-self: flex-start; margin: 0; font-size: 12px; font-weight: 700; letter-spacing: .04em; text-transform: uppercase;
+    color: #fff; background: #a3412b; border-radius: 8px; padding: 3px 10px; }
+  .modelcard .mtop { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+  .modelcard h3 { margin: 0; font-size: 19px; }
+  .statepill { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; font-weight: 600; padding: 4px 10px; border-radius: 999px;
+    background: rgba(127,127,127,.14); }
+  .sdot { width: 9px; height: 9px; border-radius: 50%; background: var(--muted); }
+  .statepill.good .sdot { background: #0aac23; } .statepill.warning .sdot { background: #fbb315; } .statepill.critical .sdot { background: #dc3c3d; }
+  .mgrid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px 16px; margin: 12px 0 0; }
+  .mgrid dt { font-size: 13px; color: var(--muted); }
+  .mgrid dd { margin: 0; font-size: 15px; font-weight: 600; overflow-wrap: anywhere; }
+  .tiles { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+  .tile { background: var(--card); border: 1px solid var(--rim); border-radius: 18px; padding: 12px 14px; box-shadow: inset 0 1px 0 var(--hi); }
+  .tile:last-child:nth-child(odd) { grid-column: 1 / -1; }
+  .tlabel { font-size: 13px; color: var(--muted); }
+  .tvalue { font-size: 26px; font-weight: 600; letter-spacing: -0.01em; margin-top: 2px; }
+  .tsub { font-size: 12px; color: var(--muted); }
+  figure.chart { margin: 0; background: var(--card); border: 1px solid var(--rim); border-radius: 20px; padding: 14px 14px 10px; box-shadow: inset 0 1px 0 var(--hi); }
+  .charttitle { font-weight: 700; font-size: 16px; }
+  .chartsum { margin: 2px 0 8px; font-size: 14px; color: var(--muted); }
+  .chartsvg { width: 100%; height: auto; display: block; overflow: visible; }
+  .chartsvg .grid { stroke: var(--grid); stroke-width: 1; }
+  .chartsvg .baseline { stroke: var(--axis); stroke-width: 1; }
+  .chartsvg .tick { fill: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; }
+  .chartsvg .vlabel { fill: var(--ink); font-size: 12px; font-weight: 600; }
+  .chartsvg .rowlabel { fill: var(--ink); font-size: 13px; }
+  .chartsvg .hit { fill: transparent; }
+  .chartsvg .col:hover .mark, .chartsvg .row:hover .mark { opacity: .8; }
+  .mark.m-prompt, .keybox.m-prompt { fill: var(--s-prompt); background: var(--s-prompt); }
+  .mark.m-gen, .keybox.m-gen { fill: var(--s-gen); background: var(--s-gen); }
+  .mark.m-cached, .keybox.m-cached { fill: var(--s-cached); background: var(--s-cached); }
+  .mark.m-count { fill: var(--s-count); }
+  .mark.m-instant, .keybox.m-instant { fill: var(--s-instant); background: var(--s-instant); }
+  .mark.m-total, .keybox.m-total { fill: var(--s-total); background: var(--s-total); }
+  .stroke { fill: none; stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+  .stroke.m-gen { stroke: var(--s-gen); }
+  .wash.m-gen { fill: var(--s-gen); opacity: .1; }
+  .dot.m-gen { fill: var(--s-gen); stroke: var(--card-solid); stroke-width: 2; }
+  .legend { list-style: none; display: flex; flex-wrap: wrap; gap: 4px 14px; margin: 8px 0 0; padding: 0; font-size: 13px; color: var(--muted); }
+  .legend li { display: flex; align-items: center; }
+  .keybox { display: inline-block; width: 12px; height: 12px; border-radius: 3px; margin-right: 6px; }
+  .tablebtn { margin-top: 8px; font-size: 14px; font-weight: 600; color: var(--accent-text); border-radius: 999px; background: transparent; box-shadow: none; }
+  .charttable { width: 100%; border-collapse: collapse; font-size: 13px; margin-top: 8px; font-variant-numeric: tabular-nums;
+    -webkit-user-select: text; user-select: text; }
+  .charttable caption { text-align: left; color: var(--muted); font-size: 12px; padding-bottom: 4px; }
+  .charttable th, .charttable td { text-align: left; padding: 6px 4px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  .charttable thead th { color: var(--muted); font-weight: 600; }
+  .charttable tbody th { font-weight: 400; overflow-wrap: anywhere; }
+  .alist { list-style: none; margin: 0; padding: 0; background: var(--card); border: 1px solid var(--rim); border-radius: 20px; overflow: hidden; }
+  .alist li + li { border-top: 1px solid var(--line); }
+  .arow { width: 100%; display: flex; align-items: center; gap: 10px; min-height: 60px; padding: 8px 14px; text-align: left;
+    border: none; border-radius: 0; background: transparent; box-shadow: none; }
+  .aleft { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+  .acmd { font-weight: 600; font-size: 15px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .ameta { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: 13px; color: var(--muted); }
+  .chip { font-size: 12px; font-weight: 600; color: var(--ink); padding: 1px 8px; border-radius: 999px; background: rgba(127,127,127,.16); }
+  .chip.k-refused { border: 1px solid currentColor; }
+  .atime { font-size: 13px; color: var(--muted); font-variant-numeric: tabular-nums; flex: none; }
+  .statsheet .ssec h4 { margin: 14px 0 4px; font-size: 13px; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); }
+  .statsheet pre.raw { font: 12px/1.45 ui-monospace, Menlo, monospace; white-space: pre-wrap; overflow-wrap: anywhere; margin: 0; padding: 10px;
+    background: var(--card-solid); border-radius: 12px; max-height: 40vh; overflow: auto; -webkit-user-select: text; user-select: text; }
+  .statsheet ul { margin: 0; padding-left: 20px; font-size: 14px; }
+  .clearstats { align-self: center; color: var(--warn); font-weight: 600; }
   /* ---- one printed part in 3D (preview.js) ---- */
   .pvwrap { position: fixed; inset: 0; z-index: 30; background: rgba(8, 10, 20, .5); display: flex; align-items: center;
     justify-content: center; padding: calc(env(safe-area-inset-top) + 12px) 12px calc(env(safe-area-inset-bottom) + 12px); }
@@ -456,6 +530,11 @@
     </div>
   </section>
 
+  <section id="screen-stats" class="screen" aria-label="Stats" tabindex="-1" hidden>
+    <h2 class="screentitle">Stats</h2>
+    <div id="statsview"></div>
+  </section>
+
   <section id="screen-more" class="screen" aria-label="More" tabindex="-1" hidden>
     <h2 class="screentitle">More</h2>
     <section class="card" id="jimcard" aria-labelledby="setJimTitle">
@@ -521,6 +600,8 @@
     <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 3 7.5v9L12 21l9-4.5v-9zM3 7.5l9 4.5 9-4.5M12 12v9"/></svg>Build<span id="buildbadge" class="badge" aria-hidden="true" hidden></span></button>
   <button id="tab-camera" type="button" class="tab" data-tab="camera" aria-controls="screen-camera">
     <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 8h4l2-3h6l2 3h4v11H3z"/><circle cx="12" cy="13" r="3.5"/></svg>Camera</button>
+  <button id="tab-stats" type="button" class="tab" data-tab="stats" aria-controls="screen-stats">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20h16M7 20v-6M12 20V6M17 20v-9"/></svg>Stats</button>
   <button id="tab-more" type="button" class="tab" data-tab="more" aria-controls="screen-more">
     <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h10M18 7h2M4 17h4M12 17h8"/><circle cx="16" cy="7" r="2"/><circle cx="10" cy="17" r="2"/></svg>More</button>
 </nav>
@@ -540,7 +621,9 @@ import { BuildTab } from "./buildtab.js?v=1";
 import { createThumbs } from "./thumbs.js?v=1";
 import { FullView } from "./fullscreen.js?v=1";
 import { MARKER_MM } from "./arpose.js?v=2";
-import { Screens } from "./screens.js?v=2";
+import { Screens } from "./screens.js?v=3";
+import { StatsStore, sampleData } from "./stats.js?v=1";
+import { StatsTab } from "./statstab.js?v=1";
 import { demoKind, demoPlan } from "./demo.js?v=2";
 
 // ---- settings -----------------------------------------------------------------------
@@ -552,7 +635,7 @@ const BROKER = Q.get("broker") || "wss://test.mosquitto.org:8081";
 const NAME = Q.get("name") || "will";
 const T = { cmd: `ME193/q/${NAME}/cmd`, reply: `ME193/q/${NAME}/reply`, status: `ME193/q/${NAME}/status`,
             log: `ME193/q/${NAME}/log`, online: `ME193/q/${NAME}/online`, plan: `ME193/q/${NAME}/plan`,
-            eyeReq: `ME193/q/${NAME}/eye/req`, eyeRes: `ME193/q/${NAME}/eye/res` };
+            eyeReq: `ME193/q/${NAME}/eye/req`, eyeRes: `ME193/q/${NAME}/eye/res`, llm: `ME193/q/${NAME}/llm` };
 const VOICE = Q.get("voice") === "low" ? "low" : "medium";   // ?voice=low: faster, a bit rougher
 // ?demo=car | arm (?demo=1 = car): show a sample build plan after Start, without the board.
 // The page then doesn't connect to the broker at all, so nothing is ever published.
@@ -802,7 +885,7 @@ function connect() {
                                   clean: true, reconnectPeriod: 3000, connectTimeout: 10000 });
   client.on("connect", () => {
     $("conn").textContent = "Connected · waiting for Jim"; $("dot").className = "dot";
-    client.subscribe([T.reply, T.status, T.log, T.online, T.plan, T.eyeReq]);
+    client.subscribe([T.reply, T.status, T.log, T.online, T.plan, T.eyeReq, T.llm]);
     dbg("mqtt connected");
   });
   client.on("reconnect", () => { $("conn").textContent = "Reconnecting…"; $("dot").className = "dot"; });
@@ -820,12 +903,13 @@ function connect() {
       $("dot").className = "dot " + (text === "online" ? "on" : "off");
       return;
     }
+    if (topic === T.llm) { statsModel(text); return; }   // retained on purpose: jim's model summary
     if (packet.retain) return;
     dbg(`<- ${topic.split("/").pop()}: ${text.slice(0, 60)}`);
     try {
       if (topic === T.reply) flow.onReply(text);
       else if (topic === T.status) flow.onStatus(text);
-      else if (topic === T.log) { let rec; try { rec = JSON.parse(text); } catch { return; } flow.onLog(rec); }
+      else if (topic === T.log) { let rec; try { rec = JSON.parse(text); } catch { return; } statsLog(rec); flow.onLog(rec); }
       else if (topic === T.plan) { try { showPlan(JSON.parse(text)); } catch (e) { dbg("bad plan: " + e); } }
     } catch (e) { dbg("message handling failed: " + (e && e.stack || e)); }
   });
@@ -1329,6 +1413,30 @@ const swReady = ("serviceWorker" in navigator && location.protocol !== "file:")
 fetch("phrases.json").then(r => r.json()).then(p => { phrases = Object.assign({}, DEFAULT_PHRASES, p); flow.o.phrases = phrases; })
   .catch(() => {});
 
+// ---- Stats tab (stats.js, statstab.js, charts.js) --------------------------------------------
+// Every /log record and jim's retained /llm summary. The last 100 records are kept in this
+// browser, so a reload isn't empty. Demo mode shows made-up sample data (labeled) and
+// keeps nothing.
+const statsStore = DEMO ? new StatsStore({ persist: false })
+  : new StatsStore({ storage: (() => { try { return localStorage; } catch { return null; } })() });
+if (DEMO) {
+  const sd = sampleData(Math.round(Date.now() / 1000) - 1200);
+  for (const r of sd.recs) statsStore.add(r);
+  statsStore.setModel(sd.model);
+  statsStore.sample = true;
+}
+const statsTab = new StatsTab({ root: $("statsview"), store: statsStore, log: dbg,
+  loadBench: () => fetch("bench.json").then(r => (r.ok ? r.json() : null)) });
+let statsTimer = null;
+function statsRefresh() {                 // re-draw only while the Stats tab is showing, at most every 400 ms
+  if (screens.tab !== "stats" || statsTimer) return;
+  statsTimer = setTimeout(() => { statsTimer = null; if (screens.tab === "stats") statsTab.render(); }, 400);
+}
+// (demo mode never connects, so only the console's __statsLog can add to the sample)
+function statsLog(rec) { try { if (statsStore.add(rec)) statsRefresh(); } catch (e) { dbg("stats: " + e); } }
+function statsModel(text) { try { if (statsStore.setModel(text)) statsRefresh(); } catch (e) { dbg("stats: " + e); } }
+window.__stats = statsStore; window.__statsLog = statsLog;      // for the debug console
+
 // ---- screens + tab bar (screens.js) ---------------------------------------------------------
 // One screen at a time. The last tab is remembered for this browser session; demo mode
 // opens on Build, where the sample plan is.
@@ -1337,6 +1445,7 @@ const screens = new Screens({ onChange: name => {
   if (name === "more") refreshSettings();
   if (name === "camera") requestAnimationFrame(camLayout);
   if (name === "build") warmAR();
+  if (name === "stats") statsTab.render();
 } });
 screens.bind();
 screens.show(DEMO ? "build" : screens.restore("talk"));

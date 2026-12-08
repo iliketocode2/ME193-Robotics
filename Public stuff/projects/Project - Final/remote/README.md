@@ -20,7 +20,7 @@ through the same queue, planner and skills as one typed into MQTT.
 Open the page and tap **Start**. The first time, the phone downloads Jim's voice
 once (about 95 MB), so use Wi-Fi and open it a few minutes early.
 
-The page has four screens. Switch between them with the tab bar floating at the
+The page has five screens. Switch between them with the tab bar floating at the
 bottom. Only one screen shows at a time, and the page remembers the last one
 until you close the tab.
 
@@ -47,6 +47,26 @@ until you close the tab.
 - **Camera:** the live camera picture, a button to turn the camera on or off, and
   what Jim last said about what it saw. Tap the picture (or ⤢) to fill the
   screen; **✕ Close** or Esc comes back.
+- **Stats:** what Jim's language model is doing, from top to bottom:
+  - the model card: name, size (1.7B), quantization, context, threads, prompt
+    version, RAM used, and whether it's Ready, Warming up or Down;
+  - five numbers: commands, how many were answered instantly (rules, intents,
+    the plan cache) and how many by the language model, the median language
+    model time, the writing speed in tokens a second, and refusals;
+  - charts: how Jim decided, the time to plan each of the last 30 commands
+    (reading the prompt vs writing the answer), prompt tokens (how many came from
+    the cache), tokens written, and writing speed over time. Each chart has a
+    one-line summary and a **Show as table** button;
+  - recent activity: tap a command to see what the model actually wrote, the
+    checks that changed it, the plan Jim ran, and where the time went;
+  - the benchmark: prompt v5 (86% alone, 91% with checks, 99% for the whole
+    app) and the five models from run 1, from `site/bench.json`.
+
+  The page reads jim's `/log` records and its retained `/llm` summary. It keeps
+  the last 100 records on this phone, so the screen isn't empty after a reload;
+  **Clear saved activity** (tap twice) at the bottom empties it. Older records
+  without the new fields still show, with fewer numbers. In demo mode the screen
+  shows made-up numbers marked "Sample data".
 - **More:** Jim's status in detail (connection, what it's doing, voice, camera),
   **Ask Jim for status**, **Stop Jim**, the voice switch, the camera key,
   "Pause the camera while I talk", the AR marker size and a link to print the
@@ -174,7 +194,11 @@ bench's `text_mobileclip_s0.npy` (cosine ≥ 0.999).
 | `build.js` | the Build tab's data: parts list and steps worked out from a plan, have/need ticks, plan updates |
 | `buildtab.js` | the Build tab itself: parts, progress, steps, the Print sheet, Start building |
 | `thumbs.js` | the Build tab's pictures: one shared 3D renderer, drawn when they scroll into view, cached |
-| `screens.js` | the four screens and the tab bar, the Build tab's new-plan badge and the toast |
+| `stats.js` | the Stats tab's data: reads `/log` and `/llm`, totals, the 100-record store, demo sample data |
+| `statstab.js` | the Stats tab itself: model card, numbers, charts, recent activity, the details sheet |
+| `charts.js` | the Stats tab's small SVG charts, each with a summary and a table view |
+| `bench.json` | benchmark numbers shown on the Stats tab (from the model comparison in the main README) |
+| `screens.js` | the five screens and the tab bar, the Build tab's new-plan badge and the toast |
 | `fullscreen.js` | full screen for the camera view, the AR view and the 3D preview (a CSS mode, plus the Fullscreen API where the browser has one) |
 
 ## Demo without the board, part preview, AR (Dec 7)

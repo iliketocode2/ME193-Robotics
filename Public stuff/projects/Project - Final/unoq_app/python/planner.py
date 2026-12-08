@@ -1166,6 +1166,8 @@ class PlanCache:
 # --- LLM planner -------------------------------------------------------------
 
 LLM_PORT = 8090
+LLM_MAX_TOKENS = 512      # the grammar allows 6 steps with 200-character messages
+LLM_TEMPERATURE = 0
 
 
 def default_llm_url():
@@ -1194,6 +1196,7 @@ class LLMPlanner:
         self.use_grammar = use_grammar
         self.prompt_version = prompt_version
         self.model = None
+        self.props = {}           # llama-server's /props, read once each time the server comes up
 
     @property
     def name(self):
@@ -1210,7 +1213,8 @@ class LLMPlanner:
         try:
             ok = self._get("/health").get("status") == "ok"
             if ok and self.model is None:
-                path = self._get("/props").get("model_path", "")
+                self.props = self._get("/props")
+                path = self.props.get("model_path", "")
                 self.model = os.path.basename(path).replace(".gguf", "") or "?"
             return ok
         except Exception:  # connection refused, half-restarted server, odd body: all mean "not usable"
@@ -1227,10 +1231,10 @@ class LLMPlanner:
         waited behind it (it has one slot)."""
         body = {
             "messages": chat_messages(command, self.prompt_version),
-            "temperature": 0,
+            "temperature": LLM_TEMPERATURE,
             # The grammar allows 6 steps with 200-character messages; 256 tokens
             # cut long plans off mid-JSON, which then got refused as "not JSON".
-            "max_tokens": 512,
+            "max_tokens": LLM_MAX_TOKENS,
             "cache_prompt": True,
             # Qwen3 would otherwise start with a <think> block.
             "chat_template_kwargs": {"enable_thinking": False},
@@ -1260,18 +1264,31 @@ class LLMPlanner:
             # command's: OSError makes main.py fall back to the rules.
             raise OSError(f"bad response from llama-server: {e!r}") from e
         ms = (time.monotonic() - t0) * 1000
-        timings = resp.get("timings", {})
+        timings = resp.get("timings") or {}
+        usage = resp.get("usage") or {}
+        cached = timings.get("cache_n")
+        if cached is None:
+            cached = (usage.get("prompt_tokens_details") or {}).get("cached_tokens")
+        notes = []                # which post-LLM checks changed the plan (telemetry)
         info = {"ms": ms, "raw": text,
                 "prompt_tokens": timings.get("prompt_n"),
                 "prompt_ms": timings.get("prompt_ms"),
                 "gen_tokens": timings.get("predicted_n"),
-                "gen_ms": timings.get("predicted_ms")}
+                "gen_ms": timings.get("predicted_ms"),
+                # Telemetry only (main.py keeps these out of the record's top level):
+                "cached_tokens": cached,
+                "prompt_tok_s": timings.get("prompt_per_second"),
+                "gen_tok_s": timings.get("predicted_per_second"),
+                "max_tokens": body["max_tokens"], "temperature": body["temperature"],
+                "grammar": "response_format" in body, "prompt_version": self.prompt_version,
+                "postprocess": notes}
         try:
             try:
                 plan = json.loads(_strip_fences(text))
             except json.JSONDecodeError as e:
+                notes.append("not_json:refuse")
                 raise PlanError(f"model output is not JSON: {text[:120]!r}") from e
-            plan, guarded = postprocess(plan, command, self.prompt_version)
+            plan, guarded = postprocess(plan, command, self.prompt_version, notes)
         except PlanError as e:
             e.info = info         # the raw output and timings, so a benchmark can save and re-score it
             raise
@@ -1280,22 +1297,40 @@ class LLMPlanner:
         return plan, info
 
 
-def postprocess(plan, command, version=PROMPT_VERSION):
+def postprocess(plan, command, version=PROMPT_VERSION, notes=None):
     """What the app does to the model's JSON before validate(). Shared with
     llm/bench/rescore.py so a re-score runs exactly the shipping steps.
     Returns (plan, guarded). Raises PlanError (ungrounded part name, motor or
     servo step nobody asked for, a distance, an angle that isn't the one said).
 
     main.make_plan also runs this on plans from the plan cache, so a plan cached
-    before a check existed is held to it too. Every step here is idempotent."""
+    before a check existed is held to it too. Every step here is idempotent.
+
+    notes: an optional list; the name of each check that changed the plan is
+    appended to it ("placeholder_repair", "echo_guard:refuse", "motion_grounded:refuse"...),
+    also when the check raises. Telemetry only: it never changes the result."""
+    notes = notes if notes is not None else []
     guarded = False
     if version in ("v3", "v4", "v5"):
+        before = json.dumps(plan, sort_keys=True, default=str)
         plan = repair_placeholders(plan, command, PROMPT_PLACEHOLDERS[version])
+        if json.dumps(plan, sort_keys=True, default=str) != before:
+            notes.append("placeholder_repair")
     if version in ("v4", "v5"):
-        check_names_grounded(plan, command)
+        try:
+            check_names_grounded(plan, command)
+        except PlanError:
+            notes.append("names_grounded:refuse")
+            raise
     if version == "v5":
         plan, guarded = guard_echo(plan, command, version)
-        check_motion_grounded(plan, command)
+        if guarded:
+            notes.append("echo_guard:refuse")
+        try:
+            check_motion_grounded(plan, command)
+        except PlanError:
+            notes.append("motion_grounded:refuse")
+            raise
     return plan, guarded
 
 
@@ -1358,7 +1393,7 @@ def _stream_plan(url, body, timeout, cancel):
         conn.close()          # on /stop this drops the connection: llama-server stops generating
     if cancel.is_set():
         raise PlanCancelled()
-    return {"timings": last.get("timings", {})}, "".join(parts)
+    return {"timings": last.get("timings", {}), "usage": last.get("usage") or {}}, "".join(parts)
 
 
 def _strip_fences(text):
