@@ -194,6 +194,8 @@ check("dc: L298N by default", "L298N" in p["code"]["text"], True)
 check("dc: no driver missing", any("driver" in n for n in p["need"]), False)
 check("dc: common ground row", any("UNO Q GND" in w["to"] for w in p["wiring"]), True)
 check("dc: stls", [s["name"] for s in p["stl"]], ["chassis_plate", "tt_motor_mount"])
+# M3 x 25 left 0.8 mm past the nut through the 18.8 mm gearbox + 3 mm wall; x 30 leaves room for a washer or nylock
+check("dc: M3 x 30 motor bolts", any("M3 x 30" in s for s in p["steps"]) and not any("M3 x 25" in s for s in p["steps"]), True)
 check("dc: analogWrite", "analogWrite" in p["code"]["text"], True)
 
 # DC without a driver -> needs one

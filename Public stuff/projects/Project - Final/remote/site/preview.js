@@ -5,8 +5,8 @@
 // drag to turn it, pinch or scroll to zoom, the size from describe() underneath.
 // three.js is loaded only on the tap (ar.js loadThree, the same copy the AR view uses),
 // and closing the panel frees the WebGL context and the geometry (iPhone memory).
-import { buildPart, describe } from "./stl.js?v=2";
-import { loadThree, shellsGeometry } from "./ar.js?v=2";
+import { buildPart, describe } from "./stl.js?v=3";
+import { loadThree, shellsGeometry } from "./ar.js?v=4";
 
 const FOV = 35;
 

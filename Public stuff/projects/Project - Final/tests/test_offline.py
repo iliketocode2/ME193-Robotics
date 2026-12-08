@@ -337,7 +337,9 @@ check("phone: nothing in view -> says so", run_with(pv, ask),
 
 for err, said in [("camera_off", "the phone camera is off (tap Camera in Jim Remote)"),
                   ("model_loading", "the phone's vision model is still loading"),
-                  ("model_failed", "the phone's vision model failed to load")]:
+                  ("model_failed", "the phone's vision model failed to load"),
+                  ("busy", "the phone camera is busy with another request"),
+                  ("ar_open", "the phone is showing the AR view right now; close it and ask me again")]:
     fp, pv = make_phone(lambda req, err=err: {"ok": False, "err": err})
     check(f"phone: err {err}", run_with(pv, ask), [f"I can't read part: {said}."])
 
@@ -1028,6 +1030,34 @@ for _ in range(60):                     # shaking for 6 s: every window rejected
     real.on_batch(batch(5.0, noise=20.0))
 check("imu: shaken after reset_yaw -> old bias kept, gives up after 3 windows",
       (round(real._bias[2], 1), real._rebias_left, real.calibrated), (2.0, 0, True))
+# Review fix 1: a slow, smooth hand turn right after reset_yaw (15 deg/s: small
+# spread, mean < 20) must not become the new bias, or yaw drifts forever.
+for turn_s in (2, 6):
+    slow = Imu()
+    for _ in range(20):
+        slow.on_batch(batch(1.0))           # boot: bias 1 deg/s
+    slow.reset_yaw()
+    for _ in range(turn_s * 10):            # turn at 15 deg/s (true rate 15 + bias 1)
+        slow.on_batch(batch(16.0))
+    for _ in range(100):                    # then hold still 10 s
+        slow.on_batch(batch(1.0))
+    check(f"imu: slow 15 deg/s turn for {turn_s} s after reset_yaw -> bias kept, yaw ~{15 * turn_s}",
+          (round(slow._bias[2], 1), abs(slow.yaw - 15 * turn_s) < 1.0, slow._rebias_left), (1.0, True, 0))
+still = Imu()
+for _ in range(20):
+    still.on_batch(batch(1.0))
+still.reset_yaw()
+for _ in range(20):                         # still, bias drifted a little (1.0 -> 1.4): accepted
+    still.on_batch(batch(1.4, noise=0.5))
+for _ in range(100):
+    still.on_batch(batch(1.4, noise=0.5))
+check("imu: still after reset_yaw with a small bias drift -> new bias kept, yaw ~0",
+      (round(still._bias[2], 1), abs(still.yaw) < 0.2, still._rebias_left), (1.4, True, 0))
+# Review fix 2: "topic of/about" names a subject, not a topic.
+for cmd in ["tell me something on the topic of motors", "talk to me on the topic about servos"]:
+    check(f"topics: {cmd!r} names no topic", planner.named_topics(cmd, (), FORB), [])
+check("topics: 'on topic offsets' is still a topic",
+      planner.named_topics("say hi on topic offsets", (), FORB), ["offsets"])
 
 # Item 4b: {time}/{date} in US Eastern, with or without tzdata.
 U = datetime.timezone.utc

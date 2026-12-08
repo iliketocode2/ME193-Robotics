@@ -382,7 +382,9 @@ def clean_topic(topic, forbidden=()):
 
 
 _TOPIC_NAMED = re.compile(
-    r"\b(?:on|to)\s+(?:the\s+)?(?:mqtt\s+)?topic\s+[\"“'‘]?(?P<topic>[A-Za-z0-9_\-/.]{1,60})"
+    r"\b(?:on|to)\s+(?:the\s+)?(?:mqtt\s+)?topic\s+"
+    r"(?!(?:of|about)\b)"   # "on the topic of motors" names a subject, not a topic
+    r"[\"“'‘]?(?P<topic>[A-Za-z0-9_\-/.]{1,60})"
     r"(?=[\s\"”'’,;:!?]|$)", re.I)   # must end cleanly: "ME193/#" is not read as "ME193/"
 
 
@@ -1024,6 +1026,12 @@ class PlanCache:
                 self.plans.pop(next(iter(self.plans)))
             self._save()
 
+    def drop(self, command):
+        """Forget one command's plan (e.g. it no longer passes validate)."""
+        with self.lock:
+            if self.plans.pop(self.key(command), None) is not None:
+                self._save()
+
     def clear(self):
         with self.lock:
             n = len(self.plans)
@@ -1147,10 +1155,14 @@ class LLMPlanner:
                 "gen_tokens": timings.get("predicted_n"),
                 "gen_ms": timings.get("predicted_ms")}
         try:
-            plan = json.loads(_strip_fences(text))
-        except json.JSONDecodeError as e:
-            raise PlanError(f"model output is not JSON: {text[:120]!r}") from e
-        plan, guarded = postprocess(plan, command, self.prompt_version)
+            try:
+                plan = json.loads(_strip_fences(text))
+            except json.JSONDecodeError as e:
+                raise PlanError(f"model output is not JSON: {text[:120]!r}") from e
+            plan, guarded = postprocess(plan, command, self.prompt_version)
+        except PlanError as e:
+            e.info = info         # the raw output and timings, so a benchmark can save and re-score it
+            raise
         if self.prompt_version == "v5":
             info["guarded"] = guarded
         return plan, info

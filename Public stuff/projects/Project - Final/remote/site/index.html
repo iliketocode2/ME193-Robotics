@@ -216,15 +216,15 @@
 <pre id="debug" hidden></pre>
 
 <script src="https://unpkg.com/mqtt@5.10.1/dist/mqtt.min.js"></script>
-<script type="module" src="eye.js?v=2"></script>
+<script type="module" src="eye.js?v=3"></script>
 <script type="module">
 import { Flow, Speaker, DEFAULT_PHRASES } from "./flow.js";
 import { loadVoice } from "./tts.js";
 import { errorText } from "./ort.js";
-import { prepare as prepareSTL, shareableFile } from "./stl.js?v=2";
-import { ARView, canShow as canShowAR, loadLibs as loadARLibs } from "./ar.js?v=2";
-import { openPreview } from "./preview.js?v=1";
-import { demoKind, demoPlan } from "./demo.js?v=1";
+import { prepare as prepareSTL, shareableFile } from "./stl.js?v=3";
+import { ARView, canShow as canShowAR, loadLibs as loadARLibs } from "./ar.js?v=4";
+import { openPreview } from "./preview.js?v=3";
+import { demoKind, demoPlan } from "./demo.js?v=2";
 
 // ---- settings -----------------------------------------------------------------------
 // The page is served over HTTPS, so it must use the broker's encrypted websocket port
@@ -246,6 +246,7 @@ const MIC_MAX_TRIES = 3;
 const MIC_END_WAIT_MS = 1000;     // a session that doesn't say it ended by then is thrown away
 const MAX_HOLD_MS = 30000;        // a press longer than this is released for you
 const AUDIO_WAIT_MS = 3000;       // iOS audio "interrupted" after the mic: wait this long for it
+const VOICE_WAITS_MODEL_MS = 120000; // the voice waits at most this long for the camera's model to finish loading
 
 // ---- debug log (open the page with ?debug=1) ---------------------------------------------
 const DEBUG = Q.get("debug") === "1";
@@ -285,6 +286,8 @@ let ctx = null, voice = null, voiceLoading = null;
 // The camera itself does NOT wait (only the model does: eye.setModelGate below), and the
 // AR view never loads the model. expectVoice() is called on the Start tap, before the
 // camera can start, so a model load started then waits for the voice that's coming.
+// And the other way round: a voice turned on while the model is downloading waits for it
+// (startVoice awaits jimEye.modelSettled()), so the two never load at the same time.
 let voiceSettled = Promise.resolve(), settleVoice = null;
 function expectVoice() {
   if (!settleVoice) voiceSettled = new Promise(r => { settleVoice = () => { settleVoice = null; r(); }; });
@@ -346,8 +349,18 @@ async function startVoice() {
   if (voiceLoading) return voiceLoading;
   expectVoice();
   voiceLoading = (async () => {
-    voicebar("loading jim's voice…");
     try {
+      // The camera's model is downloading (Camera on, then Voice turned on): wait for it.
+      // modelSettled() is pending only while it downloads, never while it waits for us.
+      const eye = window.jimEye;
+      if (eye && eye.modelSettled && eye.state().model === "loading") {
+        voicebar("Voice will load after the camera model…");
+        dbg("voice waits for the camera model");
+        let timer;
+        await Promise.race([eye.modelSettled(), new Promise(r => { timer = setTimeout(r, VOICE_WAITS_MODEL_MS); })]);
+        clearTimeout(timer);
+      }
+      voicebar("loading jim's voice…");
       let last = -1;
       const t0 = performance.now();
       voice = await loadVoice({ voice: VOICE, onProgress: (got, total) => {
@@ -433,6 +446,7 @@ setInterval(render, 500);
 
 // ---- MQTT -------------------------------------------------------------------------------
 function connect() {
+  if (typeof mqtt === "undefined") throw new Error("the MQTT library didn't load");
   client = mqtt.connect(BROKER, { clientId: "jim-remote-" + Math.random().toString(16).slice(2, 10),
                                   clean: true, reconnectPeriod: 3000, connectTimeout: 10000 });
   client.on("connect", () => {
@@ -953,7 +967,11 @@ $("startBtn").onclick = async () => {
   if (voiceOn) expectVoice();       // before the camera: a model load waits for this voice
   if (DEMO) {                       // no broker at all: nothing can be published
     $("conn").textContent = "demo: not connected to jim"; $("dot").className = "dot";
-  } else connect();
+  } else {
+    // a failed MQTT script load must not stop the rest (the voice, and voiceSettled,
+    // which the camera's model waits for)
+    try { connect(); } catch (e) { dbg("connect failed: " + errorText(e)); $("conn").textContent = "broker: couldn't start (reload)"; $("dot").className = "dot off"; }
+  }
   let eyeWasOn = false;
   try { eyeWasOn = localStorage.getItem(EYE_ON_STORE) === "1"; } catch {}
   if (eyeWasOn && storedCamKey()) camSet(true);

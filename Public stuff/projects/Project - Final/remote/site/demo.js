@@ -6,7 +6,7 @@
 //                  ["2 TT gear motors", "L298N motor driver", "4xAA battery pack", "jumper wires"], {})
 //   arm: make_plan("make a servo arm that waves hello", ["SG90 servo", "jumper wires"], {})
 // In demo mode the page doesn't connect to the broker at all, so nothing is published.
-// tests/test_demo.mjs checks these against stl.js and assembly.js.
+// tests/test_phone_page.mjs checks these against stl.js and assembly.js.
 
 export const DEMO_PLANS = {
   "car": {

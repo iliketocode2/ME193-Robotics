@@ -6,7 +6,7 @@
 // wheels, the servo body, jim) are plain boxes and cylinders at their real size,
 // so the engineer sees the whole robot, not just the printed bits.
 // Pure module, no DOM: tests/test_ar.mjs runs it in node.
-import { buildPart, clampParams, SERVOS, TT_AXIS_H } from "./stl.js?v=2";
+import { buildPart, clampParams, SERVOS, TT_AXIS_H } from "./stl.js?v=3";
 
 // ── 4x4 matrices, column-major (three.js Matrix4.fromArray order) ───────────
 export const I4 = () => [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
@@ -51,22 +51,32 @@ function car(plan, stl) {
   const mountP = clampParams("tt_motor_mount", stl.tt_motor_mount?.params);
   const PX = plateP.nx * 8, PY = plateP.ny * 8, PT = 3.2;
   const out = [part("chassis plate", "chassis_plate", plateP, T(-PX / 2, -PY / 2, 0))];
-  // A mount: base x 0..40, y 0..16, z 0..3; wall y 0..3 up to z 30; the motor bolts on the
-  // wall's outer face (y < 0). Left mount: wall on the plate's -y edge near the back (-x).
+  // A mount: base x 0..40, y 0..16, z 0..3, with three pin holes at x 12, 20, 28, y 10;
+  // wall y 0..3 up to z 30, shaft hole at x 11.2; the motor bolts on the wall's outer
+  // face (y < 0). Both mounts pin through plate holes, which sit at 4 + 8i (plate
+  // coordinates, 0..PX by 0..PY), so each mount's origin lands where its pins meet holes:
+  //   left: origin (ox, 2): holes at ox + 12/20/28, y 12. The wall's outer face is 2 mm in
+  //     from the plate's -y edge (the motor body still clears the plate: its bottom is
+  //     5.25 mm above the plate top).
+  //   right: the same bracket turned 180 degrees about z, origin (rx, PY - 2): holes at
+  //     rx - 12/20/28, y PY - 12.
+  // On the grid ox and rx are multiples of 8, so the two shafts (ox + 11.2 and rx - 11.2)
+  // can't be exactly collinear: rx = ox + 24 is the closest, 1.6 mm apart along x. Each
+  // wheel follows its own shaft. The pins always land on plate holes, but a 40 mm base is
+  // longer than a short plate: at nx 4-6 a base overhangs a plate end, and at nx 4 the
+  // shafts end up 9.6 mm apart.
   const axisZ = PT + TT_AXIS_H;                         // motor axle height above the table (before the lift)
-  // The same bracket is printed twice; the right one is turned 180 degrees about z, which
-  // puts its shaft hole at 40 - 11.2 from its other end. So the two brackets are offset
-  // to share one axle line at x = axleX (as the printed parts must be assembled), and the
-  // right motor's body points the other way.
-  const axleX = -PX / 2 + 1 + (40 - TT.shaftX);
+  const ox = Math.max(0, Math.min(16, PX - 32)), rx = Math.max(ox + 24, 32);
+  const inset = 2;
   for (const side of [-1, 1]) {
-    const place = side < 0 ? T(axleX - TT.shaftX, -PY / 2, PT) : chain(T(axleX + TT.shaftX, PY / 2, PT), Rz(180));
+    const place = side < 0 ? T(ox - PX / 2, -PY / 2 + inset, PT) : chain(T(rx - PX / 2, PY / 2 - inset, PT), Rz(180));
+    const axleX = side < 0 ? ox - PX / 2 + TT.shaftX : rx - PX / 2 - TT.shaftX;
     out.push(part(side < 0 ? "left motor mount" : "right motor mount", "tt_motor_mount", mountP, place));
-    const yOut = side * (PY / 2 + TT.h / 2);           // motor body just outside the wall
+    const yOut = side * (PY / 2 - inset + TT.h / 2);   // motor body just outside the wall
     // body runs from just behind the shaft (gearbox end) forward on the left, backward on the right
     const bodyCx = axleX - side * (TT.len / 2 - TT.shaftX - 4);
     out.push(box(side < 0 ? "left TT motor" : "right TT motor", [TT.len, TT.h, TT.w], [bodyCx, yOut, axisZ], COLORS.motor));
-    const yWheel = side * (PY / 2 + TT.h + 4 + WHEEL.w / 2);
+    const yWheel = side * (PY / 2 - inset + TT.h + 4 + WHEEL.w / 2);
     const wheel = cyl(side < 0 ? "left wheel" : "right wheel", WHEEL.d, WHEEL.w, chain(T(axleX, yWheel, axisZ), Rx(90)), COLORS.wheel);
     wheel.axle = [axleX, axisZ];                       // tests check it meets the bracket's shaft hole
     out.push(wheel);
@@ -76,9 +86,10 @@ function car(plan, stl) {
   // a 1/2" ball caster (tests/test_ar.mjs checks it stays a real gap)
   const gap = WHEEL.d / 2 - axisZ;
   out.push(cyl("caster", gap, 12, chain(T(PX / 2 - 10, 0, -gap / 2), Rx(90)), COLORS.metal));
-  // battery between the motor mounts at the back (above their bases), jim at the front;
-  // on a short plate jim rides on standoffs over the battery
-  const batt = [34, 58, 15], battX0 = -PX / 2 + 3;
+  // battery lengthwise between the motor walls at the back (above their bases; 34 mm wide,
+  // so it clears walls 2 mm in from an 8-hole-wide plate's edges), jim at the front; when
+  // they overlap along x, jim rides on standoffs over the battery
+  const batt = [58, 34, 15], battX0 = -PX / 2 + 3;
   out.push(box("battery pack", batt, [battX0 + batt[0] / 2, 0, PT + 3 + batt[2] / 2], COLORS.metal));
   const jimX0 = PX / 2 - 1 - UNOQ[0];
   const jimZ = jimX0 < battX0 + batt[0] ? PT + 3 + batt[2] + 3 : PT + 5;   // 5 mm standoffs

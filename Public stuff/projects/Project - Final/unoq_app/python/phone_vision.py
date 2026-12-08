@@ -52,6 +52,8 @@ ERRORS = {
     "model_loading": "the phone's vision model is still loading",
     "model_failed": "the phone's vision model failed to load",
     "busy": "the phone camera is busy with another request",
+    # The page answers this while its AR view is open (the camera is in use there).
+    "ar_open": "the phone is showing the AR view right now; close it and ask me again",
     "bad_request": "the phone didn't understand my request (reload Jim Remote)",
 }
 

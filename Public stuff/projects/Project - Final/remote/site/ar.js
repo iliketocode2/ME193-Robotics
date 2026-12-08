@@ -10,9 +10,9 @@
 //    turn it, pinch to zoom.
 // Tap a part to see what it is. The plan's parts come from assembly.js; printed
 // parts are the STLs made by stl.js from the plan's params.
-import { assemble, extent, chain, T as Tm, Rz } from "./assembly.js?v=2";
+import { assemble, extent, chain, T as Tm, Rz } from "./assembly.js?v=3";
 import * as P from "./arpose.js?v=2";
-import { describe } from "./stl.js?v=2";
+import { describe } from "./stl.js?v=3";
 
 const THREE_URL = "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.min.js";
 const ARUCO = ["svd.js", "posit1.js", "cv.js", "aruco.js"];
@@ -70,18 +70,27 @@ export function shellsGeometry(three, shells) {
 // Keep the screen on (AR is hands-busy: you hold the phone over the table). The lock is
 // dropped by the browser whenever the page is hidden, so it's asked for again when the
 // page comes back. Fails silently where there's no Wake Lock API (older iOS).
+// Every request and every stop() bumps a generation number: a lock that arrives after a
+// newer request or a close (close + reopen while the first request was pending) is
+// released at once, so at most one lock is ever held.
 export class ScreenWake {
   constructor(nav = globalThis.navigator, doc = globalThis.document, log = () => {}) {
-    this.nav = nav; this.doc = doc; this.log = log; this.on = false; this.lock = null;
+    this.nav = nav; this.doc = doc; this.log = log; this.on = false; this.lock = null; this.gen = 0;
     this.onVis = () => { if (this.on && this.doc.visibilityState === "visible" && (!this.lock || this.lock.released)) this.request(); };
   }
   async request() {
+    const gen = ++this.gen;
     try {
       const wl = this.nav && this.nav.wakeLock;
       if (!wl || typeof wl.request !== "function") return null;
       const lock = await wl.request("screen");
-      if (!this.on) { lock.release().catch(() => {}); return null; }     // closed while asking
+      if (!this.on || gen !== this.gen) {             // closed, or asked again, while asking
+        Promise.resolve().then(() => lock.release()).catch(() => {});
+        return null;
+      }
+      const old = this.lock;
       this.lock = lock;
+      if (old && old !== lock && !old.released) Promise.resolve().then(() => old.release()).catch(() => {});
       return lock;
     } catch (e) { this.log(`wake lock: ${e && e.name}`); return null; }
   }
@@ -93,7 +102,7 @@ export class ScreenWake {
   }
   stop() {
     if (!this.on) return;
-    this.on = false;
+    this.on = false; this.gen++;                       // a request still pending is stale now
     this.doc?.removeEventListener?.("visibilitychange", this.onVis);
     const l = this.lock; this.lock = null;
     if (l && !l.released) Promise.resolve().then(() => l.release()).catch(() => {});
@@ -155,6 +164,13 @@ export class ARView {
   cameraNote() {
     if (this.camera_ === "nokey") return "Camera is off (it needs jim's camera key): close this, tap Camera, then come back. ";
     if (this.camera_ === "failed") return "The camera didn't start. ";
+    // permission denied (or no camera): say so, instead of "Waiting..." forever
+    let st = null;
+    try { st = globalThis.jimEye && globalThis.jimEye.state(); } catch {}
+    if (st && st.camera === "error") {
+      return /blocked/i.test(st.note || "") || !st.note ? "Camera blocked — allow it in Settings › Safari › Camera. "
+                                                         : `The camera didn't start (${st.note}). `;
+    }
     const v = this.video;
     if (!(v.readyState >= 2 && v.videoWidth)) return "Waiting for the camera... ";
     return "";

@@ -176,6 +176,11 @@ def run_model(model_path, args, planner, cases):
                 # Not JSON, or refused by the planner's own checks (an ungrounded
                 # part name). main.make_plan turns either into a refusal: score that.
                 steps = [{"skill": "refuse", "reason": f"(planner) {e}"}]
+                einfo = getattr(e, "info", None) or {}     # raw output + timings (planner attaches them)
+                if einfo:
+                    rec.update(raw=einfo.get("raw"), ms=round(einfo.get("ms") or 0),
+                               prompt_tokens=einfo.get("prompt_tokens"), prompt_ms=einfo.get("prompt_ms"),
+                               gen_tokens=einfo.get("gen_tokens"), gen_ms=einfo.get("gen_ms"))
                 rec.update(json_ok=not str(e).startswith("model output is not JSON"), valid=False,
                            steps=steps, error=str(e), correct=plan_ok(case["expect"], steps))
             except OSError as e:

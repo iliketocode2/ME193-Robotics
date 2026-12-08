@@ -1,7 +1,7 @@
 // tt_motor_mount.scad - L-bracket for a yellow TT gear motor.
 //
 // The base (40 x 16 mm) pins or bolts to chassis_plate.stl through three
-// Technic holes. The motor bolts to the OUTER face of the wall with two M3 x 25
+// Technic holes. The motor bolts to the OUTER face of the wall with two M3 x 30
 // bolts through its gearbox; the shaft boss pokes through the 7 mm hole and the
 // wheel goes on the shaft's other end, outside the robot. Print two, one per
 // side (the part is symmetric enough to use on either side).

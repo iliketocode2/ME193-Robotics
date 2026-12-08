@@ -190,6 +190,49 @@ await ok("ar.js: open() starts the camera before anything async, and wake lock +
   assert.ok(close.includes("this.wakeLock.stop()") && close.includes("this.onClose()"));
 });
 
+// ── Dec 7 review fixes ──────────────────────────────────────────────────────
+await ok("ScreenWake: close + reopen while the first request is pending leaves exactly one lock, released on close", async () => {
+  const made = [];
+  const nav = { wakeLock: { request: () => new Promise((r) => setTimeout(() => {
+    const l = { released: false, release: async () => { l.released = true; } }; made.push(l); r(l); }, 20)) } };
+  const w = new AR.ScreenWake(nav, fakeDoc());
+  w.start(); w.stop(); w.start();                    // the reviewer's wake.mjs repro
+  await new Promise((r) => setTimeout(r, 60));
+  assert.equal(made.length, 2);
+  assert.equal(made.filter((l) => !l.released).length, 1, "one lock held while open");
+  assert.equal(w.lock, made[1]);
+  w.stop(); await tick(); await tick();
+  assert.equal(made.filter((l) => !l.released).length, 0, "no lock left after close");
+});
+await ok("ScreenWake: a request that finishes after a newer one is released (out of order)", async () => {
+  const pend = [];
+  const nav = { wakeLock: { request: () => new Promise((r) => pend.push(r)) } };
+  const mk = () => { const l = { released: false, release: async () => { l.released = true; } }; return l; };
+  const w = new AR.ScreenWake(nav, fakeDoc());
+  w.start(); w.request();                            // e.g. a visibilitychange while the first is pending
+  const a = mk(), b = mk();
+  pend[1](b); await tick(); pend[0](a); await tick(); await tick();
+  assert.ok(a.released && !b.released && w.lock === b);
+  w.stop(); await tick(); await tick();
+  assert.ok(b.released);
+});
+await ok("ar.js cameraNote: camera permission denied -> 'Camera blocked' (not 'Waiting...' forever)", () => {
+  const note = (st, video = { readyState: 0, videoWidth: 0 }) => {
+    globalThis.jimEye = st ? { state: () => st } : undefined;
+    try { return AR.ARView.prototype.cameraNote.call({ camera_: "started", video }); } finally { delete globalThis.jimEye; }
+  };
+  assert.equal(note({ camera: "error", note: "camera blocked: allow it in Settings → Safari → Camera, then reload" }),
+               "Camera blocked — allow it in Settings › Safari › Camera. ");
+  assert.match(note({ camera: "error", note: "camera failed: NotReadableError" }), /didn't start \(camera failed: NotReadableError\)/);
+  assert.equal(note({ camera: "starting", note: "" }), "Waiting for the camera... ");
+  assert.equal(note(null), "Waiting for the camera... ");
+  assert.equal(note({ camera: "live", note: "" }, { readyState: 4, videoWidth: 640 }), "");
+});
+await ok("demo.js: the header points at the test that exists", () => {
+  const src = fs.readFileSync(join(SITE, "demo.js"), "utf8");
+  assert.ok(!src.includes("test_demo.mjs") && src.includes("tests/test_phone_page.mjs"));
+});
+
 // ── preview.js helpers ──────────────────────────────────────────────────────
 await ok("preview: the whole part fits the view", () => {
   for (const r of [5, 40, 120]) {
@@ -226,7 +269,8 @@ const win = new EventTarget();
 win.dbgLines = []; win.dbg = (s) => win.dbgLines.push(s);
 globalThis.window = win;
 globalThis.document = { visibilityState: "visible", addEventListener() {},
-  createElement: () => ({ getContext: () => null, width: 0, height: 0 }) };
+  createElement: () => ({ width: 0, height: 0, getContext: () => ({ drawImage() {},
+    getImageData: (x, y, w, h) => ({ data: new Uint8ClampedArray(w * h * 4) }) }) }) };
 let gum = 0;
 const track = { readyState: "live", muted: false, stop() {}, onended: null };
 Object.defineProperty(globalThis, "navigator", { configurable: true, value: { userAgent: "node", mediaDevices: {
@@ -268,13 +312,13 @@ async function ask() {
   return res;
 }
 
-await ok("eye: a look while AR holds the model -> 'busy', and the model isn't started", async () => {
+await ok("eye: a look while AR holds the model -> 'ar_open', and the model isn't started", async () => {
   let gates = 0;
   eye.setModelGate(() => { gates++; return new Promise(() => {}); });
   await eye.start({ video, key: KEY, model: false });
   eye.holdModel(true);
   const res = await ask();
-  assert.equal(res.ok, false); assert.equal(res.err, "busy");
+  assert.equal(res.ok, false); assert.equal(res.err, "ar_open");
   assert.equal(gates, 0);
   assert.equal(eye.state().model, "idle");
   eye.holdModel(false);
@@ -300,8 +344,176 @@ await ok("eye: jim's first look starts the model load (after the gate) and answe
   eye.stop();
 });
 
-// ── index.html ──────────────────────────────────────────────────────────────
 const html = fs.readFileSync(join(SITE, "index.html"), "utf8");
+
+// ── eye.js + index.html startVoice: Dec 7 review fixes ──────────────────────
+// Reset after the test above (AR still holding a load that waits for a voice).
+eye.setModelGate(() => Promise.resolve());
+eye.holdModel(false); await tick(); await tick();
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+async function until(f, ms = 3000, what = "condition") {
+  const end = Date.now() + ms;
+  while (!f()) { if (Date.now() > end) throw new Error("timed out waiting for " + what); await sleep(5); }
+}
+async function askMany(n) {         // n looks at once -> their answers (decrypted), in arrival order
+  const key = await E.deriveKey(KEY), answers = [];
+  const reqs = await Promise.all(Array.from({ length: n }, lookRequest));
+  await Promise.all(reqs.map((r) => eye.handle(r.bytes, TOPIC, (t, b) => answers.push(E.openSealed(key, t, b)))));
+  return { answers, reqs };
+}
+
+await ok("eye: while AR is open a look gets 'ar_open'; 'busy' only when the queue is genuinely full", async () => {
+  await eye.start({ video, key: KEY, model: false });
+  eye.holdModel(true);
+  assert.equal((await ask()).err, "ar_open");
+  // 6 looks at once while the camera isn't showing frames yet: 1 runs, 4 queue, the 6th is "busy"
+  video.readyState = 0;
+  const { answers } = await askMany(6);
+  await until(() => answers.length >= 1, 2000, "the busy answer");
+  assert.equal((await answers[0]).err, "busy");
+  video.readyState = 4;                                  // frames arrive: the rest drain as "ar_open"
+  await until(() => answers.length === 6, 8000, "all answers");
+  const errs = (await Promise.all(answers)).map((a) => a.err).sort();
+  assert.deepEqual(errs, ["ar_open", "ar_open", "ar_open", "ar_open", "ar_open", "busy"]);
+  assert.equal(eye.state().model, "idle", "AR open: no model load started");
+  eye.holdModel(false);
+});
+
+// The real startVoice()/setVoiceOn() from index.html, run with fakes. Every load is
+// logged into `active`; a voice and a model in it at once is the Dec 6 crash.
+const active = new Set(), overlaps = [];
+const begin = (what) => { for (const o of active) overlaps.push(`${what} started while ${o} loading`); active.add(what); };
+function voiceHarness(voiceOn) {
+  const region = html.slice(html.indexOf("let ctx = null, voice = null"), html.indexOf("// ---- the conversation"));
+  assert.ok(region.includes("async function startVoice()") && region.includes("function setVoiceOn("));
+  const loads = [], bar = { textContent: "", classList: { toggle() {} } };
+  const f = new Function("DEFAULT_PHRASES", "localStorage", "$", "Speaker", "dbg", "loadVoice", "VOICE", "flow", "listening",
+    "errorText", "render", "AUDIO_WAIT_MS", "VOICE_WAITS_MODEL_MS", "window", region +
+    "\n;return { startVoice, setVoiceOn, expectVoice, get voiceSettled() { return voiceSettled; }, setCtx(c) { ctx = c; }, get voice() { return voice; } };");
+  class Speaker { constructor() { this.enabled = true; this.speaking = false; } setEnabled(v) { this.enabled = v; } }
+  const loadVoice = () => new Promise((ok, bad) => {
+    begin("voice");
+    loads.push({ ok: () => { active.delete("voice"); ok({ voice: "medium", sampleRate: 22050, pin: async () => {} }); },
+                 fail: () => { active.delete("voice"); bad(new Error("voice download failed")); } });
+  });
+  const h = f({ thinking: "Let me think." }, { getItem: () => (voiceOn ? "on" : "off"), setItem() {} }, () => bar, Speaker,
+    (s) => win.dbgLines.push(s), loadVoice, "medium", { pending: false, say() {} }, false, String, () => {}, 3000, 120000, win);
+  h.loads = loads; h.bar = bar;
+  return h;
+}
+// Model weights: fetchBytes is faked; each call waits for the test to resolve or reject it.
+const modelFetches = [];
+E._testHooks({
+  getOrt: async () => ({
+    Tensor: class { constructor(t, d, s) { this.data = d; this.dims = s; } },
+    InferenceSession: { create: async () => ({ inputNames: ["pixel_values"], outputNames: ["image_embeds"],
+      run: async () => ({ image_embeds: { data: new Float32Array([1, 0]) } }) }) },
+    env: { versions: { web: "fake" } } }),
+  fetchBytes: () => new Promise((ok, bad) => {
+    begin("model");
+    modelFetches.push({ ok: () => { active.delete("model"); ok(new Uint8Array(8)); },
+                        fail: () => { active.delete("model"); bad(new Error("model download failed")); } });
+  }),
+});
+const realFetch = globalThis.fetch;
+globalThis.fetch = async (url) => (String(url).includes("labels")
+  ? { ok: true, json: async () => ({ parts: ["servo", "motor"], reject: [], emb: [[1, 0], [0, 1]] }) }
+  : { ok: false, status: 404, json: async () => ({}) });
+
+let h1;
+await ok("voice first (the Start tap): the model waits for the voice, the voice doesn't wait for a waiting model (no deadlock)", async () => {
+  h1 = voiceHarness(true);
+  eye.setModelGate(() => h1.voiceSettled);
+  h1.setCtx({});
+  h1.expectVoice();                                      // Start tap: before the camera
+  await eye.start({ video, key: KEY, model: true });     // Camera was on last time
+  await tick(); await tick();
+  assert.equal(eye.state().model, "waiting");
+  h1.startVoice();                                       // after the service-worker wait
+  await until(() => h1.loads.length === 1, 1000, "the voice to start loading");
+  assert.equal(modelFetches.length, 0, "the model is still waiting for the voice");
+  h1.loads[0].ok();
+  await until(() => modelFetches.length === 1, 2000, "the model to start after the voice");
+  // the model's download fails (fp16, then fp32): the voice never waited for it
+  modelFetches[0].fail();
+  await until(() => modelFetches.length === 2, 2000, "the fp32 fallback");
+  modelFetches[1].fail();
+  await until(() => eye.state().model === "failed", 2000, "model failed");
+  assert.deepEqual(overlaps, []);
+});
+
+await ok("eye: after a failed model load a look retries it, at most once a minute", async () => {
+  const n = modelFetches.length;
+  assert.equal((await ask()).err, "model_failed", "just failed: no retry yet");
+  assert.equal(modelFetches.length, n, "no download started");
+  const realNow = Date.now;
+  Date.now = () => realNow() + 61000;
+  try {
+    const p = ask();
+    await until(() => modelFetches.length === n + 1, 2000, "the retry");
+    assert.ok(win.dbgLines.some((l) => l.includes("trying the vision model again")));
+    modelFetches[n].fail();
+    await until(() => modelFetches.length === n + 2, 2000, "the retry's fp32 fallback");
+    modelFetches[n + 1].fail();
+    assert.equal((await p).err, "model_failed");
+    assert.equal((await ask()).err, "model_failed", "a second look right after: no second retry");
+    assert.equal(modelFetches.length, n + 2);
+  } finally { Date.now = realNow; }
+  assert.deepEqual(overlaps, []);
+});
+
+await ok("model first (Voice off at Start, Camera on, then Voice on): the voice waits for the model with a note", async () => {
+  const h2 = voiceHarness(false);
+  eye.setModelGate(() => h2.voiceSettled);
+  h2.setCtx({});
+  const n = modelFetches.length, realNow = Date.now;
+  Date.now = () => realNow() + 122000;                  // past the retry wait: the next look loads the model
+  try {
+    const p = ask();
+    await until(() => modelFetches.length === n + 1, 2000, "the model download");
+    assert.equal(eye.state().model, "loading");
+    h2.setVoiceOn(true);                                 // the tap that crashed the iPhone
+    await tick(); await tick();
+    assert.equal(h2.loads.length, 0, "the voice waits for the model");
+    assert.equal(h2.bar.textContent, "Voice will load after the camera model…");
+    modelFetches[n].ok();                                // the model finishes...
+    const res = await p;
+    assert.equal(res.ok, true, JSON.stringify(res));
+    assert.equal(eye.state().model, "ready");
+    await until(() => h2.loads.length === 1, 2000, "the voice to load after the model");   // ...then the voice
+    h2.loads[0].ok();
+    await until(() => h2.voice, 2000, "voice ready");
+  } finally { Date.now = realNow; }
+  assert.deepEqual(overlaps, []);
+});
+
+await ok("a model that fails doesn't keep the voice waiting; a voice that fails doesn't keep the model waiting", async () => {
+  // voice fails -> voiceSettled still settles (the model's gate opens)
+  const h3 = voiceHarness(true);
+  h3.setCtx({});
+  const p = h3.startVoice();
+  await until(() => h3.loads.length === 1, 1000, "voice load");
+  let opened = false; h3.voiceSettled.then(() => { opened = true; });
+  h3.loads[0].fail(); await p; await tick();
+  assert.ok(opened, "voiceSettled settled after the voice failed");
+  assert.match(h3.bar.textContent, /didn't load/);
+  // nothing downloading -> modelSettled() is already settled
+  let settled = false; eye.modelSettled().then(() => { settled = true; }); await tick();
+  assert.ok(settled);
+});
+globalThis.fetch = realFetch;
+E._testHooks();
+eye.stop();
+
+await ok("index.html: a failed MQTT script load doesn't stop startVoice()", () => {
+  const start = html.slice(html.indexOf("$(\"startBtn\").onclick"));
+  assert.match(start, /try \{ connect\(\); \} catch \(e\) \{ dbg\(/);
+  assert.match(html, /function connect\(\) \{\s*if \(typeof mqtt === "undefined"\) throw/);
+  assert.ok(start.indexOf("connect()") < start.lastIndexOf("startVoice()"));
+});
+
+// ── index.html ──────────────────────────────────────────────────────────────
 await ok("index.html: every inline script parses (node --check)", () => {
   const scripts = [...html.matchAll(/<script(?: type="module")?>([\s\S]*?)<\/script>/g)].map((m) => m[1]);
   assert.ok(scripts.length >= 2);
@@ -316,7 +528,7 @@ await ok("index.html: every inline script parses (node --check)", () => {
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
 await ok("index.html: demo mode skips connect() and the debug send, and badges the plan", () => {
-  assert.match(html, /if \(DEMO\) \{[^}]*\} else connect\(\);/);
+  assert.match(html, /if \(DEMO\) \{[^}]*\} else \{[^}]*try \{ connect\(\); \}/);
   assert.match(html, /\$\("dbgsend"\)\.onclick = \(\) => \{\s*if \(DEMO\)[^\n]*return; \}/);
   assert.match(html, /showPlan\(demoPlan\(DEMO\), \{ demo: true \}\)/);
   assert.match(html, /if \(opts\.demo\) el\("span", "Demo plan"\)/);

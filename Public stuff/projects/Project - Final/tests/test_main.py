@@ -188,6 +188,38 @@ try:
     main.capture["waiter"] = None
     check("ask: refusal on two topics is said once; plan JSON and log not said", w.replies, ["Sorry, I can't do that: no."])
 
+    # Review fix 3: only reply()'s fan-out is deduped; two real identical messages are both said.
+    w = ask_server.Waiter()
+    main.capture["waiter"] = w
+    main.publish(REPLY, "Hi!")
+    main.publish(REPLY, "Hi!")
+    main.capture["waiter"] = None
+    check("ask: a genuine identical second message is said too", w.replies, ["Hi!", "Hi!"])
+    w = ask_server.Waiter()
+    main.capture["waiter"] = w
+    PUBLISHED.clear()
+    main.executor.run([{"skill": "refuse", "reason": "no"}], None, ["fred"])
+    main.capture["waiter"] = None
+    check("ask: executor refusal fanned out to /reply and fred, said once",
+          ([t for t, _ in PUBLISHED], w.replies), ([REPLY, "fred"], ["Sorry, I can't do that: no"]))
+
+    # Review fix 4: a cached plan is re-validated; a bad one is dropped and re-planned.
+    saved_mode, saved_model = main.mode, main.llm.model
+    main.mode, main.llm.model = "llm", "test-model"
+    main.plan_cache.use(f"test-model|{planner.prompt_tag(main.llm.prompt_version)}")
+    good = [{"skill": "send_message", "topic": "fred", "message": "hello"}]
+    main.plan_cache.put("say hello to fred please", good)
+    steps, used, _ = main.make_plan("say hello to fred please", threading.Event())
+    check("cache: a valid cached plan is used", (steps, used.endswith("(cached)")), (good, True))
+    main.plan_cache.put("say hello to the cmd topic please",
+                        [{"skill": "send_message", "topic": "ME193/q/will/cmd", "message": "hello"}])
+    steps, used, _ = main.make_plan("say hello to the cmd topic please", threading.Event())
+    check("cache: an invalid cached plan is not used (re-planned)", used.endswith("(cached)"), False)
+    check("cache: an invalid cached plan is dropped",
+          main.plan_cache.get("say hello to the cmd topic please"), None)
+    main.plan_cache.clear()
+    main.mode, main.llm.model = saved_mode, saved_model
+
     # --- item 4a: /status also on /reply, and on a topic the user names ----------------
     PUBLISHED.clear()
     w = ask_server.Waiter()

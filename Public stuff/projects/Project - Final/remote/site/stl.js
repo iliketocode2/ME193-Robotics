@@ -332,8 +332,10 @@ function ttMotorMount({ slot_dy, hole_d }) {
 function hornAdapter({ arm_pitches: k, hole_d }) {
   const L = 16 * k + 8, W = 8, t = 3.2;
   // axle cross = LEGO's 4.8 x 1.8 + 0.2 mm, plus whatever the fit setting adds to the pin
-  // holes (hole_d 4.8 -> 5.0 x 2.0; a printer that needs 5.0 mm pin holes gets 5.2 x 2.2)
-  const arm = round6(hole_d + 0.2), wid = round6(hole_d - 2.8), mid = 24;
+  // holes (hole_d 4.8 -> 5.0 x 2.0; a printer that needs 5.0 mm pin holes gets 5.2 x 2.2).
+  // Smaller pin holes (loose pins) never shrink it below 5.0 x 2.0, or the axle won't go in.
+  const ax = Math.max(hole_d, LEGO_HOLE);
+  const arm = round6(ax + 0.2), wid = round6(ax - 2.8), mid = 24;
   const cx = mid / 2, cy = W / 2;
   const cross = [[cx - arm / 2, cy - wid / 2, cx + arm / 2, cy + wid / 2],
                  [cx - wid / 2, cy + wid / 2, cx + wid / 2, cy + arm / 2],

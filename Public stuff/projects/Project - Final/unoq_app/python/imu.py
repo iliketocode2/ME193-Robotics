@@ -25,6 +25,7 @@ BIAS_SAMPLES = 200        # 2 s of gyro averaged at start-up for the zero-rate b
 STILL_DPS = 3.0           # a bias window counts as "still" if every axis's std dev is below this
 MAX_BIAS_DPS = 20.0       # MPU-6050 zero-rate offset is within about +-20 deg/s
 REBIAS_TRIES = 3          # after reset_yaw: up to 3 windows (~6 s) to find a still one
+REBIAS_MAX_CHANGE = 1.5   # after reset_yaw a new bias may differ from the old by at most this (deg/s/axis)
 ALPHA = 0.98             # complementary filter: gyro weight for pitch/roll
 STALE_S = 1.0             # no batch for this long = IMU considered disconnected
 
@@ -97,7 +98,8 @@ class Imu:
         elif self._rebias_left:
             # After reset_yaw: measure the bias again (it drifts with temperature)
             # while yaw keeps integrating with the old one. A still window
-            # replaces it; a moving one is thrown away, and after
+            # whose mean is within REBIAS_MAX_CHANGE of the old bias replaces
+            # it; a moving or turning one is thrown away, and after
             # REBIAS_TRIES of those the old bias simply stays. calibrated
             # never goes back to False, so {yaw} keeps working throughout.
             g = (gx, gy, gz)
@@ -108,7 +110,12 @@ class Imu:
                 n = self._bias_n
                 mean = [s / n for s in self._bias_acc]
                 std = [math.sqrt(max(0.0, q / n - m * m)) for q, m in zip(self._bias_sq, mean)]
-                if max(std) < STILL_DPS and max(map(abs, mean)) < MAX_BIAS_DPS:
+                # Accept only a still window whose mean is close to the old
+                # bias: real bias drift is well under 1.5 deg/s, while a slow
+                # steady hand turn (e.g. 15 deg/s) has a small std too and
+                # would otherwise be baked in as "bias" and drift yaw forever.
+                close = all(abs(m - b) < REBIAS_MAX_CHANGE for m, b in zip(mean, self._bias))
+                if max(std) < STILL_DPS and close:
                     # yaw integrated during the window used the old bias: correct it.
                     self.yaw -= (mean[2] - self._bias[2]) * n * DT
                     self._bias = mean

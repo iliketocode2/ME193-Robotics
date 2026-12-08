@@ -288,7 +288,9 @@ def lego_servo_horn_adapter():
     L, W, t = 40.0, 8.0, 3.2
     # LEGO axle cross 4.8 x 1.8 + 0.2 mm + whatever the fit setting adds to the pin holes
     # (stl.js ties it to hole_d; at the standard 4.8 mm that is 5.0 x 2.0)
-    arm, wid = round(LEGO_HOLE + 0.2, 6), round(LEGO_HOLE - 2.8, 6)
+    # (stl.js uses max(hole_d, 4.8), so a smaller hole_d never shrinks it below 5.0 x 2.0)
+    ax = max(LEGO_HOLE, 4.8)
+    arm, wid = round(ax + 0.2, 6), round(ax - 2.8, 6)
     mid = 24.0
     cx, cy = mid / 2, W / 2
     cross = [(cx - arm / 2, cy - wid / 2, cx + arm / 2, cy + wid / 2),    # horizontal bar

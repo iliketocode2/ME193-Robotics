@@ -71,6 +71,28 @@ ok("car: each wheel's axle goes through its bracket's shaft hole (review: the tu
     }
   }
 });
+ok("car: every pinned part's pin holes land on a plate hole (review: the mounts were 2.0 mm off in y, 2.6/1.0 mm in x)", () => {
+  for (let nx = 4; nx <= 14; nx++) for (let ny = 3; ny <= 10; ny++) {
+    const it = A.assemble({ stl: [{ name: "chassis_plate", params: { nx, ny } }, { name: "tt_motor_mount" }] });
+    const plate = byLabel(it, "chassis plate");
+    // the plate's hole centers in world coordinates (plate frame: 4 + 8i, 4 + 8j, top face)
+    const plateHoles = [];
+    for (let i = 0; i < nx; i++) for (let j = 0; j < ny; j++) plateHoles.push(A.apply(plate.matrix, [4 + 8 * i, 4 + 8 * j, 3.2]));
+    for (const side of ["left", "right"]) {
+      const m = byLabel(it, `${side} motor mount`);
+      // the mount's base pin holes in its own frame (stl.js ttMotorMount: x 12 + 8k, y 16/2 + 2, underside)
+      for (const x of [12, 20, 28]) {
+        const h = A.apply(m.matrix, [x, 10, 0]);
+        const d = Math.min(...plateHoles.map((p) => Math.hypot(p[0] - h[0], p[1] - h[1])));
+        assert.ok(d <= 0.05, `${nx}x${ny} ${side} mount hole x${x}: ${d.toFixed(2)} mm from the nearest plate hole`);
+        assert.ok(near(h[2], plateHoles[0][2], 0.01), `${nx}x${ny} ${side}: mount underside on the plate top`);
+      }
+    }
+    // the two shafts: as close to one line as the 8 mm grid allows (1.6 mm) on a plate 6+ holes long
+    const lw = byLabel(it, "left wheel").axle[0], rw = byLabel(it, "right wheel").axle[0];
+    if (nx >= 6) assert.ok(near(Math.abs(lw - rw), 1.6, 0.01), `${nx}x${ny}: axles ${lw} / ${rw}`);
+  }
+});
 ok("car: the caster fills a real gap under the front (shaft at TT_AXIS_H: 32.5 - 19.7 = 12.8 mm)", () => {
   const it = A.assemble({ stl: [{ name: "chassis_plate", params: { nx: 12, ny: 8 } }, { name: "tt_motor_mount" }] });
   const [c0, c1] = zRange(byLabel(it, "caster")), [p0] = zRange(byLabel(it, "chassis plate"));
@@ -85,6 +107,23 @@ ok("car: the caster fills a real gap under the front (shaft at TT_AXIS_H: 32.5 -
 ok("servo arm: the shaft reaches the arm", () => {
   const it = A.assemble(armPlan("sg90", 5));
   assert.ok(near(zRange(byLabel(it, "servo shaft"))[1], zRange(byLabel(it, "servo arm"))[0], 0.01));
+});
+ok("car: battery and jim clear the motor mount walls on 8+ hole wide plates (review: the 2 mm inset put the walls into the battery)", () => {
+  for (let nx = 4; nx <= 14; nx++) for (const ny of [8, 9, 10]) {
+    const it = A.assemble({ stl: [{ name: "chassis_plate", params: { nx, ny } }, { name: "tt_motor_mount" }] });
+    for (const side of ["left", "right"]) {
+      // the wall in the bracket's own frame: x 0..40, y 0..3, z 0..30
+      const m = byLabel(it, `${side} motor mount`).matrix;
+      const ps = [];
+      for (const x of [0, 40]) for (const y of [0, 3]) for (const z of [0, 30]) ps.push(A.apply(m, [x, y, z]));
+      const wr = (a) => [Math.min(...ps.map((p) => p[a])), Math.max(...ps.map((p) => p[a]))];
+      for (const l of ["battery pack", "jim (Arduino UNO Q)"]) {
+        const b = byLabel(it, l);
+        const overlap = [0, 1, 2].every((a) => wr(a)[0] < xyRange(b, a)[1] - 0.01 && xyRange(b, a)[0] < wr(a)[1] - 0.01);
+        assert.ok(!overlap, `${nx}x${ny}: ${l} runs into the ${side} wall`);
+      }
+    }
+  }
 });
 ok("car: jim and the battery don't overlap", () => {
   for (const [nx, ny] of [[14, 10], [12, 8], [6, 4]]) {

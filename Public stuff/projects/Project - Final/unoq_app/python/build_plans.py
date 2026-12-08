@@ -722,7 +722,7 @@ def design_dc(goal, p, inv):
         plate["why"] = (f"the robot's base, {plate['params']['nx']} x {plate['params']['ny']} holes: motor mounts, "
                         f"the {driver}, the battery and jim sit on it")
         stl.insert(0, plate)
-    steps = [f"Print {'the chassis plate and ' if n_motors == 2 else ''}{n_motors} TT motor mount{'s' * (n_motors > 1)}; bolt the motor{'s' * (n_motors > 1)} on with M3 x 25 bolts and nuts.",
+    steps = [f"Print {'the chassis plate and ' if n_motors == 2 else ''}{n_motors} TT motor mount{'s' * (n_motors > 1)}; bolt the motor{'s' * (n_motors > 1)} on with M3 x 30 bolts and nuts.",
              f"Wire the {driver} to jim as in the table ({pwm_pins} must be PWM pins).",
              "Connect the battery to the driver, then join the battery minus to jim's GND.",
              "Upload the sketch with Arduino App Lab or the Arduino IDE.",

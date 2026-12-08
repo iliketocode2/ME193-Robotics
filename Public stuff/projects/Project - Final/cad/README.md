@@ -28,7 +28,7 @@ correctly sized part.
 |---|---|---|
 | `chassis_plate` | 96 x 64 x 3.2 | Robot base: 12 x 8 grid of 4.8 mm holes on the 8 mm LEGO Technic pitch. LEGO motors, beams and wheels pin on; the mounts below pin or bolt (M4) on. |
 | `sg90_mount` | 56 x 24 x 2.5 | Holds an SG90 micro servo: the body drops through a 22.9 x 12.6 mm pocket, the tabs screw into 2 mm pilots 27.5 mm apart, and four Technic holes attach it to LEGO or the chassis plate. |
-| `tt_motor_mount` | 40 x 16 x 30 | L-bracket for a yellow TT gear motor. The base pins to the chassis; the motor bolts to the wall's outer face with two M3 x 25 bolts through 6 mm slots (TT motors from different makers put their holes in slightly different places). The shaft sits 16.5 mm above the base underside so the lower bolt's head or nut clears the base by at least 0.8 mm at every `slot_dy`. |
+| `tt_motor_mount` | 40 x 16 x 30 | L-bracket for a yellow TT gear motor. The base pins to the chassis; the motor bolts to the wall's outer face with two M3 x 30 bolts through 6 mm slots (TT motors from different makers put their holes in slightly different places). The shaft sits 16.5 mm above the base underside so the lower bolt's head or nut clears the base by at least 0.8 mm at every `slot_dy`. |
 | `lego_servo_horn_adapter` | 40 x 8 x 3.2 | A short beam you screw to a servo horn (1.5 mm pilots at 7 and 10 mm from the center). LEGO axle cross in the middle (5.0 x 2.0 mm, LEGO's 4.8 x 1.8 plus 0.2 mm; it grows with `hole_d`), Technic pin holes 16 mm either side. |
 
 ## Print settings
@@ -44,10 +44,16 @@ expect them to pull out more easily than in real LEGO.
 
 ## Files
 
-- `*.scad` are the parametric source, with every dimension named and commented
-  in `jim_common.scad` (LEGO pitch and hole, SG90 and TT motor datasheet sizes).
-  Open them in OpenSCAD to change a size and export a new STL.
-- `make_stl.py` renders the same four parts without OpenSCAD (OpenSCAD isn't
+- `*.scad` are the parametric source for the **default sizes only**, with every
+  dimension named and commented in `jim_common.scad` (LEGO pitch and hole, SG90
+  and TT motor datasheet sizes). Open them in OpenSCAD to change a size and
+  export a new STL. They don't read a build plan's `params`: the MG90S and
+  MG996R servo mounts, longer arms (`arm_pitches`), other plate sizes (`nx` /
+  `ny`) and non-default `hole_d` exist only in `remote/site/stl.js`, which makes
+  them on the phone. (You can hand-edit `holes_x` / `holes_y` or `lego_hole`,
+  but nothing checks those edits; there is no MG90S, MG996R or longer-arm
+  .scad.)
+- `make_stl.py` renders the same four default parts without OpenSCAD (OpenSCAD isn't
   installed on the laptop). It's pure Python plus numpy: each part is one or
   more flat slabs (a rectangle minus round holes and rectangular cut-outs),
   each written as a closed shell. Overlapping slabs stay separate shells, and

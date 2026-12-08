@@ -81,6 +81,14 @@ ok("horn arm: every length x every hole_d", () => {
 ok("mg996r mount is bigger than the sg90 one", () => {
   assert.deepEqual(S.buildPart("sg90_mount", { servo: "mg996r" }).want.map(Math.round), [88, 32, 3]);
 });
+ok("axle cross never shrinks below 5.0 x 2.0 (review: hole_d 4.6 made a 4.8 x 1.8 cross an axle can't enter)", () => {
+  // the middle slab holds the cross and the horn pilots; only the cross depends on hole_d
+  const mid = (hole_d) => S.buildPart("lego_servo_horn_adapter", { hole_d }).shells[1];
+  const std = mid(4.8);
+  for (const hole_d of [4.6, 4.7]) assert.deepEqual(Array.from(mid(hole_d)), Array.from(std), `hole_d ${hole_d}`);
+  // and a bigger hole_d still grows it: less material in the middle slab
+  assert.ok(S.volume(mid(5.0)) < S.volume(std) - 0.1, "hole_d 5.0 grows the cross");
+});
 ok("a 5-pitch arm is 88 mm with 4 holes each end", () => {
   const { want } = S.buildPart("lego_servo_horn_adapter", { arm_pitches: 5 });
   assert.equal(want[0], 88);

@@ -10,10 +10,16 @@
 // camera key (see the envelope below), because the broker is public.
 //
 // The page loads this as a module; it sets window.jimEye = {start, stop, pause,
-// resume, handle, state, onState, setKey}. The pure parts (crypto, identify)
+// resume, handle, state, onState, setKey, modelSettled, ...}. The pure parts (crypto, identify)
 // are exported too, so they can be tested in Node.
 
-import { getOrt, withOrt, errorText, fetchBytes } from "./ort.js";   // the runtime shared with jim's voice
+import { getOrt as ortGet, withOrt, errorText, fetchBytes as fetchBytesReal } from "./ort.js";   // the runtime shared with jim's voice
+
+// Tests swap these for fakes (no network, no ONNX Runtime in Node).
+let getOrt = ortGet, fetchBytes = fetchBytesReal;
+export function _testHooks(h = {}) {
+  getOrt = h.getOrt || ortGet; fetchBytes = h.fetchBytes || fetchBytesReal;
+}
 
 // ---- settings ---------------------------------------------------------------------
 // MobileCLIP-S0's image encoder, run directly on the page's one ONNX Runtime (ort.js),
@@ -65,6 +71,7 @@ const JPEG_QUALITY = 0.6;
 const JPEG_MAX_B64 = 100000;      // keep the answer well under what the broker passes
 const MAX_NAME = 40;
 const OFF_ERROR_DELAY_MS = 1200;   // Camera off on this page: error answers wait this long
+const MODEL_RETRY_MS = 60000;      // after a failed model load, a look tries it again at most this often
 
 // ---- envelope: iv(12) || AES-256-GCM(ciphertext || tag), AAD = topic ---------------------
 // K = HKDF-SHA256(ikm = utf8(cam_key), salt = "jim-eye", info = "v1", 32 bytes).
@@ -236,6 +243,16 @@ let gate = () => Promise.resolve();
 let unhold = null, heldP = Promise.resolve();
 const listeners = new Set();
 let ort = null, session = null, loading = null, debugTimer = null;
+let modelTriedAt = 0;              // when the last download started (Date.now())
+// modelSettled(): pending only while the model's weights are downloading / being built
+// (state "loading"), NOT while the load waits for the gate. jim's voice waits for it
+// (index.html startVoice), so it must never wait on a model that waits for the voice.
+let settledP = Promise.resolve(), settleModel = null;
+function setDownloading(on) {
+  if (on && !settleModel) settledP = new Promise(r => { settleModel = () => { settleModel = null; r(); }; });
+  else if (!on && settleModel) settleModel();
+}
+function modelSettled() { return settledP; }
 let embedChain = Promise.resolve();
 
 function state() {
@@ -322,13 +339,18 @@ function loadModel() {
   if (loading) return loading;
   S.model = "waiting"; S.mb = 0; emit();
   loading = (async () => {
-    await Promise.resolve(gate()).catch(() => {});      // jim's voice first (memory)
-    while (S.held) await heldP;                         // not while the AR view is open
+    // jim's voice first (memory), and not while the AR view is open. After AR closes the
+    // gate is asked again: the voice may have started loading while AR was open.
+    for (;;) {
+      await Promise.resolve(gate()).catch(() => {});
+      if (!S.held) break;
+      while (S.held) await heldP;
+    }
     if (!S.wanted) {                                    // Camera turned off meanwhile: not needed yet
       S.model = "idle"; loading = null; emit();
       return;
     }
-    S.model = "loading"; emit();
+    S.model = "loading"; modelTriedAt = Date.now(); setDownloading(true); emit();
     log("loading the vision model");
     ort = await getOrt();
     const labelsP = fetch(LABELS_URL).then(r => { if (!r.ok) throw new Error("labels " + r.status); return r.json(); });
@@ -346,7 +368,7 @@ function loadModel() {
     if (S.labels.emb.length !== S.labels.parts.length + S.labels.reject.length) throw new Error("labels file is inconsistent");
     try { S.web = decodeWeb(await webP, S.labels); log(`web examples: ${S.web.emb.length} photos`); }
     catch (e) { S.web = null; log("going without web examples: " + errText(e)); }   // names alone still work
-    S.model = "ready"; emit();
+    S.model = "ready"; setDownloading(false); emit();
     log(`model ready (${S.dtype}, ${DEVICE}, ONNX Runtime ${ort.env.versions && ort.env.versions.web})`);
     if (await waitForCamera(5000)) {             // startup sanity check: what does it see?
       const t0 = performance.now();
@@ -356,7 +378,7 @@ function loadModel() {
       } catch (e) { log("first look failed: " + errText(e)); }
     }
   })().catch(e => {
-    S.model = "failed"; S.note = errText(e).slice(0, 120); loading = null; emit();
+    S.model = "failed"; S.note = errText(e).slice(0, 120); loading = null; setDownloading(false); emit();
     log("model failed: " + errorText(e));
   });
   return loading;
@@ -424,13 +446,14 @@ function embedFrame() {
         S.triedFallback = true;
         log(`${S.dtype} gave "${errText(e)}", switching to ${DTYPE_FALLBACK}`);
         try {
-          S.model = "loading"; emit();
+          await Promise.resolve(gate()).catch(() => {});   // not while jim's voice loads (memory)
+          S.model = "loading"; setDownloading(true); emit();
           session = await loadWeights(DTYPE_FALLBACK);
-          S.model = "ready"; emit();
+          S.model = "ready"; setDownloading(false); emit();
           return await embedOnce();
         } catch (e2) { e = e2; }
       }
-      S.model = "failed"; S.note = errText(e).slice(0, 120); emit();
+      S.model = "failed"; S.note = errText(e).slice(0, 120); setDownloading(false); emit();
       log("model failed: " + S.note);
       throw fail("model_failed", S.note);
     }
@@ -573,9 +596,15 @@ async function pump() {
 async function ready() {           // -> null or an error code
   if (!S.wanted || S.camera === "error") return "camera_off";
   if (!(await waitForCamera(CAMERA_WAIT_MS))) return "camera_off";
-  if (S.model === "failed") return "model_failed";
   if (S.model === "ready") return null;
-  if (S.held) return "busy";                     // the AR view is open: no model load now
+  if (S.held) return "ar_open";                  // the AR view is open: no model load now
+  if (S.model === "failed") {
+    // One failed download shouldn't break every later look until Camera off/on: try
+    // again, at most once a minute (loadModel still waits for jim's voice).
+    if (Date.now() - modelTriedAt < MODEL_RETRY_MS) return "model_failed";
+    log("trying the vision model again");
+    loading = null; S.triedFallback = false;
+  }
   // first look/teach: start the model now and give it a moment (fast from the cache)
   const p = loadModel();
   await Promise.race([p, new Promise(r => setTimeout(r, MODEL_WAIT_MS))]);
@@ -697,6 +726,6 @@ function resume() {
 }
 
 if (typeof window !== "undefined") {
-  window.jimEye = { start, stop, pause, resume, handle, state, onState, setKey, loadModel, setModelGate, holdModel };
+  window.jimEye = { start, stop, pause, resume, handle, state, onState, setKey, loadModel, setModelGate, holdModel, modelSettled };
   window.dispatchEvent(new Event("jimeye"));
 }

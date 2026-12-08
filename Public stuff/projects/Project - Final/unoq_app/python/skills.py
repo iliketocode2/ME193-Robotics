@@ -110,6 +110,10 @@ class Executor:
         self._cancel = threading.Event()
         self.current = "idle"          # human-readable, read by /status
         self.topics = []               # extra topics the command named (refusals go there too)
+        # reply_fn(text, topics): one sentence to the default topic and every
+        # named topic as one fan-out (main.reply, so an /ask caller hears it
+        # once). None: a plain publish per topic.
+        self.reply_fn = None
 
     # --- live values -------------------------------------------------------
     def _values(self, names):
@@ -375,8 +379,12 @@ class Executor:
             return msg
         if skill == "refuse":
             reason = step["reason"]
-            for topic in [self.default_topic] + self.topics:
-                self.publish(topic, f"Sorry, I can't do that: {reason}")
+            text = f"Sorry, I can't do that: {reason}"
+            if self.reply_fn is not None:
+                self.reply_fn(text, self.topics)
+            else:
+                for topic in [self.default_topic] + self.topics:
+                    self.publish(topic, text)
             return f"refused: {reason}"
         raise ValueError(f"unknown skill {skill}")
 

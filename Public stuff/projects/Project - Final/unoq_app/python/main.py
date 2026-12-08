@@ -134,17 +134,18 @@ def publish(topic, text, qos=1, capture_it=True):
     info = client.publish(topic, text, qos=qos)
     print(f"[mqtt] -> {topic}: {text}", flush=True)
     w = capture["waiter"]
-    if (capture_it and w is not None and topic not in NOT_SPOKEN
-            and not (w.replies and w.replies[-1] == text)):   # one refusal sent to 2 topics is said once
+    if capture_it and w is not None and topic not in NOT_SPOKEN:
         w.add(text)                # what the Shortcut will read aloud
     return info
 
 
 def reply(text, topics=(), capture_it=True):
     """text to the reply topic and to every topic the command named
-    (planner.named_topics has already dropped the forbidden ones)."""
-    for t in [TOPIC_REPLY] + [t for t in topics if t != TOPIC_REPLY]:
-        publish(t, text, capture_it=capture_it)
+    (planner.named_topics has already dropped the forbidden ones).
+    Only the first copy is captured for /ask: one sentence fanned out to two
+    topics is said once, while two real publishes of the same text are both said."""
+    for i, t in enumerate([TOPIC_REPLY] + [t for t in topics if t != TOPIC_REPLY]):
+        publish(t, text, capture_it=capture_it and i == 0)
 
 
 # --- planner + worker ------------------------------------------------------------
@@ -239,6 +240,7 @@ except Exception as e:
 
 executor = Executor(display, imu, publish, lambda: status_text(), TOPIC_REPLY, phone, web,
                     hardware=hw, builder=build_plans, plan_topic=TOPIC_PLAN)
+executor.reply_fn = reply          # a refusal's fan-out to named topics is said once by /ask
 
 
 def set_doing(text):
@@ -299,7 +301,14 @@ def make_plan(command, cancel):
             plan_cache.use(f"{llm.model}|{planner.prompt_tag(llm.prompt_version)}")
         cached = plan_cache.get(command) if plan_cache.tag else None
         if cached is not None:
-            return cached, f"{llm.name} (cached)", {"ms": 0}
+            # Re-check a remembered plan with today's rules (forbidden topics,
+            # icons, limits may have changed, or the cache file was edited).
+            # A plan that fails is forgotten and the LLM plans it again.
+            try:
+                return planner.validate({"steps": cached}, FORBIDDEN_TOPICS), f"{llm.name} (cached)", {"ms": 0}
+            except planner.PlanError as e:
+                print(f"[cache] dropping remembered plan for {command!r}: {e}", flush=True)
+                plan_cache.drop(command)
         if llm_warm.is_set():
             set_doing(f"thinking about {command!r} with {llm.model}")
             info = {}

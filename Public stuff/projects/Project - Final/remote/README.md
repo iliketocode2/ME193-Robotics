@@ -123,17 +123,26 @@ bench's `text_mobileclip_s0.npy` (cosine ≥ 0.999).
   the WebGL context and the geometry.
 - **AR opens the camera at once**, straight from the tap, without waiting for jim's
   voice and without the camera key (the key only unlocks jim's eye requests). The
-  screen stays on while AR is open (Wake Lock API, where Safari has it).
+  screen stays on while AR is open (Wake Lock API, where Safari has it; a close +
+  reopen while a request is pending never leaves an extra lock held). If camera
+  permission was denied, AR says "Camera blocked — allow it in Settings › Safari ›
+  Camera" instead of waiting for the camera forever.
 - **The vision model loads lazily**: on jim's first look/teach, or when you tap
   Camera, and always after jim's voice has loaded or failed (both at once crashed
-  the iPhone, Dec 6). Never for AR: while AR is open no model load starts, and a
-  look then gets "busy". A first look that has to start the model waits up to
-  3.5 s for it (fast from the cache), else jim hears "still loading".
+  the iPhone, Dec 6). The other way round too: Voice turned on while the model is
+  downloading waits for it ("Voice will load after the camera model"). Never for
+  AR: while AR is open no model load starts, and a look then gets "ar_open"
+  ("busy" only means too many requests at once). A first look that has to start
+  the model waits up to 3.5 s for it (fast from the cache), else jim hears "still
+  loading". After a failed model download, a look tries it again (at most once a
+  minute) instead of failing until Camera off/on.
+- A failed MQTT library load no longer stops jim's voice from loading.
 - `marker.html` stores the marker size for the AR view only when `?mm=` is given;
   without it, it draws the size the AR view already uses.
 - `node tests/test_phone_page.mjs` covers these (demo plan shape vs stl.js and
-  assembly.js, marker size, wake lock, preview math, the lazy model, index.html's
-  inline scripts parse).
+  assembly.js, marker size, wake lock, preview math, the lazy model, voice and
+  model never loading together, the model retry, "ar_open", index.html's inline
+  scripts parse).
 
 ## Why the page needs the encrypted broker port
 

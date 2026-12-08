@@ -19,10 +19,10 @@ $fn = 48;               // circle smoothness for OpenSCAD renders
 lego_pitch   = 8.0;     // Technic hole spacing
 lego_hole    = 4.8;     // Technic pin hole (prints a little small; 4.9-5.0 if pins are tight)
 // Axle cross = LEGO's 4.8 x 1.8 + 0.2 mm clearance, plus whatever extra you gave
-// lego_hole for your printer (4.8 -> 5.0 x 2.0; 5.0 -> 5.2 x 2.2). stl.js does the
-// same with hole_d.
-axle_arm     = lego_hole + 0.2;     // axle cross length
-axle_width   = lego_hole - 2.8;     // axle cross arm width (= 1.8 + 0.2 + (lego_hole - 4.8))
+// lego_hole for your printer (4.8 -> 5.0 x 2.0; 5.0 -> 5.2 x 2.2). A smaller lego_hole
+// never shrinks it below 5.0 x 2.0. stl.js does the same with hole_d.
+axle_arm     = max(lego_hole, 4.8) + 0.2;     // axle cross length
+axle_width   = max(lego_hole, 4.8) - 2.8;     // axle cross arm width (= 1.8 + 0.2 + extra)
 
 sg90_body_l     = 22.5;
 sg90_body_w     = 12.2;
@@ -39,7 +39,7 @@ module through_hole(x, y, d, t) {
     translate([x, y, -1]) cylinder(d = d, h = t + 2);
 }
 
-// LEGO axle cross hole, centerd at (x, y).
+// LEGO axle cross hole, centered at (x, y).
 module axle_cross(x, y, t) {
     translate([x, y, t / 2]) {
         cube([axle_arm, axle_width, t + 2], center = true);
