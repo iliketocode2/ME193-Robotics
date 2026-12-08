@@ -313,6 +313,90 @@ check("sized: summaries stay <= 300 chars",
       max(len(bp.summary(plan(g, inv))) for g in ("build a robot car, pins are too tight", "wave an arm", "drive forward")
           for inv in INVENTORIES.values()) <= 300, True)
 
+# --- live session, Dec 8: driver-aware wiring, readable goals, tweaks, merged inventory ----
+TAUGHT = ["12V dc motor", "H bridge dc motor", "PMSTK maker Drive motor driver", "voltage divider"]
+froms = lambda p: [w["from"] for w in p["wiring"]]
+for name, inv in [("no driver", ["2 TT motors", "battery"]), ("L298N", ["2 TT motors", "L298N", "battery"]),
+                  ("unknown 'H bridge'", ["2 TT motors", "H bridge board", "battery"])]:
+    p = bp.make_plan("build a robot car", inv, {})
+    check(f"driver: {name} -> L298N wiring and sketch",
+          ("L298N ENA" in froms(p), "analogWrite(en" in p["code"]["text"]), (True, True))
+md = bp.make_plan("build a robot", TAUGHT + ["battery pack", "jumper wires"], {})
+check("driver: session parts -> Maker Drive wiring (M1A/M1B on D5/D6, M2A/M2B on D10/D11)",
+      [(w["from"], w["to"]) for w in md["wiring"][:5] if w["to"].startswith("UNO Q D")],
+      [("Maker Drive M1A", "UNO Q D5"), ("Maker Drive M1B", "UNO Q D6"),
+       ("Maker Drive M2A", "UNO Q D10"), ("Maker Drive M2B", "UNO Q D11")])
+check("driver: Maker Drive has no L298N pins", any(x in json.dumps(md) for x in ("ENA", "IN1", "OUT1", "L298N")), False)
+check("driver: Maker Drive sketch PWMs one input, the other low",
+      all(x in md["code"]["text"] for x in ("motor(M1A, M1B, s)", "motor(M2A, M2B, s)", "analogWrite(in1", "analogWrite(in2")), True)
+check("driver: Maker Drive power is VB+ with its 2.5-9.5 V range",
+      next(w for w in md["wiring"] if w["from"] == "battery +"), {"from": "battery +", "to": "Maker Drive VB+",
+      "note": "2.5-9.5 V only (4 x AA is fine, a 12 V supply is too much); 1 A per motor"})
+check("driver: Maker Drive 5VO is never wired to jim", any(w["from"] == "Maker Drive 5VO" and w["to"] == "nothing"
+                                                        and "never" in w["note"] for w in md["wiring"]), True)
+check("driver: common ground kept", any("UNO Q GND" in w["to"] and "common ground" in w["note"] for w in md["wiring"]), True)
+check("driver: 'check your board' note for an unverified label",
+      any("check your board" in w["to"] for w in md["wiring"]), True)
+check("driver: the plan's 'have' names the Maker Drive", "PMSTK maker Drive motor driver" in md["have"], True)
+check("driver: the summary says Maker Drive", "Maker Drive" in md["summary"], True)
+check("driver: shape still matches SPEC", shape_problems(md), [])
+check("driver: TB6612 unchanged", "TB6612 PWMA" in froms(bp.make_plan("drive forward", ["2 TT motors", "TB6612", "battery"], {})), True)
+check("driver: DRV8833 unchanged", "DRV8833 AIN1" in froms(bp.make_plan("drive forward", ["2 TT motors", "DRV8833", "battery"], {})), True)
+
+for goal, want in [("build a robot", "a robot car"), ("build a robot car", "a robot car"), ("a robot", "a robot car"),
+                   ("a robot that waves", "a robot that waves"), ("make a motor that spins", "a motor that spins"),
+                   ("hook up the motor driver I showed you", "hook up the motor driver I showed you")]:
+    check(f"goal title: {goal!r}", bp.make_plan(goal, ["2 TT motors", "L298N", "battery"], {})["goal"], want)
+
+check("size_tweaks: tight pins", bp.size_tweaks("the pins are too tight"), {"hole_d": 5.0})
+check("size_tweaks: loose pins", bp.size_tweaks("the holes are loose"), {"hole_d": 4.7})
+check("size_tweaks: plate", bp.size_tweaks("make the plate 10 by 6"), {"nx": 10, "ny": 6})
+check("size_tweaks: bolt spacing", bp.size_tweaks("my motor's holes are 18 mm apart"), {"apart": 18.0})
+check("size_tweaks: 'redesign with M3 screws' is nothing jim can size", bp.size_tweaks("use M3 screws"), {})
+tw = bp.make_plan("a motor that spins", ["TT motor", "L298N", "battery"], {}, tweak="the pins are too tight")
+check("tweak: sizes the parts but never changes what's built",
+      (tw["goal"], [s["params"]["hole_d"] for s in tw["stl"]]), ("a motor that spins", [5.0]))
+
+check("merge: spoken battery and wires added to the taught parts",
+      bp.merge_inventory(TAUGHT, [{"name": "battery pack", "known": True}, {"name": "jumper wires", "known": True}]),
+      TAUGHT + ["battery pack", "jumper wires"])
+check("merge: unknown free text never reaches the planner",
+      bp.merge_inventory(TAUGHT, [{"name": "small electronics", "known": False}]), TAUGHT)
+check("merge: a said DC motor doesn't double the shown one",
+      bp.merge_inventory(TAUGHT, [{"name": "DC motor", "known": True}]), TAUGHT)
+check("merge: '2 TT motors' replaces the single shown motor",
+      bp.merge_inventory(["12V dc motor"], [{"name": "2 TT motors", "known": True}]), ["2 TT motors"])
+sess = bp.suggest(TAUGHT + ["battery pack", "jumper wires", "resistors", "capacitors"], {})
+check("suggest: with the battery said, no idea still needs a battery or wires",
+      [n for n in sess["need"] + [x for i in sess["ideas"] for x in i["need"]] if "battery" in n or "jumper" in n], [])
+check("CAD facts: truthful numbers", all(x in bp.CAD_FACTS for x in ("8 mm", "4.8 mm", "M3 x 30", "3.4 mm", "Build tab")), True)
+
+# --- review of the Dec 8 fixes ------------------------------------------------------------
+check("review: 'maker drive' without 'driver' is a motor driver", bp.part_kind("maker drive"), "motor_driver")
+check("review: MX1508 is a motor driver", bp.part_kind("MX1508 module"), "motor_driver")
+mx = bp.make_plan("build a robot car", ["2 TT motors", "MX1508 motor driver", "battery"], {})
+check("review: MX1508 gets generic two-input wiring (IN1-IN4) and a check-your-labels row",
+      (froms(mx)[:2], any(w["to"] == "check your board" for w in mx["wiring"]), "M1A" in json.dumps(mx)),
+      (["MX1508 IN1", "MX1508 IN2"], True, False))
+check("review: newest driver wins (said TB6612 after a taught Maker Drive)",
+      bp.Inventory(bp.merge_inventory(TAUGHT, [{"name": "TB6612 motor driver", "known": True}]), {}).driver_model(), "TB6612")
+check("review: merge keeps every driver name (not deduped by kind)",
+      bp.merge_inventory(TAUGHT, [{"name": "TB6612 motor driver", "known": True}]), TAUGHT + ["TB6612 motor driver"])
+check("review: tweak dict sizes the plate and holes together",
+      params(bp.make_plan("a robot car", ["2 TT motors", "L298N", "battery"], {}, tweak={"nx": 10, "ny": 6, "hole_d": 5.0}),
+             "chassis_plate"), {"nx": 10, "ny": 6, "hole_d": 5.0})
+check("review: size said in the goal beats an earlier remark",
+      params(bp.make_plan("a robot car with an 8 by 5 plate", ["2 TT motors", "L298N", "battery"], {},
+                          tweak={"nx": 10, "ny": 6}), "chassis_plate")["nx"], 8)
+check("review: string tweak still works", params(bp.make_plan("a robot car", ["2 TT motors", "L298N", "battery"], {},
+                                                              tweak="the pins are too tight"), "chassis_plate")["hole_d"], 5.0)
+sg = bp.suggest(["2 TT motors", "L298N", "battery", "wheels", "caster", "jumper wires"], {}, tweak={"hole_d": 5.0})
+check("review: suggest applies the CAD remarks", {s["params"]["hole_d"] for s in sg["stl"]}, {5.0})
+check("review: plate and bolt limits for the clamping replies", (bp.plate_limits(), bp.bolt_limits()),
+      (((4, 3), (14, 10)), (14.0, 19.0)))
+check("review: only driving builds have a plate", [bp.has_plate(g) for g in ("a robot car", "a robot arm", "drive forward")],
+      [True, False, True])
+
 # summary()
 check("summary of junk", bp.summary(None), "")
 check("summary caps at 300", len(bp.summary({"summary": "word " * 100})) <= 300, True)

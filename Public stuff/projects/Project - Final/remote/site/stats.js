@@ -47,6 +47,11 @@ export function parseLog(rec, now = Date.now()) {
     maxTokens: num(L.max_tokens), temperature: num(L.temperature), grammar: L.grammar ?? null,
     raw: str(L.raw).slice(0, 400), postprocess: Array.isArray(L.postprocess) ? L.postprocess.filter((s) => typeof s === "string") : [],
   } : null;
+  // Jim's board sends prompt_tokens = tokens read this call (timings.prompt_n) and cached_tokens
+  // separately (e.g. 17 + 1315). The page's charts treat promptTokens as the whole prompt, cache
+  // included, so add the cached part back whenever the cache is larger than the "prompt".
+  if (llm && llm.promptTokens != null && llm.cachedTokens != null && llm.cachedTokens > llm.promptTokens)
+    llm.promptTokens += llm.cachedTokens;
   if (llm && llm.genTokS == null && llm.genTokens && llm.genMs) llm.genTokS = (1000 * llm.genTokens) / llm.genMs;
   return {
     ts: num(rec.ts) ?? Math.round(now / 1000), tsKnown: num(rec.ts) != null,

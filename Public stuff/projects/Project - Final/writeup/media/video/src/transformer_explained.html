@@ -1,0 +1,739 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>How a transformer works (inside Jim)</title>
+<style>html,body{margin:0;background:#111}canvas{display:block;max-width:100vw;height:auto}</style>
+</head>
+<body>
+<canvas id="c" width="1920" height="1080"></canvas>
+<script>
+// Deterministic animation: render(t) draws the frame at time t (seconds).
+// Open this file normally to preview (loops); the renderer adds ?render to drive it frame by frame.
+const cv = document.getElementById('c'), ctx = cv.getContext('2d');
+const W = 1920, H = 1080;
+const SANS = '"Inter","Segoe UI Variable Text","Segoe UI",system-ui,sans-serif';
+const MONO = '"Cascadia Mono","Cascadia Code",Consolas,monospace';
+const C = {
+  ink: '#0E1A33', sub: '#41506D', mute: '#6F7C98',
+  orange: '#FF7A1A', orangeD: '#D95A00', orangeL: '#FFE7D4',
+  blue: '#2F6BFF', blueD: '#1D47C2', blueL: '#E0E9FF',
+  green: '#11A06A', greenL: '#DBF4E8', red: '#E5484D', redL: '#FDE3E4',
+};
+
+// ---------- helpers ----------
+const clamp = (x, a = 0, b = 1) => Math.min(b, Math.max(a, x));
+const eio = x => x < .5 ? 4 * x * x * x : 1 - Math.pow(-2 * x + 2, 3) / 2;
+const eout = x => 1 - Math.pow(1 - x, 3);
+const p = (t, a, b) => eio(clamp((t - a) / (b - a)));
+const po = (t, a, b) => eout(clamp((t - a) / (b - a)));
+const lerp = (a, b, k) => a + (b - a) * k;
+const win = (t, a, b, f = 0.5) => po(t, a, a + f) * (1 - p(t, b - f, b));   // fade in at a, out by b
+function hash(i) { const x = Math.sin(i * 127.1 + 311.7) * 43758.5453; return x - Math.floor(x); }
+
+function font(size, weight = 500, fam = SANS) { return `${weight} ${size}px ${fam}`; }
+function tw(s, size, weight = 500, fam = SANS) { ctx.font = font(size, weight, fam); return ctx.measureText(s).width; }
+function T(s, x, y, o = {}) {
+  const { size = 32, weight = 500, color = C.ink, align = 'left', fam = SANS, alpha = 1, base = 'alphabetic', ls = 0 } = o;
+  if (alpha <= 0) return;
+  ctx.save(); ctx.globalAlpha *= alpha; ctx.font = font(size, weight, fam); ctx.fillStyle = color;
+  ctx.textAlign = align; ctx.textBaseline = base; ctx.letterSpacing = ls + 'px'; ctx.fillText(s, x, y); ctx.restore();
+}
+function wrap(s, maxW, size, weight = 500, fam = SANS) {
+  const words = s.split(' '); const lines = []; let cur = '';
+  for (const w of words) { const n = cur ? cur + ' ' + w : w; if (tw(n, size, weight, fam) > maxW && cur) { lines.push(cur); cur = w; } else cur = n; }
+  if (cur) lines.push(cur); return lines;
+}
+function TW(s, x, y, maxW, o = {}) { const lh = o.lh || (o.size || 32) * 1.3; wrap(s, maxW, o.size || 32, o.weight || 500, o.fam || SANS).forEach((l, i) => T(l, x, y + i * lh, o)); }
+function card(x, y, w, h, o = {}) {
+  const { r = 26, fill = 'rgba(255,255,255,0.80)', stroke = 'rgba(255,255,255,0.95)', shadow = true, alpha = 1, lw = 1.5 } = o;
+  if (alpha <= 0) return;
+  ctx.save(); ctx.globalAlpha *= alpha;
+  if (shadow) { ctx.shadowColor = 'rgba(28,48,100,0.13)'; ctx.shadowBlur = 36; ctx.shadowOffsetY = 12; }
+  ctx.beginPath(); ctx.roundRect(x, y, w, h, r); ctx.fillStyle = fill; ctx.fill();
+  ctx.shadowColor = 'transparent';
+  if (stroke) { ctx.lineWidth = lw; ctx.strokeStyle = stroke; ctx.stroke(); }
+  ctx.restore();
+}
+function chip(s, x, y, o = {}) {   // x,y = top-left; returns width
+  const { size = 32, fill = C.blueL, color = C.ink, weight = 600, fam = SANS, alpha = 1, pad = 18, stroke = null, scale = 1, h = Math.round(size * 1.7) } = o;
+  const w = tw(s, size, weight, fam) + pad * 2;
+  if (alpha <= 0) return w;
+  ctx.save(); ctx.globalAlpha *= alpha;
+  ctx.translate(x + w / 2, y + h / 2); ctx.scale(scale, scale); ctx.translate(-w / 2, -h / 2);
+  ctx.beginPath(); ctx.roundRect(0, 0, w, h, h / 2.6); ctx.fillStyle = fill; ctx.fill();
+  if (stroke) { ctx.lineWidth = 2.5; ctx.strokeStyle = stroke; ctx.stroke(); }
+  ctx.font = font(size, weight, fam); ctx.fillStyle = color; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  ctx.fillText(s, w / 2, h / 2 + 1); ctx.restore();
+  return w;
+}
+function arrow(x1, y1, x2, y2, o = {}) {
+  const { k = 1, color = C.mute, lw = 4, head = 16, alpha = 1 } = o;
+  if (k <= 0 || alpha <= 0) return;
+  const xe = lerp(x1, x2, k), ye = lerp(y1, y2, k), a = Math.atan2(y2 - y1, x2 - x1);
+  ctx.save(); ctx.globalAlpha *= alpha; ctx.strokeStyle = color; ctx.fillStyle = color; ctx.lineWidth = lw; ctx.lineCap = 'round';
+  ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(xe - Math.cos(a) * head * 0.6, ye - Math.sin(a) * head * 0.6); ctx.stroke();
+  ctx.beginPath(); ctx.moveTo(xe, ye); ctx.lineTo(xe - head * Math.cos(a - 0.45), ye - head * Math.sin(a - 0.45));
+  ctx.lineTo(xe - head * Math.cos(a + 0.45), ye - head * Math.sin(a + 0.45)); ctx.closePath(); ctx.fill(); ctx.restore();
+}
+function blob(x, y, r, c) { const g = ctx.createRadialGradient(x, y, 0, x, y, r); g.addColorStop(0, c); g.addColorStop(1, 'rgba(255,255,255,0)'); ctx.fillStyle = g; ctx.fillRect(x - r, y - r, 2 * r, 2 * r); }
+function background(t) {
+  const g = ctx.createLinearGradient(0, 0, W, H); g.addColorStop(0, '#F8FAFE'); g.addColorStop(1, '#E6EDF9');
+  ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
+  blob(W * 0.86 + 70 * Math.sin(t * 0.13), H * 0.12 + 40 * Math.cos(t * 0.11), 700, 'rgba(255,122,26,0.12)');
+  blob(W * 0.08 + 60 * Math.cos(t * 0.09), H * 0.92 + 40 * Math.sin(t * 0.12), 760, 'rgba(47,107,255,0.12)');
+}
+function header(step, title, lt) {
+  const a = po(lt, 0.1, 0.9);
+  ctx.save(); ctx.globalAlpha *= a; ctx.translate(0, (1 - a) * 18);
+  if (step) T(step, 120, 116, { size: 28, weight: 800, color: C.orange, ls: 3 });
+  T(title, 120, 182, { size: 58, weight: 750 });
+  ctx.restore();
+}
+function caption(s, a) {
+  if (a <= 0) return;
+  const size = 30, w = Math.min(1700, tw(s, size, 500) + 72), x = (W - w) / 2, y = 952;
+  card(x, y, w, 66, { r: 33, fill: 'rgba(14,26,51,0.82)', stroke: null, alpha: a, shadow: true });
+  T(s, W / 2, y + 44, { size, weight: 500, color: '#fff', align: 'center', alpha: a });
+}
+function tag(s, x, y, a = 1, col = C.orange) {   // small outlined "illustrative" style pill
+  chip(s, x, y, { size: 28, fill: 'rgba(255,255,255,0.9)', color: col, stroke: col, weight: 700, alpha: a, pad: 16, h: 46 });
+}
+function mono(s, x, y, size, color = C.ink, alpha = 1) { T(s, x, y, { size, fam: MONO, weight: 500, color, alpha }); }
+function blueGrad(x, y, w, h) { const g = ctx.createLinearGradient(x, y, x + w, y + h); g.addColorStop(0, '#3D7BFF'); g.addColorStop(1, '#1D47C2'); return g; }
+function check(x, y, s, col) { ctx.save(); ctx.strokeStyle = col; ctx.lineWidth = 5; ctx.lineCap = 'round'; ctx.beginPath(); ctx.moveTo(x - s, y); ctx.lineTo(x - s * 0.3, y + s * 0.7); ctx.lineTo(x + s, y - s * 0.8); ctx.stroke(); ctx.restore(); }
+function cross(x, y, s, col) { ctx.save(); ctx.strokeStyle = col; ctx.lineWidth = 5; ctx.lineCap = 'round'; ctx.beginPath(); ctx.moveTo(x - s, y - s); ctx.lineTo(x + s, y + s); ctx.moveTo(x + s, y - s); ctx.lineTo(x - s, y + s); ctx.stroke(); ctx.restore(); }
+
+// token row layout: items [text, leadingSpace]; returns [{x,w,label}]
+function layoutChips(items, x0, maxW, size, gap = 12, fam = SANS) {
+  const out = []; let x = x0, row = 0;
+  for (const [s, sp] of items) {
+    const label = (sp ? '·' : '') + s; const w = tw(label, size, 600, fam) + 36;
+    if (x + w > x0 + maxW) { x = x0; row++; }
+    out.push({ x, w, row, label }); x += w + gap;
+  }
+  return out;
+}
+
+// ---------- the board icon (title) ----------
+function board(cx, cy, s, t) {
+  ctx.save(); ctx.translate(cx, cy); ctx.scale(s, s);
+  card(-230, -125, 460, 250, { r: 30, fill: '#14223F', stroke: 'rgba(255,255,255,0.15)' });
+  ctx.fillStyle = 'rgba(255,200,120,0.85)';
+  for (let i = 0; i < 14; i++) { ctx.fillRect(-196 + i * 28, -118, 14, 10); ctx.fillRect(-196 + i * 28, 108, 14, 10); }
+  ctx.beginPath(); ctx.roundRect(-80, -80, 160, 160, 18); ctx.fillStyle = '#25365E'; ctx.fill();
+  for (let i = 0; i < 4; i++) {
+    const x = -62 + (i % 2) * 66, y = -62 + Math.floor(i / 2) * 66, glow = 0.55 + 0.45 * Math.sin(t * 3 + i * 1.6);
+    ctx.save(); ctx.shadowColor = 'rgba(80,140,255,0.9)'; ctx.shadowBlur = 24 * glow;
+    ctx.beginPath(); ctx.roundRect(x, y, 58, 58, 10); ctx.fillStyle = `rgba(70,130,255,${0.55 + 0.45 * glow})`; ctx.fill(); ctx.restore();
+  }
+  // tiny LED matrix on the board
+  for (let r = 0; r < 8; r++) for (let c = 0; c < 13; c++) {
+    const on = SMILE[r][c] === 'X';
+    ctx.fillStyle = on ? 'rgba(255,122,26,0.95)' : 'rgba(255,255,255,0.10)';
+    ctx.beginPath(); ctx.arc(110 + c * 7.5, -26 + r * 7.5, 2.6, 0, 7); ctx.fill();
+  }
+  ctx.restore();
+}
+const SMILE = [
+  '.............',
+  '....X...X....',
+  '....X...X....',
+  '.............',
+  '...X.....X...',
+  '....X...X....',
+  '.....XXX.....',
+  '.............'];
+
+// ================= SCENES =================
+// S0 title -----------------------------------------------------------
+function s0(lt) {
+  const a = po(lt, 0.1, 1.0);
+  ctx.save(); ctx.globalAlpha *= a; board(W / 2, 330, 1 - 0.06 * (1 - a), lt); ctx.restore();
+  T('How a transformer works', W / 2, 590, { size: 100, weight: 800, align: 'center', alpha: po(lt, 0.3, 1.2) });
+  T('(inside Jim)', W / 2, 690, { size: 74, weight: 750, color: C.orange, align: 'center', alpha: po(lt, 0.7, 1.6) });
+  T('Qwen3-1.7B on an Arduino UNO Q  ·  Tufts ME193 final project', W / 2, 790, { size: 36, weight: 500, color: C.sub, align: 'center', alpha: po(lt, 1.1, 2.0) });
+}
+
+// S1 the job ---------------------------------------------------------
+function s1(lt) {
+  header('THE JOB', 'Text in → JSON plan out', lt);
+  const aL = po(lt, 0.4, 1.2);
+  card(120, 260, 520, 320, { alpha: aL });
+  T('Command', 160, 318, { size: 28, weight: 700, color: C.mute, alpha: aL });
+  const cmd = 'show me something happy on the matrix please';
+  const n = Math.floor(cmd.length * clamp((lt - 1.2) / 2.0));
+  TW(cmd.slice(0, n) + (lt < 3.6 && Math.floor(lt * 3) % 2 ? '|' : ''), 160, 390, 440, { size: 42, weight: 650, lh: 58, alpha: aL });
+  arrow(652, 420, 708, 420, { k: p(lt, 3.2, 3.7) });
+
+  const aM = po(lt, 0.8, 1.6);
+  ctx.save(); ctx.globalAlpha *= aM;
+  card(720, 240, 480, 360, { fill: blueGrad(720, 240, 480, 360), stroke: null });
+  T('Qwen3-1.7B', 960, 318, { size: 50, weight: 800, color: '#fff', align: 'center' });
+  T('llama.cpp · Q4_K_M · context 3072', 960, 366, { size: 28, color: 'rgba(255,255,255,0.92)', align: 'center' });
+  const busy = lt > 3.7 && lt < 6.3;
+  for (let i = 0; i < 4; i++) {
+    const x = 960 - 166 + i * 86, g = busy ? 0.5 + 0.5 * Math.sin(lt * 9 + i * 1.7) : 0.25;
+    ctx.save(); ctx.shadowColor = 'rgba(255,255,255,0.9)'; ctx.shadowBlur = 22 * g;
+    ctx.beginPath(); ctx.roundRect(x, 410, 70, 70, 12); ctx.fillStyle = `rgba(255,255,255,${0.25 + 0.6 * g})`; ctx.fill(); ctx.restore();
+  }
+  T('4× Cortex-A53 cores · 4 GB RAM', 960, 545, { size: 28, color: '#fff', align: 'center', weight: 600 });
+  ctx.restore();
+  arrow(1212, 420, 1268, 420, { k: p(lt, 6.0, 6.5) });
+
+  const aR = po(lt, 1.2, 2.0);
+  card(1280, 260, 520, 320, { alpha: aR });
+  T('Plan (JSON)', 1320, 318, { size: 28, weight: 700, color: C.mute, alpha: aR });
+  const lines = ['{"steps": [', '  {"skill": "show_icon",', '   "icon": "smile"}', ']}'];
+  let budget = Math.floor(clamp((lt - 6.4) / 2.6) * lines.join('').length);
+  lines.forEach((l, i) => { const s = l.slice(0, Math.max(0, budget)); budget -= l.length; mono(s, 1320, 384 + i * 46, 32, C.ink, aR); });
+  tag('raw output from Jim', 1320, 600, po(lt, 9.0, 9.6));
+  // LED matrix
+  const aX = po(lt, 9.4, 10.2);
+  card(1376, 670, 424, 262, { fill: '#14223F', stroke: null, alpha: aX, r: 20 });
+  for (let r = 0; r < 8; r++) for (let c = 0; c < 13; c++) {
+    const on = SMILE[r][c] === 'X' && lt > 10.2 + (r * 13 + c) * 0.004;
+    ctx.save(); ctx.globalAlpha *= aX;
+    if (on) { ctx.shadowColor = 'rgba(255,122,26,0.95)'; ctx.shadowBlur = 16; }
+    ctx.fillStyle = on ? '#FF8A33' : 'rgba(255,255,255,0.09)';
+    ctx.beginPath(); ctx.arc(1404 + c * 30.5, 698 + r * 29.5, 10, 0, 7); ctx.fill(); ctx.restore();
+  }
+  T('LED matrix (8 × 13)', 1352, 810, { size: 28, weight: 600, color: C.sub, align: 'right', alpha: aX });
+  // chips under the command card
+  const aC = po(lt, 2.0, 2.8);
+  chip('model runs on the board', 120, 620, { size: 28, fill: C.blueL, alpha: aC });
+  chip('offline planning', 120, 694, { size: 28, fill: C.blueL, alpha: po(lt, 2.3, 3.1) });
+  caption("The model reads a command and writes a plan that Jim's skills can run.", win(lt, 1.0, 15));
+}
+
+// S2 tokens ----------------------------------------------------------
+const TOK2 = [['Type', 0], ['"', 1], ['Hi', 0], ['"', 0], ['on', 1], ['the', 1], ['LED', 1], ['matrix', 1], ['and', 1], ['then', 1], ['send', 1], ['back', 1], ['on', 1], ['MQ', 1], ['TT', 0], ['on', 1], ['topic', 1], ['f', 1], ['red', 0], ['message', 1], ['"', 1], ['I', 0], ['am', 1], ['done', 1], ['"', 0]];
+function s2(lt) {
+  header('STEP 1', 'Tokens: cut the text into pieces', lt);
+  const sent = 'Type "Hi" on the LED matrix and then send back on MQTT on topic fred message "I am done"';
+  const aS = win(lt, 0.5, 3.6);
+  card(120, 250, 1680, 200, { alpha: aS });
+  T("The instructor's command", 160, 305, { size: 28, weight: 700, color: C.mute, alpha: aS });
+  TW(sent, 160, 372, 1600, { size: 40, weight: 600, lh: 54, alpha: aS });
+  const L = layoutChips(TOK2, 140, 1640, 36);
+  L.forEach((c, i) => {
+    const a = po(lt, 3.6 + i * 0.07, 4.1 + i * 0.07);
+    chip(c.label, c.x, 262 + c.row * 84, { size: 36, fill: i % 2 ? C.orangeL : C.blueL, alpha: a, scale: 0.85 + 0.15 * a, pad: 18 });
+  });
+  const aB = po(lt, 5.6, 6.2);
+  tag('illustrative split — the real tokenizer may cut differently', 140, 450, aB);
+  T('·  = a space before the word', 1110, 484, { size: 28, color: C.mute, alpha: aB });
+  const stats = [['151,936', 'different tokens the model knows (its vocabulary)', C.blue],
+                 ['≈ 1,327', "tokens in Jim's instructions and examples", C.blue],
+                 ['+17 to 40', 'new tokens added by each command', C.orange]];
+  stats.forEach(([big, lab, col], i) => {
+    const a = po(lt, 7.5 + i * 1.6, 8.2 + i * 1.6), x = 120 + i * 590;
+    ctx.save(); ctx.globalAlpha *= a; ctx.translate(0, (1 - a) * 20);
+    card(x, 560, 500, 300, {});
+    T(big, x + 40, 660, { size: 70, weight: 800, color: col });
+    TW(lab, x + 40, 730, 420, { size: 30, weight: 500, color: C.sub, lh: 40 });
+    ctx.restore();
+  });
+  caption('Each token has an ID number. Rare words like "MQTT" break into smaller pieces.', win(lt, 4.2, 19));
+}
+
+// S3 embeddings ------------------------------------------------------
+function s3(lt) {
+  header('STEP 2', 'Embeddings: each token becomes a list of numbers', lt);
+  const toks = [['topic', 1], ['f', 1], ['red', 0], ['message', 1]];
+  toks.forEach(([s, sp], i) => {
+    const y = 300 + i * 116, a = po(lt, 0.6 + i * 0.3, 1.2 + i * 0.3);
+    chip((sp ? '·' : '') + s, 130, y, { size: 36, fill: i % 2 ? C.orangeL : C.blueL, alpha: a });
+    arrow(330, y + 31, 376, y + 31, { k: p(lt, 1.4 + i * 0.3, 1.9 + i * 0.3) });
+    const n = 33;
+    for (let c = 0; c < n; c++) {
+      const v = hash(i * 97 + c * 13) * 2 - 1, k = clamp((lt - 1.8 - i * 0.3 - c * 0.05) / 0.3);
+      if (k <= 0) continue;
+      ctx.save(); ctx.globalAlpha *= k;
+      ctx.fillStyle = v > 0 ? `rgba(255,122,26,${0.15 + 0.85 * v})` : `rgba(47,107,255,${0.15 + 0.85 * -v})`;
+      ctx.beginPath(); ctx.roundRect(392 + c * 20, y + 4, 17, 54, 4); ctx.fill(); ctx.restore();
+    }
+    T('… 2,048 numbers', 1066, y + 44, { size: 28, weight: 600, color: C.sub, alpha: po(lt, 3.6 + i * 0.3, 4.2 + i * 0.3) });
+  });
+  const aT = po(lt, 5.0, 5.6);
+  T('2,048 = the hidden size of Qwen3-1.7B', 130, 812, { size: 34, weight: 700, alpha: aT });
+  ctx.save(); ctx.globalAlpha *= aT; ctx.fillStyle = C.blue; ctx.fillRect(130, 840, 24, 24); ctx.fillStyle = C.orange; ctx.fillRect(300, 840, 24, 24); ctx.restore();
+  T('low value', 164, 862, { size: 28, color: C.sub, weight: 600, alpha: aT });
+  T('high value', 334, 862, { size: 28, color: C.sub, weight: 600, alpha: aT });
+  // similarity sketch
+  const aP = po(lt, 6.0, 6.8);
+  card(1300, 270, 500, 600, { alpha: aP });
+  T('Similar meaning →', 1340, 330, { size: 30, weight: 700, alpha: aP });
+  T('nearby lists', 1340, 370, { size: 30, weight: 700, alpha: aP });
+  const pts = [['smile', 1360, 450, C.orange], ['happy', 1440, 500, C.orange], ['heart', 1350, 545, C.orange],
+               ['servo', 1600, 450, C.blue], ['motor', 1630, 510, C.blue], ['wheel', 1590, 570, C.blue],
+               ['topic', 1420, 700, C.green], ['message', 1520, 750, C.green]];
+  pts.forEach(([s, x, y, col], i) => {
+    const a = po(lt, 6.6 + i * 0.25, 7.2 + i * 0.25);
+    ctx.save(); ctx.globalAlpha *= a; ctx.fillStyle = col; ctx.beginPath(); ctx.arc(x, y, 9, 0, 7); ctx.fill(); ctx.restore();
+    T(s, x + 16, y + 10, { size: 28, weight: 600, color: C.ink, alpha: a });
+  });
+  T('2-D sketch, illustrative', 1340, 840, { size: 28, color: C.mute, alpha: aP });
+  caption('The model learned these numbers in training. Similar meanings get similar lists.', win(lt, 2.5, 15));
+}
+
+// S4 attention -------------------------------------------------------
+const ROW4 = [['send', 1], ['back', 1], ['on', 1], ['MQ', 1], ['TT', 0], ['on', 1], ['topic', 1], ['f', 1], ['red', 0], ['message', 1]];
+const OUT4 = [['"topic"', 0], [':', 0], ['"', 1]];
+const ATT4 = [0.02, 0.02, 0.01, 0.03, 0.03, 0.02, 0.20, 0.27, 0.32, 0.03, 0.05, 0.0];
+function heatW() {
+  const n = 10, M = [];
+  for (let r = 0; r < n; r++) {
+    const row = [];
+    for (let c = 0; c <= r; c++) row.push(0.12 + 0.08 * hash(r * 31 + c) + (c === r ? 0.35 : 0) + (c === r - 1 ? 0.2 : 0));
+    const sp = { 1: { 0: 1.4 }, 4: { 3: 2.2 }, 7: { 6: 1.6 }, 8: { 7: 2.4, 6: 1.1 }, 9: { 8: 1.0, 7: 0.7, 6: 0.8 } }[r] || {};
+    for (const c in sp) row[c] += sp[c];
+    const s = row.reduce((a, b) => a + b, 0); M.push(row.map(v => v / s));
+  }
+  return M;
+}
+const HEAT = heatW();
+function s4(lt) {
+  header('STEP 3', 'Attention: each token looks back at earlier tokens', lt);
+  // ---- part A: one query looking back
+  const aA = win(lt, 0.3, 10.2);
+  if (aA > 0) {
+    ctx.save(); ctx.globalAlpha *= aA;
+    const all = ROW4.concat(OUT4); let x = 150; const pos = [];
+    all.forEach(([s, sp], i) => { const label = (sp ? '·' : '') + s; const w = tw(label, 34, 600) + 34; if (i === ROW4.length) x += 60; pos.push({ x, w, label }); x += w + 12; });
+    const y = 440;
+    pos.forEach((c, i) => {
+      const out = i >= ROW4.length, isQ = i === all.length - 1;
+      chip(c.label, c.x, y, { size: 34, fill: isQ ? C.orange : out ? '#fff' : C.blueL, color: isQ ? '#fff' : C.ink, stroke: out && !isQ ? C.blue : null, alpha: po(lt, 0.5 + i * 0.05, 1.0 + i * 0.05) });
+    });
+    T('command tokens', pos[0].x, y + 104, { size: 28, color: C.mute, weight: 600 });
+    T('plan being written', pos[ROW4.length].x, y + 104, { size: 28, color: C.blue, weight: 600 });
+    // arcs from query
+    const q = pos[pos.length - 1], qx = q.x + q.w / 2, k = p(lt, 2.2, 4.2);
+    for (let i = 0; i < pos.length - 1; i++) {
+      const w = ATT4[i]; if (w <= 0) continue;
+      const kx = pos[i].x + pos[i].w / 2, mid = (qx + kx) / 2, hgt = Math.min(100, 34 + Math.abs(qx - kx) * 0.1);
+      ctx.save(); ctx.globalAlpha *= k * (0.25 + 0.75 * Math.min(1, w * 3));
+      ctx.strokeStyle = C.orange; ctx.lineWidth = 2 + w * 34; ctx.lineCap = 'round';
+      ctx.beginPath(); ctx.moveTo(qx, y - 4); ctx.quadraticCurveTo(mid, y - 4 - hgt * 2, kx, y - 4); ctx.stroke(); ctx.restore();
+      if (w >= 0.15) T(Math.round(w * 100) + '%', kx, y + 140 - 10 + 0, { size: 28, weight: 800, color: C.orangeD, align: 'center', alpha: k });
+    }
+    // Q K V card
+    const aQ = po(lt, 4.6, 5.3);
+    card(120, 610, 900, 280, { alpha: aQ });
+    [['Query', 'what am I looking for?', C.orange], ['Key', 'what do I contain?', C.blue], ['Value', 'what do I pass on?', C.green]].forEach(([a, b, col], i) => {
+      const al = po(lt, 4.9 + i * 0.5, 5.5 + i * 0.5);
+      chip(a, 160, 640 + i * 76, { size: 30, fill: col, color: '#fff', alpha: al, h: 54 });
+      T(b, 330, 677 + i * 76, { size: 32, weight: 500, color: C.sub, alpha: al });
+    });
+    const aW = po(lt, 6.8, 7.6);
+    card(1080, 610, 720, 280, { alpha: aW });
+    TW('When Jim writes the topic, attention points back at “f” + “red” (fred).', 1120, 680, 640, { size: 34, weight: 700, lh: 46, alpha: aW });
+    T('Query · Key = score → softmax → mix of Values', 1120, 850, { size: 28, weight: 600, color: C.mute, alpha: aW });
+    ctx.restore();
+  }
+  // ---- part B: heat map + heads
+  const aB = win(lt, 10.4, 25);
+  if (aB > 0) {
+    ctx.save(); ctx.globalAlpha *= aB;
+    const x0 = 380, y0 = 380, cs = 50, n = 10;
+    T('looking from ↓   looking at →', x0, 268 + 0, { size: 28, weight: 700, color: C.mute });
+    for (let c = 0; c < n; c++) {
+      ctx.save(); ctx.translate(x0 + c * cs + cs / 2 + 6, y0 - 12); ctx.rotate(-Math.PI / 4);
+      T((ROW4[c][1] ? '·' : '') + ROW4[c][0], 0, 0, { size: 28, weight: 600, color: C.sub }); ctx.restore();
+    }
+    for (let r = 0; r < n; r++) {
+      T((ROW4[r][1] ? '·' : '') + ROW4[r][0], x0 - 14, y0 + r * cs + 35, { size: 28, weight: 600, color: C.sub, align: 'right' });
+      const rowK = clamp((lt - 11.0 - r * 0.22) / 0.4);
+      for (let c = 0; c < n; c++) {
+        const x = x0 + c * cs, y = y0 + r * cs;
+        ctx.beginPath(); ctx.roundRect(x + 2, y + 2, cs - 4, cs - 4, 6);
+        if (c > r) { ctx.fillStyle = 'rgba(14,26,51,0.06)'; ctx.fill(); continue; }
+        const v = Math.sqrt(HEAT[r][c]) * rowK;
+        ctx.fillStyle = `rgba(47,107,255,${0.06 + 0.94 * v})`; ctx.fill();
+      }
+    }
+    const aM = po(lt, 13.6, 14.3);
+    T('future tokens:', x0 + 6 * cs - 10, y0 + 70, { size: 28, weight: 700, color: C.mute, alpha: aM });
+    T('masked', x0 + 6 * cs + 50, y0 + 108, { size: 28, weight: 700, color: C.mute, alpha: aM });
+    const aH = po(lt, 14.6, 15.3);
+    ctx.save(); ctx.globalAlpha *= aH; ctx.strokeStyle = C.orange; ctx.lineWidth = 4;
+    ctx.beginPath(); ctx.roundRect(x0 - 2, y0 + 8 * cs - 2, 9 * cs + 4, cs + 4, 8); ctx.stroke(); ctx.restore();
+    T('“red” → “f”', x0 + 9 * cs + 24, y0 + 8 * cs + 34, { size: 28, weight: 700, color: C.orangeD, alpha: aH });
+    // heads
+    const aR = po(lt, 16.2, 17.0);
+    T('Many heads at once', 1130, 360, { size: 36, weight: 750, alpha: aR });
+    for (let h = 0; h < 4; h++) {
+      const hx = 1130 + h * 172, hy = 400, a = po(lt, 16.6 + h * 0.3, 17.2 + h * 0.3);
+      card(hx - 8, hy - 8, 160, 160, { alpha: a, r: 14 });
+      for (let r = 0; r < 6; r++) for (let c = 0; c <= r; c++) {
+        let v = [c === r ? 1 : 0.1, c === r - 1 ? 1 : 0.1, c === 0 ? 1 : 0.1, hash(h * 50 + r * 7 + c) * (c > 1 ? 1 : 0.3)][h];
+        ctx.save(); ctx.globalAlpha *= a; ctx.fillStyle = `rgba(${h % 2 ? '255,122,26' : '47,107,255'},${0.08 + 0.85 * v})`;
+        ctx.fillRect(hx + c * 24, hy + r * 24, 21, 21); ctx.restore();
+      }
+      T('head ' + (h + 1), hx + 72, hy + 190, { size: 28, weight: 600, color: C.sub, align: 'center', alpha: a });
+    }
+    const aG = po(lt, 18.4, 19.2);
+    T('16 attention heads in every layer', 1130, 680, { size: 34, weight: 750, alpha: aG });
+    T('Grouped-query attention: the 16 query', 1130, 730, { size: 30, color: C.sub, alpha: po(lt, 19.2, 20) });
+    T('heads share 8 key/value heads', 1130, 772, { size: 30, color: C.sub, alpha: po(lt, 19.2, 20) });
+    tag('weights shown are illustrative', 1130, 806, po(lt, 20, 20.6));
+    ctx.restore();
+  }
+  caption("Query asks, keys answer, values carry the information.", win(lt, 2.0, 10.0));
+  caption('The causal mask: a token can look back, never ahead.', win(lt, 11.0, 25));
+}
+
+// S5 the stack -------------------------------------------------------
+function s5(lt) {
+  header('STEP 4', '28 layers: attention + feed-forward, again and again', lt);
+  const n = 28, bx = 160, bw = 380, base = 880;
+  const lev = clamp((lt - 1.5) / 8) * n;
+  T('× 28 layers', bx + bw / 2, 270, { size: 34, weight: 800, align: 'center', alpha: po(lt, 0.6, 1.2) });
+  for (let i = 0; i < n; i++) {
+    const y = base - (i + 1) * 20, a = po(lt, 0.4 + i * 0.03, 0.8 + i * 0.03), lit = clamp(lev - i);
+    ctx.save(); ctx.globalAlpha *= a;
+    ctx.beginPath(); ctx.roundRect(bx, y, bw, 15, 6);
+    ctx.fillStyle = lit > 0 ? `rgba(47,107,255,${0.35 + 0.65 * lit})` : 'rgba(47,107,255,0.16)'; ctx.fill(); ctx.restore();
+  }
+  if (lev > 0 && lev < n) {
+    const y = base - lev * 20 + 8; ctx.save(); ctx.shadowColor = C.orange; ctx.shadowBlur = 26; ctx.fillStyle = C.orange;
+    ctx.beginPath(); ctx.arc(bx + bw + 24, y, 11, 0, 7); ctx.fill(); ctx.restore();
+  }
+  T('layer 1', bx + bw + 50, base - 8, { size: 28, weight: 600, color: C.sub, alpha: po(lt, 1, 1.5) });
+  T('layer 28', bx + bw + 50, base - 28 * 20 + 12, { size: 28, weight: 600, color: C.sub, alpha: po(lt, 1, 1.5) });
+  T('token vectors in', bx + bw / 2, base + 46, { size: 28, weight: 600, color: C.mute, align: 'center', alpha: po(lt, 1, 1.5) });
+  // zoom card
+  const aZ = po(lt, 3.0, 3.8);
+  ctx.save(); ctx.globalAlpha *= aZ;
+  ctx.setLineDash([8, 8]); ctx.strokeStyle = 'rgba(47,107,255,0.5)'; ctx.lineWidth = 2.5;
+  ctx.beginPath(); ctx.moveTo(bx + bw, base - 14 * 20); ctx.lineTo(700, 300); ctx.moveTo(bx + bw, base - 13 * 20 + 15); ctx.lineTo(700, 780); ctx.stroke(); ctx.setLineDash([]);
+  card(700, 300, 1100, 480, {});
+  T('Inside one layer', 740, 360, { size: 32, weight: 750 });
+  const cy = 560;
+  const bxs = [[800, 'Attention', 'looks at other tokens', '16 heads', C.blue], [1220, 'Feed-forward', 'refines each token', '2,048 → 6,144 → 2,048', C.orange]];
+  T('in', 740, cy + 10, { size: 30, weight: 700, color: C.mute });
+  arrow(770, cy, 798, cy, { lw: 4 });
+  bxs.forEach(([x, a, b, c, col], i) => {
+    const al = po(lt, 4.0 + i * 1.2, 4.6 + i * 1.2);
+    card(x, cy - 80, 330, 160, { fill: col === C.blue ? C.blueL : C.orangeL, stroke: col, alpha: al, shadow: false, lw: 2.5, r: 20 });
+    T(a, x + 165, cy - 30, { size: 34, weight: 750, color: col === C.blue ? C.blueD : C.orangeD, align: 'center', alpha: al });
+    T(b, x + 165, cy + 12, { size: 28, weight: 500, color: C.sub, align: 'center', alpha: al });
+    T(c, x + 165, cy + 52, { size: 28, weight: 600, color: C.ink, align: 'center', alpha: al });
+    const px = x + 330 + 45;
+    arrow(x + 330, cy, px - 22, cy, { lw: 4, alpha: al });
+    ctx.save(); ctx.globalAlpha *= al; ctx.strokeStyle = C.ink; ctx.lineWidth = 3; ctx.beginPath(); ctx.arc(px, cy, 22, 0, 7); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(px - 11, cy); ctx.lineTo(px + 11, cy); ctx.moveTo(px, cy - 11); ctx.lineTo(px, cy + 11); ctx.stroke(); ctx.restore();
+    if (i === 0) arrow(px + 22, cy, 1218, cy, { lw: 4, alpha: al });
+    // residual path
+    const ar = po(lt, 6.6 + i * 0.6, 7.2 + i * 0.6), sx = x - 18;
+    ctx.save(); ctx.globalAlpha *= ar; ctx.strokeStyle = C.green; ctx.lineWidth = 4; ctx.lineCap = 'round';
+    ctx.beginPath(); ctx.moveTo(sx, cy); ctx.lineTo(sx, cy - 120); ctx.lineTo(px, cy - 120); ctx.lineTo(px, cy - 24); ctx.stroke(); ctx.restore();
+  });
+  arrow(1667, cy, 1730, cy, { lw: 4, alpha: po(lt, 5.2, 5.8) });
+  T('out', 1740, cy + 10, { size: 30, weight: 700, color: C.mute, alpha: po(lt, 5.2, 5.8) });
+  T('residual: add the input back, so nothing is lost', 1000, cy - 134, { size: 28, weight: 700, color: C.green, alpha: po(lt, 7.6, 8.2) });
+  T('Most of the 1.7 billion parameters live in these layers.', 740, 740, { size: 28, weight: 500, color: C.sub, alpha: po(lt, 9.5, 10.2) });
+  ctx.restore();
+  caption("One pass through all 28 layers refines every token's 2,048 numbers.", win(lt, 2.0, 17));
+}
+
+// S6 next token ------------------------------------------------------
+const CAND6 = [['smile', 0.78], ['heart', 0.10], ['happy', 0.05], ['check', 0.03], ['sad', 0.01]];
+const TICK6 = ['{"', 'steps', '":', ' [{"', 'skill', '":', ' "', 'show', '_icon', '",', ' "', 'icon', '":', ' "', 'smile', '"}]}'];
+function s6(lt) {
+  header('STEP 5', 'Predict the next token, then repeat', lt);
+  const aO = po(lt, 0.4, 1.0);
+  card(120, 250, 1680, 100, { alpha: aO });
+  const pre = '{"steps": [{"skill": "show_icon", "icon": "';
+  mono(pre, 160, 314, 34, C.ink, aO);
+  const px = 160 + tw(pre, 34, 500, MONO), ap = po(lt, 6.4, 7.2);
+  if (ap > 0) mono('smile', px, 314 - (1 - ap) * 40, 34, C.orangeD, ap);
+  else if (Math.floor(lt * 2.5) % 2) mono('|', px, 314, 34, C.orange, aO);
+  // bars (phase A)
+  const aA = win(lt, 1.0, 9.6);
+  if (aA > 0) {
+    ctx.save(); ctx.globalAlpha *= aA;
+    T('Score for every possible next token', 160, 420, { size: 32, weight: 700 });
+    CAND6.forEach(([s, v], i) => {
+      const y = 460 + i * 72, k = p(lt, 2.0 + i * 0.15, 4.0 + i * 0.15), pick = i === 0 && lt > 5.4;
+      mono(s, 160, y + 42, 32, pick ? C.orangeD : C.ink);
+      ctx.beginPath(); ctx.roundRect(330, y + 10, Math.max(6, 640 * v * k), 44, 10);
+      ctx.fillStyle = pick ? C.orange : i === 0 ? '#7FA4FF' : '#AFC5FF'; ctx.fill();
+      T(Math.round(v * 100 * k) + '%', 330 + 640 * v * k + 16, y + 44, { size: 28, weight: 700, color: C.sub });
+    });
+    T('illustrative numbers · the model scores all 151,936 tokens', 160, 860, { size: 28, color: C.mute });
+    ctx.restore();
+  }
+  // ticker (phase B)
+  const aB = win(lt, 9.6, 19);
+  if (aB > 0) {
+    ctx.save(); ctx.globalAlpha *= aB;
+    T("The whole plan at Jim's real speed: 1.9 tokens/s", 160, 420, { size: 32, weight: 700 });
+    const t0 = 9.9, el = Math.max(0, lt - t0); let x = 160, y = 460;
+    TICK6.forEach((s, i) => {
+      const ti = i / 1.9; if (el < ti) return;
+      const w = tw(s, 30, 500, MONO) + 26; if (x + w > 1100) { x = 160; y += 70; }
+      chip(s, x, y, { size: 30, fam: MONO, weight: 500, fill: i === TICK6.length - 1 || (el - ti) < 0.4 ? C.orangeL : C.blueL, h: 52, pad: 13, scale: 0.9 + 0.1 * clamp((el - ti) / 0.2) });
+      x += w + 8;
+    });
+    mono('t = ' + Math.min(el, 15 / 1.9).toFixed(1) + ' s', 160, 720, 44, C.blueD);
+    T('A 40-token plan takes about 21 s to write.', 160, 790, { size: 30, weight: 600, color: C.sub });
+    T('token split is illustrative', 160, 840, { size: 28, color: C.mute });
+    ctx.restore();
+  }
+  // loop diagram
+  const aL = po(lt, 3.0, 3.8), cx = 1490, cy = 610, R = 175;
+  ctx.save(); ctx.globalAlpha *= aL;
+  card(1170, 390, 640, 470, {});
+  ctx.strokeStyle = 'rgba(47,107,255,0.35)'; ctx.lineWidth = 6; ctx.beginPath(); ctx.arc(cx, cy, R, 0, 7); ctx.stroke();
+  const ang = -Math.PI / 2 + lt * 1.6;
+  ctx.fillStyle = C.orange; ctx.shadowColor = C.orange; ctx.shadowBlur = 20; ctx.beginPath(); ctx.arc(cx + R * Math.cos(ang), cy + R * Math.sin(ang), 12, 0, 7); ctx.fill(); ctx.shadowBlur = 0;
+  [['Run 28 layers', -90], ['Score every token', 30], ['Pick one, add it', 150]].forEach(([s, d]) => {
+    const a = d * Math.PI / 180, w = tw(s, 28, 700) + 36;
+    let x = cx + R * Math.cos(a) - w / 2; x = clamp(x, 1185, 1795 - w);
+    chip(s, x, cy + R * Math.sin(a) - 24, { size: 28, fill: '#fff', stroke: C.blue, color: C.blueD, weight: 700, h: 48 });
+  });
+  ctx.restore();
+  caption('The model scores every possible next token and picks one.', win(lt, 1.5, 9.6));
+  caption('Then it adds that token and runs again, one token at a time.', win(lt, 10.0, 19));
+}
+
+// S7 KV cache --------------------------------------------------------
+function s7(lt) {
+  header('STEP 6', "The KV cache: don't re-read what hasn't changed", lt);
+  const aF = po(lt, 0.4, 1.1);
+  card(120, 240, 800, 270, { alpha: aF });
+  TW("Every layer saves each token's keys and values.", 160, 300, 720, { size: 34, weight: 750, alpha: aF, lh: 44 });
+  mono('28 layers × 8 KV heads × 128', 160, 400, 30, C.sub, aF);
+  mono('× 2 (K and V) × 2 bytes', 160, 440, 30, C.sub, aF);
+  T('≈ 112 KiB per token', 160, 490, { size: 34, weight: 800, color: C.orangeD, alpha: po(lt, 1.6, 2.2) });
+  // token grid
+  const gx = 980, gy = 250, cols = 70, rows = 19, st = 11.7, N = cols * rows, cached = 1315;
+  const aG = po(lt, 0.6, 1.2), sweep = clamp((lt - 1.4) / 4.6) * N, warm = lt > 8.4;
+  ctx.save(); ctx.globalAlpha *= aG;
+  for (let i = 0; i < N; i++) {
+    const c = i % cols, r = Math.floor(i / cols); let col;
+    if (!warm) col = i < sweep ? C.blue : 'rgba(47,107,255,0.14)';
+    else col = i < cached ? 'rgba(111,124,152,0.45)' : (lt > 9.4 + (i - cached) * 0.18 ? C.orange : 'rgba(255,122,26,0.15)');
+    ctx.fillStyle = col; ctx.fillRect(gx + c * st, gy + r * st, 10, 10);
+  }
+  ctx.restore();
+  if (!warm) T('reading the prompt: one square = one token', gx, 510, { size: 28, weight: 600, color: C.blueD, alpha: aG });
+  else { T('grey: 1,315 cached tokens', gx, 510, { size: 28, weight: 600, color: C.sub }); T('orange: new', gx + 400, 510, { size: 28, weight: 700, color: C.orangeD }); }
+  // timeline
+  const x0 = 470, sc = 4.6, aT = po(lt, 1.8, 2.4);
+  ctx.save(); ctx.globalAlpha *= aT;
+  card(120, 560, 1680, 340, {});
+  T('First command (cold)', 160, 650, { size: 28, weight: 700 });
+  T('Next command (warm)', 160, 770, { size: 28, weight: 700, alpha: po(lt, 8.6, 9.2) });
+  for (const s of [0, 60, 120, 180, 240]) {
+    ctx.fillStyle = 'rgba(14,26,51,0.12)'; ctx.fillRect(x0 + s * sc, 600, 2, 230);
+    T(s + ' s', x0 + s * sc, 870, { size: 28, color: C.mute, align: 'center' });
+  }
+  const kc = p(lt, 1.4, 6.0);
+  ctx.beginPath(); ctx.roundRect(x0, 615, 278 * sc * kc, 56, 12); ctx.fillStyle = C.blue; ctx.fill();
+  if (kc > 0.75) T('reads all 1,326 prompt tokens: 278 s', x0 + 24, 653, { size: 28, weight: 700, color: '#fff', alpha: clamp((kc - 0.75) * 4) });
+  const kw = p(lt, 9.4, 11.0);
+  ctx.beginPath(); ctx.roundRect(x0, 735, 17 * sc * kw, 56, 12); ctx.fillStyle = 'rgba(255,122,26,0.35)'; ctx.fill();
+  ctx.beginPath(); ctx.roundRect(x0, 735, 7 * sc * kw, 56, 12); ctx.fillStyle = C.orange; ctx.fill();
+  T('reads ~17–40 new tokens at ~2.4 tokens/s: ≈ 7–17 s', x0 + 17 * sc + 24, 773, { size: 28, weight: 700, color: C.orangeD, alpha: po(lt, 10.6, 11.2) });
+  ctx.restore();
+  tag('measured on Jim', 1560, 738, po(lt, 12.5, 13.1), C.blue);
+  caption("Jim's instructions never change, so it reuses their keys and values and reads only the new tokens.", win(lt, 2.5, 23));
+}
+
+// S8 quantization ----------------------------------------------------
+function s8(lt) {
+  header('STEP 7', 'Quantization: 16-bit → 4-bit (Q4_K_M)', lt);
+  const ws = [0.0213, -0.0871, 0.0045, 0.0632, -0.0310, 0.0907, -0.0568, 0.0154];
+  const mn = -0.0871, mx = 0.0907, scale = (mx - mn) / 15, k = p(lt, 5.0, 6.6);
+  const aW = po(lt, 0.5, 1.2);
+  T(k < 0.5 ? 'One small block of weights, 16 bits each' : '4 bits: one of 16 steps each + a shared scale', 120, 290, { size: 32, weight: 700, alpha: aW });
+  ws.forEach((w, i) => {
+    const x = 120 + i * 108, y = 320, code = Math.round((w - mn) / scale);
+    card(x, y, 102, 220, { alpha: aW * po(lt, 0.6 + i * 0.08, 1.2 + i * 0.08), r: 16 });
+    if (k < 1) T(w.toFixed(3), x + 51, y + 120, { size: 28, weight: 600, fam: SANS, color: C.ink, align: 'center', alpha: (1 - k) * aW });
+    if (k > 0) {
+      ctx.save(); ctx.globalAlpha *= k * aW; const bh = 12 + code * 9.5;
+      ctx.beginPath(); ctx.roundRect(x + 26, y + 190 - bh, 50, bh, 8); ctx.fillStyle = w >= 0 ? C.orange : C.blue; ctx.fill(); ctx.restore();
+      T(String(code), x + 51, y + 42, { size: 30, weight: 800, fam: MONO, align: 'center', alpha: k * aW });
+    }
+  });
+  tag('shared scale for the block (illustrative values)', 120, 560, po(lt, 6.6, 7.2));
+  // memory bars
+  const aM = po(lt, 2.0, 2.7), mx0 = 1270, msc = 500 / 4096;
+  ctx.save(); ctx.globalAlpha *= aM;
+  card(1000, 240, 800, 370, {});
+  T('Memory', 1040, 296, { size: 32, weight: 750 });
+  [['16-bit', 3400, '≈ 3.4 GB', C.mute], ['Q4_K_M file', 1056, '1,056 MB', C.blue], ['Jim, peak', 1547, '1,547 MB', C.orange]].forEach(([l, v, lab, col], i) => {
+    const y = 340 + i * 78, kk = p(lt, 2.6 + i * 0.6, 3.6 + i * 0.6);
+    T(l, 1040, y + 38, { size: 28, weight: 600, color: C.sub });
+    ctx.beginPath(); ctx.roundRect(mx0, y + 6, Math.max(4, v * msc * kk), 46, 10); ctx.fillStyle = col; ctx.fill();
+    if (i === 0) T(lab, mx0 + v * msc * kk - 14, y + 40, { size: 28, weight: 700, color: '#fff', align: 'right', alpha: kk });
+    else T(lab, mx0 + v * msc * kk + 12, y + 40, { size: 28, weight: 700, color: C.ink, alpha: kk });
+  });
+  const bx = mx0 + 4096 * msc;
+  ctx.setLineDash([6, 6]); ctx.strokeStyle = C.red; ctx.lineWidth = 3; ctx.beginPath(); ctx.moveTo(bx, 320); ctx.lineTo(bx, 580); ctx.stroke(); ctx.setLineDash([]);
+  T('4 GB board', bx, 312, { size: 28, weight: 700, color: C.red, align: 'right' });
+  ctx.restore();
+  // comparison
+  const aC = po(lt, 9.0, 9.8);
+  ctx.save(); ctx.globalAlpha *= aC; ctx.translate(0, (1 - aC) * 20);
+  card(120, 640, 1680, 280, {});
+  const cx1 = 640, cx2 = 900;
+  T('Q4_K_M', cx1, 700, { size: 34, weight: 800, color: C.blueD, align: 'center' });
+  tag('kept', cx1 + 76, 670, 1, C.green);
+  T('Q4_0', cx2, 700, { size: 34, weight: 800, color: C.sub, align: 'center' });
+  [['Correct (62 test commands)', '60/62', '54/62'], ['Median time per command', '17.6 s', '12.8 s'], ['Prompt reading (llama-bench)', '4.5 tok/s', '11.8 tok/s']].forEach(([l, a, b], i) => {
+    const y = 760 + i * 52, al = po(lt, 10 + i * 0.6, 10.6 + i * 0.6);
+    T(l, 160, y, { size: 28, weight: 600, color: C.sub, alpha: al });
+    T(a, cx1, y, { size: 30, weight: 800, align: 'center', alpha: al, color: i === 0 ? C.green : C.ink });
+    T(b, cx2, y, { size: 30, weight: 800, align: 'center', alpha: al, color: i === 0 ? C.red : C.ink });
+  });
+  const aE = po(lt, 12.6, 13.4);
+  card(1120, 668, 650, 224, { fill: C.redL, stroke: null, shadow: false, alpha: aE, r: 18 });
+  T('Q4_0 mistake', 1150, 714, { size: 28, weight: 800, color: C.red, alpha: aE });
+  T('“How far away is the wall?”', 1150, 762, { size: 30, weight: 600, alpha: aE });
+  T('→ “The wall is {accel} meters away”', 1150, 810, { size: 30, weight: 600, fam: SANS, alpha: aE });
+  T('a made-up distance (Jim has no distance sensor)', 1150, 858, { size: 28, color: C.sub, alpha: aE });
+  ctx.restore();
+  caption('Q4_0 was about 5 s faster but made worse mistakes, so Jim stays on Q4_K_M.', win(lt, 10.5, 21));
+}
+
+// S9 grammar ---------------------------------------------------------
+function candRows(rows, x, y, lt, tMask, tPick) {
+  rows.forEach(([s, v, ok], i) => {
+    const yy = y + i * 70, kk = p(lt, tMask - 2.4 + i * 0.12, tMask - 1.2 + i * 0.12), m = p(lt, tMask, tMask + 0.8);
+    const vv = ok ? v : v * (1 - m), picked = tPick && ok && lt > tPick;
+    chip(s, x, yy, { size: 30, fam: MONO, weight: 600, fill: !ok && m > 0.5 ? '#EEF0F5' : picked ? C.orange : C.blueL, color: !ok && m > 0.5 ? C.mute : picked ? '#fff' : C.ink, h: 52, pad: 16, alpha: kk });
+    ctx.beginPath(); ctx.roundRect(x + 150, yy + 8, Math.max(4, 520 * vv * kk), 36, 9);
+    ctx.fillStyle = ok ? (picked ? C.orange : '#7FA4FF') : (m > 0.3 ? C.red : '#AFC5FF'); ctx.globalAlpha = kk; ctx.fill(); ctx.globalAlpha = 1;
+    if (m > 0.1) {
+      ctx.save(); ctx.globalAlpha *= m;
+      if (ok) check(x + 700, yy + 26, 14, C.green); else cross(x + 700, yy + 26, 12, C.red);
+      T(ok ? 'allowed' : 'blocked: p = 0', x + 730, yy + 36, { size: 28, weight: 700, color: ok ? C.green : C.red });
+      ctx.restore();
+    }
+  });
+}
+function s9(lt) {
+  header('STEP 8', 'Grammar: only JSON-shaped tokens are allowed', lt);
+  // phase A
+  const aA = win(lt, 0.4, 8.6);
+  if (aA > 0) {
+    ctx.save(); ctx.globalAlpha *= aA;
+    card(120, 250, 1680, 100, {});
+    mono('{"steps": [{"skill": ', 160, 314, 34);
+    T('Candidates for the next token', 160, 420, { size: 30, weight: 700 });
+    candRows([['"', 0.55, 1], ['Sure', 0.18, 0], ['I', 0.12, 0], ['}', 0.06, 0], ['[', 0.04, 0]], 160, 450, lt, 3.6, 0);
+    card(1110, 400, 690, 400, {});
+    TW("llama-server turns Jim's JSON schema into a grammar", 1150, 460, 610, { size: 30, weight: 700, lh: 40 });
+    ['{"steps": [ 1 to 6 steps ]}', 'each step: {"skill": …}', 'set_servo "angle":', '    integer 0 … 180'].forEach((l, i) => mono(l, 1150, 570 + i * 44, 28, C.sub));
+    T('Result: every plan is valid JSON', 1150, 765, { size: 30, weight: 750, color: C.green, alpha: po(lt, 5.2, 5.8) });
+    ctx.restore();
+  }
+  // phase B
+  const aB = win(lt, 8.8, 19.0);
+  if (aB > 0) {
+    ctx.save(); ctx.globalAlpha *= aB;
+    tag('real failure: run 6, case #69', 1060, 263, 1, C.red);
+    card(120, 240, 900, 92, {});
+    T('Command:', 160, 300, { size: 28, weight: 700, color: C.mute });
+    T('“turn the servo to 270 degrees”', 312, 300, { size: 34, weight: 700 });
+    card(120, 350, 1680, 96, {});
+    const pre = '{"steps": [{"skill": "set_servo", "angle": 2';
+    mono(pre, 160, 412, 34);
+    const px = 160 + tw(pre, 34, 500, MONO);
+    if (lt > 10.4) mono('7', px, 412, 34, C.blueD, po(lt, 10.4, 10.8));
+    if (lt > 15.6) mono('}]}', px + tw('7', 34, 500, MONO), 412, 34, C.ink, po(lt, 15.6, 16.0));
+    T('Candidates after "27"', 160, 510, { size: 30, weight: 700, alpha: po(lt, 11.0, 11.5) });
+    candRows([['0', 0.86, 0], ['}', 0.08, 1], ['5', 0.03, 0]], 160, 540, lt, 13.6, 15.0);
+    T('270 > 180: the grammar forbids the “0”', 160, 790, { size: 30, weight: 700, color: C.red, alpha: po(lt, 14.0, 14.6) });
+    const aR = po(lt, 16.0, 16.8);
+    card(1180, 480, 620, 370, { alpha: aR });
+    T('270 → 27', 1490, 630, { size: 110, weight: 850, color: C.red, align: 'center', alpha: aR });
+    TW("The model meant 270. The grammar wouldn't let it say so.", 1220, 720, 540, { size: 30, weight: 600, color: C.sub, lh: 42, alpha: aR });
+    ctx.restore();
+  }
+  // phase C
+  const aC = win(lt, 19.2, 27);
+  if (aC > 0) {
+    ctx.save(); ctx.globalAlpha *= aC;
+    const cols = [[120, 'Grammar → structure', C.blueD, ['always valid JSON', "only Jim's skills", '1 to 6 steps']],
+                  [1000, 'Checks after → values', C.orangeD, ['angle must be a number you said', 'and within 0 to 180', 'otherwise: refuse, and say why']]];
+    cols.forEach(([x, t, col, items], j) => {
+      const a = po(lt, 19.4 + j * 1.2, 20.1 + j * 1.2);
+      card(x, 250, 800, 330, { alpha: a });
+      T(t, x + 40, 320, { size: 40, weight: 800, color: col, alpha: a });
+      items.forEach((s, i) => { const ai = po(lt, 20 + j * 1.2 + i * 0.4, 20.6 + j * 1.2 + i * 0.4); ctx.save(); ctx.globalAlpha *= ai; check(x + 56, 386 + i * 62, 12, C.green); ctx.restore(); T(s, x + 90, 398 + i * 62, { size: 32, weight: 500, color: C.sub, alpha: ai * a }); });
+    });
+    const aJ = po(lt, 23.0, 23.8);
+    card(320, 630, 1280, 150, { fill: C.greenL, stroke: null, alpha: aJ, r: 30 });
+    T('Jim replies:', 370, 690, { size: 28, weight: 700, color: C.green, alpha: aJ });
+    T('“servo angles are 0 to 180 degrees, not 270.”', 370, 745, { size: 40, weight: 700, alpha: aJ });
+    ctx.restore();
+  }
+  caption('Before each pick, tokens that would break the JSON shape are masked out.', win(lt, 1.2, 8.6));
+  caption('The grammar capped the angle at 180, so after "27" the "0" was forbidden.', win(lt, 11.0, 19.0));
+  caption('The fix: the grammar keeps the shape; Jim checks the values afterward.', win(lt, 20.0, 27));
+}
+
+// S10 wrap-up --------------------------------------------------------
+function s10(lt) {
+  header('WRAP-UP', 'What this means for Jim', lt);
+  const ideas = ['Tokens', 'Embeddings', 'Attention', '28 layers', 'Next token', 'KV cache', '4-bit', 'Grammar'];
+  let x = 120;
+  ideas.forEach((s, i) => { const w = chip((i + 1) + '  ' + s, x, 240, { size: 28, fill: i % 2 ? C.orangeL : C.blueL, alpha: po(lt, 0.4 + i * 0.12, 0.9 + i * 0.12), h: 52, pad: 16 }); x += w + 12; });
+  const cards = [['Fits on a 4 GB board', C.blueD, ['Qwen3-1.7B in 4-bit Q4_K_M', '1,056 MB file', '~1.5 GB peak RAM']],
+                 ['Accuracy over speed', C.orangeD, ['Q4_K_M: 60/62 correct', 'Q4_0: 54/62, ~5 s faster', 'prompt cached: reads only new tokens']],
+                 ['Honest refusals', C.green, ['grammar for shape', 'checks for values', '"not 270" beats a silent 27']]];
+  cards.forEach(([t, col, items], i) => {
+    const a = po(lt, 1.6 + i * 0.9, 2.4 + i * 0.9), cx = 120 + i * 580;
+    ctx.save(); ctx.globalAlpha *= a; ctx.translate(0, (1 - a) * 24);
+    card(cx, 340, 520, 440, {});
+    ctx.fillStyle = col; ctx.beginPath(); ctx.roundRect(cx + 40, 380, 60, 8, 4); ctx.fill();
+    T(t, cx + 40, 450, { size: 40, weight: 800, color: col });
+    items.forEach((s, j) => TW(s, cx + 40, 530 + j * 76, 450, { size: 32, color: C.sub }));
+    ctx.restore();
+  });
+  T('One token at a time, on four small cores: slow, but careful.', W / 2, 870, { size: 38, weight: 700, align: 'center', alpha: po(lt, 5.5, 6.3) });
+}
+
+// ---------- timeline ----------
+const SCENES = [
+  [0, 6, s0, 'Title'], [6, 15, s1, 'The job'], [21, 19, s2, 'Tokens'], [40, 15, s3, 'Embeddings'],
+  [55, 25, s4, 'Attention'], [80, 17, s5, 'Layers'], [97, 19, s6, 'Next token'], [116, 23, s7, 'KV cache'],
+  [139, 21, s8, 'Quantization'], [160, 27, s9, 'Grammar'], [187, 13, s10, 'Wrap-up']];
+const DURATION = 200;
+function chrome(t) {
+  if (t < 5.6) return;
+  const a = clamp((t - 5.6) / 0.6);
+  ctx.save(); ctx.globalAlpha = a;
+  const s = 'Jim · Qwen3-1.7B · UNO Q', w = tw(s, 28, 600) + 36;
+  chip(s, 1800 - w, 76, { size: 28, fill: 'rgba(255,255,255,0.75)', color: C.sub, weight: 600, h: 50 });
+  // progress bar with scene ticks
+  const x0 = 120, x1 = 1800, y = 1046;
+  ctx.fillStyle = 'rgba(14,26,51,0.10)'; ctx.beginPath(); ctx.roundRect(x0, y, x1 - x0, 6, 3); ctx.fill();
+  ctx.fillStyle = C.orange; ctx.beginPath(); ctx.roundRect(x0, y, (x1 - x0) * clamp(t / DURATION), 6, 3); ctx.fill();
+  for (const [s0] of SCENES) { if (!s0) continue; ctx.fillStyle = '#fff'; ctx.fillRect(x0 + (x1 - x0) * s0 / DURATION - 1.5, y - 1, 3, 8); }
+  ctx.restore();
+}
+function render(t) {
+  ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.globalAlpha = 1;
+  background(t);
+  for (const [s, d, f] of SCENES) {
+    if (t >= s && t < s + d) {
+      const lt = t - s, fin = s === 0 ? 1 : clamp(lt / 0.45), fout = s + d >= DURATION ? clamp((d - lt) / 1.2) : clamp((d - lt) / 0.45);
+      ctx.save(); ctx.globalAlpha = Math.min(fin, fout); f(lt, d); ctx.restore();
+    }
+  }
+  chrome(t);
+}
+window.render = render; window.DURATION = DURATION;
+if (!/render/.test(location.search)) {
+  const t0 = performance.now(); const loop = () => { render(((performance.now() - t0) / 1000) % DURATION); requestAnimationFrame(loop); }; loop();
+} else render(0);
+</script>
+</body>
+</html>

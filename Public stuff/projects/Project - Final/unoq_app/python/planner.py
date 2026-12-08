@@ -109,6 +109,12 @@ SKILLS = [s["properties"]["skill"]["const"]
 # declare_servo comes only from a rule ("the servo is on pin 9"): a servo can't be
 # detected electrically, so the user says where it is. Not in the LLM's grammar.
 SKILLS = SKILLS + ["declare_servo", "suggest_build"]   # suggest_build: rule-only too
+# Rule-only as well (never in the grammar, so the v5 prompt hash is unchanged), added after
+# the live session of Dec 8: what the user SAYS they have, the CAD/STL feedback, and
+# sensor facts (fixed text from a curated table, never from the model).
+SKILLS = SKILLS + ["update_inventory", "list_inventory", "cad_feedback", "say"]
+MAX_SAY = 600
+MAX_PARTS_PER_STEP = 20
 SERVO_PINS = range(2, 14)
 MAX_MOTOR_S = 30
 MAX_GOAL = 80
@@ -566,6 +572,26 @@ def validate(plan, forbidden_topics=()):
             if not goal:
                 raise PlanError("build_plan needs a goal")
             step["goal"] = goal[:MAX_GOAL]
+        elif skill == "update_inventory":
+            add, remove = [], []
+            for item in raw.get("add") or []:
+                name = str(item.get("name", "") if isinstance(item, dict) else item).strip()
+                if name and len(add) < MAX_PARTS_PER_STEP:
+                    add.append({"name": name[:MAX_NAME], "known": bool(isinstance(item, dict) and item.get("known"))})
+            for name in raw.get("remove") or []:
+                name = str(name).strip()
+                if name and len(remove) < MAX_PARTS_PER_STEP:
+                    remove.append(name[:MAX_NAME])
+            if not add and not remove:
+                raise PlanError("which parts? Say \"I have a battery pack and two TT motors\".")
+            step.update(add=add, remove=remove)
+        elif skill == "cad_feedback":
+            step["text"] = str(raw.get("text", "")).strip()[:300]
+        elif skill == "say":
+            text = str(raw.get("text", "")).strip()
+            if not text:
+                raise PlanError("say with no text")
+            step["text"] = text[:MAX_SAY]
         elif skill == "refuse":
             step["reason"] = str(raw.get("reason", "")).strip() or "I can't do that."
         # {part_web} sends a photo to a web service, so it is only allowed in
@@ -886,7 +912,8 @@ _SUGGEST = re.compile(
     r"\bwhat\s+(?:else\s+)?(?:can|could|should)\s+(?:i|we)\s+(?:\w+\s+)?(?:build|make)\b(?!\s+(?:a|an|the|my)\s)"
     r"|\bwhat\s+(?:else\s+)?(?:i|we)\s+(?:can|could)\s+(?:\w+\s+)?(?:build|make)\b"
     r"|\bwhat\s+can\s+(?:i|we)\s+do\s+with\s+(?:these|my|the|all|this)\b"
-    r"|\b(?:give\s+me|suggest)\s+(?:an?\s+|some\s+)?(?:idea|project|build)", re.I)
+    r"|\b(?:give\s+me|suggest)\s+(?:an?\s+|some\s+)?(?:idea|project|build)"
+    r"|^(?:can|could)\s+(?:i|we)\s+(?:now\s+)?(?:build|make)\s+(?:anything|something)\b", re.I)
 # "if I was to build a robot arm how would I ..." anywhere in a sentence.
 _BUILD_ANY = re.compile(
     r"\b(?:if\s+i\s+(?:was|were)\s+to|how\s+(?:do|would|can|could|should)\s+(?:i|we))\s+(?:build|make|wire)\s+"
@@ -971,7 +998,7 @@ def intent_plan(command, asked=False):
     m = _AND_SPLIT.search(command)
     if m and m.start() > 0:
         first, second = _intent_one(command[:m.start()], asked), intent_plan(command[m.end():])
-        if first and second:
+        if first and second and not first.get("rest") and not second.get("rest"):
             return {"steps": first["steps"] + second["steps"]}
     return _intent_one(command, asked)
 
@@ -990,6 +1017,16 @@ def _intent_one(command, asked=False):
     if m:
         return {"steps": [{"skill": "refuse", "reason":
                            f"My LED matrix is one color; I can't change it to {m.group('color')}."}]}
+    fact = sensor_fact(t)
+    if fact:
+        return {"steps": [{"skill": "say", "text": fact}]}
+    # "what do I have now / here / in my hand" is the part in hand; "what's in my inventory now" lists
+    if _INV_LIST.match(t) and not (re.match(r"^what\s+(?:\w+\s+)?(?:do|have)\s+i\b", t)
+                                   and re.search(r"\b(?:now|here|in\s+my\s+hand)\b", command, re.I)):
+        return {"steps": [{"skill": "list_inventory"}]}
+    inv = _inventory_intent(t, command)
+    if inv:
+        return inv
     if _ID_Q.match(t) or (_ID_CUE.search(t) and not _NOT_ID.search(t) and len(t.split()) <= 12):
         return {"steps": [{"skill": "send_message", "topic": "", "message": "That's {part}."}]}
     if _LIST.match(t):
@@ -1025,6 +1062,11 @@ def _intent_one(command, asked=False):
         if goal and not re.search(r",|;|\b(?:then|tell\s+me|send|show|type|write|wait)\b"
                                   r"|\band\s+(?:then\s+)?(?:\w+\s+)?(?:tell|send|show|let|turn|set|spin|run|move|clear|stop)\b", goal):
             return {"steps": [{"skill": "build_plan", "goal": goal}]}
+    m = _CAN_BUILD.match(t)
+    if m and not _TWO_THINGS.search(t):
+        return {"steps": [{"skill": "build_plan", "goal": m.group("goal").strip()}]}
+    if is_cad_feedback(t):
+        return {"steps": [{"skill": "cad_feedback", "text": " ".join(command.split())[:300]}]}
     if not _TWO_THINGS.search(t):
         sug = _SUGGEST.search(t)
         b = _BUILD_ANY.search(t)
@@ -1075,6 +1117,431 @@ def _intent_one(command, asked=False):
             if name and len(name.split()) <= 6 and not _QUESTION_OR_VERB.match(name):
                 return {"steps": [{"skill": "remember_part", "name": name}]}
     return None
+
+
+# --- found in the live session of Dec 8 (phone debug report + board log) ---------------
+# A: "the CAD files you generated ... redesign them ... use M3 screws" -> the LLM said
+#    "I don't know CAD" (38 s). jim does make the printed parts.
+# B: "I also have ... resistors capacitors wires batteries etc. what else can I build" ->
+#    the same answer as before ("you still need a battery pack"): nothing remembered it.
+# D: "If I attach an accelerometer ... will I be able to determine the car's y'all [yaw]
+#    pitch and roll" -> refused as trivia (36 s).
+
+# "can I build a robot now": a plan for that goal.
+_CAN_BUILD = re.compile(
+    r"^(?:so\s+|now\s+)?(?:can|could)\s+(?:i|we)\s+(?:now\s+|actually\s+|still\s+)?(?:build|make)\s+"
+    r"(?P<goal>(?:a|an|the|my|me\s+a)\s+(?!thing\b)[\w\s-]{2,75}?)"
+    r"(?:\s+(?:now|yet|then|already|with\s+(?:that|these|those|this|it|them|everything|all|what)\b.*))*$", re.I)
+
+# --- inventory from speech ------------------------------------------------------------
+# Canonical names, matched in this order (a span is used once: "motor driver" is never
+# also a "motor"). Each maps to a build_plans.KINDS kind, or to none (resistors): those
+# are listed but never fill a "need" (tests check the mapping).
+INVENTORY_PARTS = [
+    ("LEGO Double Motor", r"lego\s+double\s+motors?|double\s+motors?"),
+    ("LEGO motor", r"lego\s+(?:education\s+|spike\s+)?motors?"),
+    ("LEGO wheels", r"lego\s+(?:wheels?|tires?|tyres?)"),
+    ("LEGO Technic pieces", r"lego(?:\s+technic)?(?:\s+(?:pieces|parts|bricks|beams|pins))?|technic\s+(?:pieces|parts|beams|pins)"),
+    ("Maker Drive motor driver", r"(?:pmstk\s+)?maker\s*drive(?:\s+motor\s+drivers?)?"),
+    ("MX1508 motor driver", r"mx\s*-?\s*1508(?:\s+motor\s+drivers?)?"),
+    ("L298N motor driver", r"l\s*298\s*n?(?:\s+motor\s+drivers?)?"),
+    ("TB6612 motor driver", r"tb\s*6612\w*(?:\s+motor\s+drivers?)?"),
+    ("DRV8833 motor driver", r"drv\s*8833(?:\s+motor\s+drivers?)?"),
+    ("L293D motor driver", r"l\s*293\s*d?(?:\s+motor\s+drivers?)?"),
+    ("motor driver", r"motor\s+(?:drivers?|controllers?|shields?)|h[\s-]?bridges?(?:\s+(?:motor\s+)?(?:drivers?|boards?|modules?))?"),
+    ("stepper motor", r"stepper\s+motors?|steppers|28byj\S*|nema\s*\d+(?:\s+motors?)?"),
+    ("MG996R servo", r"mg\s*-?\s*996\s*r?(?:\s+servos?)?"),
+    ("MG90S servo", r"mg\s*-?\s*90\s*s?(?:\s+servos?)?"),
+    ("SG90 servo", r"sg\s*-?\s*90(?:\s+servos?)?|micro\s+servos?"),
+    ("servo", r"(?:hobby\s+)?servos?(?:\s+motors?)?"),
+    ("TT motor", r"tt\s+(?:gear\s+)?motors?|(?:yellow\s+)?gear\s*motors?"),
+    ("DC motor", r"(?:\d+\s*v(?:olts?)?\s+)?(?:dc\s+(?:gear\s+)?motors?|hobby\s+motors?|motors?\b)"),
+    ("LiPo battery", r"(?:\d\s*s\s+)?(?:lipos?\b(?:\s+batter(?:y|ies))?|li[\s-]po\s+batter(?:y|ies)|18650s?"
+                     r"|li(?:thium|[\s-]?ion)(?:[\s-]ion)?\s+batter(?:y|ies))"),
+    ("battery pack", r"(?:aa\s+|aaa\s+|9\s*v\s+)?batter(?:y|ies)(?:\s+(?:packs?|holders?|box(?:es)?))?|aa\s+holders?"),
+    ("breadboard", r"(?:mini\s+|solderless\s+)?bread\s*boards?"),
+    ("jumper wires", r"(?:jumper|dupont)\s+(?:wires?|cables?|leads?)|jumpers|wires?"),
+    ("resistors", r"resistors?"),
+    ("capacitors", r"capacitors?"),
+    ("LEDs", r"\bleds?\b|light[\s-]emitting\s+diodes?"),
+    ("HC-SR04 ultrasonic sensor", r"hc[\s-]?sr\s*-?\s*04|ultrasonic(?:\s+(?:distance\s+)?sensors?)?|distance\s+sensors?"),
+    ("MPU-6050 IMU", r"mpu[\s-]?6050s?|\bimus?\b"),
+    ("accelerometer", r"accelerometers?"),
+    ("gyroscope", r"gyro(?:scope)?s?\b"),
+    ("color sensor", r"colou?r\s+sensors?"),
+    ("encoders", r"(?:wheel\s+|motor\s+|rotary\s+)?encoders?"),
+    ("potentiometers", r"potentiometers?"),
+    ("push buttons", r"(?:push\s*)?buttons?"),
+    ("buzzer", r"buzzers?|piezos?"),
+    ("caster", r"(?:ball\s+)?casters?|castors?|skids?"),
+    ("wheels", r"wheels?|tires?|tyres?"),
+]
+_INV_RX = [(name, re.compile(r"\b(?:" + rx + r")", re.I)) for name, rx in INVENTORY_PARTS]
+_COUNTABLE = {"TT motor", "DC motor", "servo", "SG90 servo", "MG90S servo", "MG996R servo", "LEGO motor",
+              "stepper motor", "wheels", "LEGO wheels"}
+_COUNT_WORDS = {"one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7, "eight": 8, "nine": 9,
+                "ten": 10, "twelve": 12, "pair of": 2, "couple of": 2, "few": 2, "several": 2}
+# A count in front of a part, with any size or color words between: "two 12V motors", "a pair of servos".
+# The whole phrase belongs to the part, so the number is never left over as a "part" of its own.
+_COUNT_PREFIX = re.compile(
+    r"\b(?:an?\s+)?(\d{1,3}|one|two|three|four|five|six|seven|eight|nine|ten|twelve|pair\s+of|couple\s+of|few|several)\s+"
+    r"(?:(?:\d+(?:\.\d+)?\s*(?:v|volts?|mm|s)|small|big|large|little|tiny|yellow|black|red|blue|more|extra|spare|new"
+    r"|old|plastic|metal|aa|aaa|of\s+(?:the|those|these|my))\s+)*$", re.I)
+_INV_FILLER = set("""a an the my some any bunch lot lots of few couple pair assorted various random extra spare more other
+also too as well now in addition to and plus with like stuff things kind kinds sort sorts types type different
+yes yeah so um uh just even all etc etcetera electronic misc miscellaneous i we have got that which bits or
+another new old for""".split())
+# Words that never belong to a part name: a leftover chunk with one of them is dropped, not stored.
+_NOT_PART = re.compile(r"\b(?:what|how|why|can|could|would|will|you|me|it|them|tell|send|show|type|write|display"
+                       r"|please|topic|matrix|message|far|fast|much|many|is|are|be|do|does|did)\b")
+# "I have / I also have / I've got / I now have <parts>". Never "I have a question", "I have to go".
+_HAVE = re.compile(
+    r"^(?:(?:yes|yeah|yep|ok(?:ay)?|so|well|and|also|plus|oh|actually|now|um+|uh+|good\s+news)[\s,]+)*"
+    r"(?:(?:i|we)(?:'ve|\s+have)\s+(?:also\s+|now\s+|just\s+)*got|(?:i|we)\s+(?:also\s+|now\s+|still\s+|just\s+|actually\s+)*"
+    r"(?:have|own|bought|found|got|picked\s+up))\s+(?:also\s+|now\s+)?"
+    r"(?!to\b|been\b|no\b|not\b|nothing\b|done\b|seen\b|(?:an?\s+|one\s+more\s+|another\s+|some\s+)?"
+    r"(?:question|idea|problem|issue|doubt|request|suggestion|minute|second|moment|feeling|thought|clue|meeting|class)s?\b)"
+    r"(?P<list>.+)$", re.I)
+_REMOVE = re.compile(
+    r"^(?:i\s+(?:don't|do\s+not)\s+have\s+(?:a|an|any|the|my|those|these)\s+(?P<a>.+?)\s+(?:anymore|any\s+more)"
+    r"|i\s+no\s+longer\s+have\s+(?P<b>.+)"
+    r"|i\s+(?:lost|used\s+up|broke)\s+(?:my\s+|the\s+|a\s+|an\s+)?(?P<d>.+)"
+    r"|(?:remove|delete|take|clear)\s+(?P<c>.+?)\s+(?:from|off|out\s+of)\s+(?:my\s+|the\s+)?(?:inventory|parts(?:\s+list)?|list)"
+    r"|remove\s+(?P<e>.+)"
+    r"|(?:clear|empty|reset|wipe)\s+(?:my\s+|the\s+)?(?P<all>inventory|parts\s+list))$", re.I)
+_EVERYTHING = re.compile(r"^(?:everything|all|all\s+of\s+(?:it|them)|all\s+(?:my|the)\s+parts|every\s+part|inventory|parts\s+list)$", re.I)
+_HAVE_MID = re.compile(r"\b(?:i|we)(?:'ve|\s+have)?\s+(?:also\s+|now\s+|just\s+)*(?:have|got)\s+(?:also\s+|now\s+)?"
+                       r"(?!to\b|been\b|no\b|not\b)(?P<list>.+)$", re.I)
+# What may come before "I have ..." ("what can I build I have a battery"): answers that use the inventory.
+_ANSWERS_AFTER_PARTS = ("suggest_build", "build_plan", "list_inventory", "say")
+_INV_LIST = re.compile(
+    r"^(?:what\s+(?:parts\s+|stuff\s+|things\s+)?(?:do\s+i|have\s+i)\s+(?:got|have)"
+    r"(?:\s+(?:so\s+far|in\s+total|altogether|in\s+my\s+inventory|to\s+build\s+with))?"
+    r"|what\s+(?:parts\s+)?i\s+have|what(?:'s|\s+is)\s+(?:in\s+)?my\s+inventory"
+    r"|(?:list|read|tell\s+me|show\s+me)\s+(?:my|the)\s+(?:inventory|parts(?:\s+list)?)"
+    r"|what\s+parts\s+do\s+i\s+have\s+.+)$", re.I)
+_Q_START = re.compile(r"\b(?:what|which|how|can|could|should|would|will|do|does|is|are)\s+(?:else\s+)?"
+                      r"(?:can\s+|could\s+|should\s+|do\s+|would\s+|far\s+|fast\s+|much\s+|many\s+|long\s+)?"
+                      r"(?:i|we|you|it|this|that|they)\b", re.I)
+# A request after the parts list ("I have a breadboard. Send "ok" to topic fred"): never part names.
+_ACTION_START = re.compile(
+    r"\b(?:(?:can|could|would|will)\s+you|send|show|type|write|display|print|put|turn|set(?!\s+of\b)|spin|run|blink"
+    r"|move|(?<!maker )drive|point|wave|tell|clear|reset|stop|start|flash|beep|let\s+me\s+know)\b", re.I)
+
+
+def parse_parts(text):
+    """Speech -> [{"name", "known"}]: canonical names the planner knows ("batteries" ->
+    "battery pack", "wires" -> "jumper wires"), counts kept ("two 12V motors" -> "2 DC motors"),
+    and leftover words as free text ("small electronics", known False). Numbers, units and
+    request words are never parts."""
+    text = " " + " ".join((text or "").lower().replace("’", "'").split()) + " "
+    found, taken = [], []
+    for name, rx in _INV_RX:
+        for m in rx.finditer(text):
+            if any(m.start() < e and s_ < m.end() for s_, e in taken):
+                continue
+            start, n = m.start(), 1
+            c = _COUNT_PREFIX.search(text[:m.start()])
+            if c and not any(c.start() < e and s_ < m.start() for s_, e in taken):
+                word = " ".join(c.group(1).split())
+                n = int(word) if word.isdigit() else _COUNT_WORDS.get(word, 1)
+                start = c.start()
+            taken.append((start, m.end()))
+            label = name
+            if n > 1 and name in _COUNTABLE:
+                label = f"{min(n, 20)} {name}" + ("" if name.endswith("s") else "s")
+            found.append((start, {"name": label, "known": True}))
+    rest = text
+    for s_, e in sorted(taken, reverse=True):
+        rest = rest[:s_] + " | " + rest[e:]
+    for chunk in re.split(r"\||,|;|\.|\band\b|\bplus\b|\bin\s+addition\s+to\b", rest):
+        if _NOT_PART.search(chunk):
+            continue
+        words = [w for w in re.findall(r"[a-z0-9][a-z0-9'-]*", chunk) if w not in _INV_FILLER
+                 and w not in _NUMBERS and w not in _COUNT_WORDS and not re.fullmatch(r"\d+(?:\.\d+)?[a-z]{0,5}", w)]
+        name = " ".join(words)
+        if words and len(words) <= 4 and len(name) <= MAX_NAME:
+            found.append((text.find(chunk), {"name": name, "known": False}))
+    out, seen = [], set()
+    for _, item in sorted(found, key=lambda f: f[0]):
+        if item["name"] not in seen:
+            seen.add(item["name"])
+            out.append(item)
+    return out
+
+
+def _original(command, lowered):
+    """The words of `lowered` (from _core) as the user wrote them (case and quotes kept)."""
+    words = lowered.split()
+    if not words:
+        return lowered
+    m = re.search(r"\s+".join(re.escape(w) for w in words), command.replace("’", "'"), re.I)
+    return m.group(0) if m else lowered
+
+
+def _with_parts(rest, parts):
+    """ "can you turn it to 90" after "I have a servo" -> "can you turn the servo to 90"."""
+    names = [p["name"] for p in parts if p["known"]]
+    if not names or any(rx.search(rest) for n, rx in _INV_RX if n != "jumper wires"):   # "wire them": a verb
+        return rest
+    if len(names) > 1:
+        # Several parts: only substitute when the verb says which one ("turn it to 90" -> servo).
+        want = (r"servo" if re.search(r"\b(?:turn|angle|degrees?|point|wave)\b", rest, re.I) else
+                r"motor" if re.search(r"\b(?:spin|run|drive|rotate)\b", rest, re.I) else None)
+        names = [n for n in names if want and re.search(want, n, re.I)]
+        if len(names) != 1:
+            return rest
+    name = re.sub(r"^\d+\s+", "", names[0])
+    return re.sub(r"\b(?:it|them|they|those|these)\b", "the " + name, rest, count=1, flags=re.I)
+
+
+def _inventory_intent(t, command=""):
+    """ "I also have resistors, wires and batteries ... what else can I build": update the
+    inventory, then answer the question (with the new inventory). None if it isn't one.
+
+    A request after the parts ("I have a battery now, show a heart") is never read as part
+    names: the parts are recorded and the request is planned as usual. If no intent covers
+    it, the plan carries it as "rest" and main.make_plan plans that text (rules, cache, LLM)."""
+    m = _REMOVE.match(t)
+    if m:
+        what = next(g for g in m.groups() if g)
+        if m.group("all") or _EVERYTHING.match(what.strip()):
+            return {"steps": [{"skill": "update_inventory", "add": [], "remove": ["*"]}]}
+        parts = [p["name"] for p in parse_parts(what) if p["known"]]
+        if parts or m.group("c"):
+            return {"steps": [{"skill": "update_inventory", "add": [],
+                               "remove": parts or [re.sub(r"^(?:the|my|a|an|some)\s+", "", what.strip())]}]}
+        return None
+    m = _HAVE.match(t)
+    first = None                         # "what can I build I have a battery": the question came first
+    if not m:
+        m = _HAVE_MID.search(t)
+        if not m or m.start() == 0:
+            return None
+        first = _intent_one(t[:m.start()].strip(" ,.;"))
+        if not first or first.get("rest") or any(s["skill"] not in _ANSWERS_AFTER_PARTS for s in first["steps"]):
+            return None
+    listed, rest = m.group("list"), ""
+    cuts = [x.start() for x in (_Q_START.search(listed), _ACTION_START.search(listed)) if x]
+    if cuts:
+        listed, rest = listed[:min(cuts)], listed[min(cuts):]
+        rest = re.sub(r"^(?:(?:and|then|also|so|please|now)\s+)+", "", rest.strip(" ,.;?")).strip()
+    if re.search(r"\b(?:dead|broken|flat|empty|doesn't\s+work|don't\s+work|not\s+working|burn(?:ed|t)\s+out|fried)\b", listed):
+        return None                      # "I have a battery but it's dead": not a part to count; the LLM's
+    if re.search(r"\b(?:on|in|to|into)\s+(?:pin|port|d)\s*\d|\b(?:connected|plugged|wired|hooked)\b", listed):
+        return None                      # "I have a servo on pin 9": wiring, not inventory
+    listed = re.split(r"\b(?:but|that|which|because|though|although|so)\b", listed)[0]
+    parts = parse_parts(listed)
+    if not any(p["known"] for p in parts):
+        return None                      # "I have a cat": not parts jim knows; the LLM decides
+    steps = [{"skill": "update_inventory", "add": parts, "remove": []}]
+    if first:
+        return {"steps": steps + first["steps"]}
+    if not rest:
+        return {"steps": steps}
+    said = _with_parts(rest, parts)
+    then = _intent_one(said)
+    if then is None:                     # "I have an accelerometer, can it measure yaw?"
+        fact = sensor_fact(f"{rest} {listed}")
+        then = {"steps": [{"skill": "say", "text": fact}]} if fact else None
+    if then and not then.get("rest") and not any(s["skill"] in ("refuse", "update_inventory") for s in then["steps"]):
+        return {"steps": steps + then["steps"]}
+    return {"steps": steps, "rest": _with_parts(_original(command, rest), parts) if command else said}
+
+
+# --- CAD / STL feedback -----------------------------------------------------------------
+_CAD_WORDS = re.compile(
+    r"\b(?:cad|stls?|3d[\s-]*(?:files?|prints?|printed\s+(?:parts?|pieces?)|models?|parts?|designs?)"
+    r"|printed\s+(?:parts?|pieces?|files?|mounts?)|print\s+files|(?:motor|servo|tt|printed)\s+mounts?"
+    r"|the\s+mounts?|chassis(?:\s+plate)?|(?:the|that|this|base)\s+plate|horn\s+adapter"
+    r"|parts?\s+(?:you|that\s+you)\s+(?:made|generated|designed|printed))\b", re.I)
+_CAD_ASK = re.compile(
+    r"\b(?:re-?design|re-?do|re-?make|resize|bigger|smaller|larger|sizes?|sized|sizing|measurements?|dimensions?"
+    r"|standard|metric|screws?|bolts?|nuts?|m[2-5]|detail(?:ed|s)?|tight|loose|fit|holes?|change|update|fix"
+    r"|improve|wrong|better|thick(?:er)?|thin(?:ner)?|wider|longer|shorter|tolerances?|accurate|precise"
+    r"|too\s+(?:big|small|large|tight|loose|thin|thick))\b", re.I)
+_CAD_TWEAK = re.compile(
+    r"\b(?:pins?|holes?|pegs?|axles?)\b[^.,;]{0,25}?\b(?:too\s+tight|tight|too\s+small|(?:won't|don't|doesn't)\s+"
+    r"(?:fit|go\s+in)|hard\s+to\s+push|loose|too\s+big|fall\w*\s+out|wobbl\w*)\b"
+    r"|(?<![\d.])\d{1,3}\s*(?:x|by)\s*\d{1,3}\s*(?:holes?\s+)?(?:plate|holes|base|grid|chassis)\b"
+    r"|\b(?:plate|base|grid|chassis)\s+(?:of\s+|that'?s\s+|that\s+is\s+)?\d{1,3}\s*(?:x|by)\s*\d{1,3}\b"
+    r"|\b(?:holes?|bolts?|screws?|mounting)\b[^.;]{0,30}?\d+(?:\.\d+)?\s*mm\s+apart", re.I)
+
+
+def is_cad_feedback(t):
+    """A remark or request about the printed parts. Not "print hello", "show a heart"."""
+    if re.match(r"^(?:type|write|show|display|put|print|scroll|spell|send)\b", t) and not _CAD_WORDS.search(t):
+        return False
+    if re.match(r"^(?:this|it|that)(?:'s|\s+is|\s+was)\b|^i'?m\s+(?:holding|showing)|^i\s+am\s+(?:holding|showing)"
+                r"|^(?:i|we)(?:'ve|\s+have|\s+got|\s+own)\b", t):
+        return False                 # "this is a 3D printed part with holes": teaching; "I have a 10 by 6 plate"
+    return bool((_CAD_WORDS.search(t) and _CAD_ASK.search(t)) or _CAD_TWEAK.search(t))
+
+
+# --- sensor facts -------------------------------------------------------------------------
+# A small curated table, no model and no web: "can an accelerometer tell yaw?". Anything
+# it doesn't cover (another sensor, another quantity) is left to the LLM, as before.
+# "yes" and "no" give each quantity its own clause (subject included); quantities that
+# share a clause are answered together ("Pitch and roll, yes: ...").
+_TIP_IMU = "An MPU-6050 has an accelerometer and a gyro: plug it into my Qwiic port and ask \"what is your yaw?\""
+_ACC_TILT = "an accelerometer reads them from gravity while the car is still, but gets noisy while it moves"
+_ACC_NO_TURN = "turning flat doesn't change gravity, so you need a gyroscope (it drifts) or a magnetometer"
+_DRIFT = "adding up acceleration drifts off within seconds; wheel encoders do it better"
+_GYRO_ANGLE = "a gyroscope measures how fast it turns, and adding that up gives the angle, which slowly drifts"
+SENSOR_FACTS = {
+    "accelerometer": {
+        "name": "an accelerometer",
+        "yes": {"pitch": _ACC_TILT, "roll": _ACC_TILT, "tilt": _ACC_TILT,
+                "acceleration": "an accelerometer measures it directly, so a bump or crash shows up as a sudden spike"},
+        "no": {"yaw": _ACC_NO_TURN, "heading": _ACC_NO_TURN, "rotation": _ACC_NO_TURN, "speed": _DRIFT,
+               "distance": _DRIFT},
+        "general": "An accelerometer measures acceleration, including gravity, so when it's still it tells "
+                   "pitch and roll, but not yaw.",
+        "tip": _TIP_IMU},
+    "gyroscope": {
+        "name": "a gyroscope",
+        "yes": {"rotation": "a gyroscope measures how fast it turns",
+                "yaw": _GYRO_ANGLE, "pitch": _GYRO_ANGLE, "roll": _GYRO_ANGLE, "tilt": _GYRO_ANGLE},
+        "no": {"heading": "a gyro only knows how far it turned from where it started, not where north is; "
+                          "add a magnetometer for a true heading",
+               "speed": "it only senses turning, not moving in a line",
+               "distance": "it only senses turning, not moving in a line"},
+        "general": "A gyroscope measures how fast it is turning; adding that up gives yaw, which drifts over time.",
+        "tip": "I read the gyro in an MPU-6050: plug it into my Qwiic port and ask \"what is your yaw?\""},
+    "magnetometer": {
+        "name": "a magnetometer",
+        "yes": {k: "a magnetometer finds magnetic north, but motors, magnets and steel nearby throw it off"
+                for k in ("heading", "yaw")},
+        "no": dict({k: "it only senses the magnetic field; use an accelerometer for tilt" for k in ("pitch", "roll", "tilt")},
+                   **{k: "it only senses the magnetic field" for k in ("speed", "distance")}),
+        "general": "A magnetometer (compass) tells which way it is facing from magnetic north; motors and steel "
+                   "nearby throw it off.",
+        "tip": ""},
+    "imu": {
+        "name": "an MPU-6050",
+        "yes": dict({k: "its accelerometer reads them from gravity while it's still" for k in ("pitch", "roll", "tilt")},
+                    rotation="its gyro measures how fast it turns",
+                    yaw="its gyro adds up turning into a yaw angle from where it started, which drifts over time",
+                    acceleration="its accelerometer measures it directly"),
+        "no": dict({k: _DRIFT for k in ("speed", "distance")},
+                   heading="it has no compass, so it doesn't know where north is; add a magnetometer for a true heading"),
+        "general": "An MPU-6050 has an accelerometer (pitch and roll) and a gyro (turning rate; yaw drifts).",
+        "tip": "I support the MPU-6050: plug it into my Qwiic port and ask \"what is your yaw?\""},
+    "ultrasonic": {
+        "name": "an ultrasonic sensor (HC-SR04)",
+        "yes": {"distance": "an HC-SR04 times an echo to the nearest thing in front of it, from about 2 cm to 4 m"},
+        "no": {k: "it only measures distance to what's in front of it"
+               for k in ("speed", "yaw", "pitch", "roll", "heading", "color")},
+        "general": "An HC-SR04 ultrasonic sensor measures distance, about 2 cm to 4 m, by timing an echo.",
+        "tip": ""},
+    "color": {
+        "name": "a color sensor",
+        "yes": {"color": "a color sensor reads the color of a surface close in front of it"},
+        "no": {k: "it only reads color and brightness up close"
+               for k in ("distance", "yaw", "pitch", "roll", "heading", "speed")},
+        "general": "A color sensor reads the color and brightness of a surface just in front of it.",
+        "tip": ""},
+    "encoder": {
+        "name": "a wheel encoder",
+        "yes": {k: "an encoder counts wheel turns, so with the wheel size you get distance and speed (wheel slip adds error)"
+                for k in ("distance", "speed")} | {"rotation": "an encoder counts how far the wheel turns"},
+        "no": dict({k: "it only counts wheel turns; comparing the left and right wheels estimates turning, but that drifts"
+                    for k in ("heading", "yaw")}, **{k: "it only counts wheel turns" for k in ("pitch", "roll")}),
+        "general": "A wheel encoder counts wheel turns: with the wheel size that's distance and speed.",
+        "tip": ""},
+}
+_SENSOR_WORDS = [("imu", r"\bimus?\b|mpu[\s-]?6050|inertial\s+measurement"),
+                 ("accelerometer", r"\baccelerometers?\b|\baccel\b"),
+                 ("gyroscope", r"\bgyro(?:scope)?s?\b"),
+                 ("magnetometer", r"\bmagnetometers?\b|\bcompass(?:\s+sensor|\s+module)?\b"),
+                 ("ultrasonic", r"\bultrasonic\b|hc[\s-]?sr\s*-?\s*04|\bsonar\b|\bdistance\s+sensors?\b"),
+                 ("color", r"\bcolou?r\s+sensors?\b"),
+                 ("encoder", r"\b(?:wheel\s+|motor\s+|rotary\s+)?encoders?\b")]
+_QUANTITY_WORDS = [("yaw", r"\byaw\b"), ("pitch", r"\bpitch\b"), ("roll", r"\broll\b"),
+                   ("tilt", r"\btilt(?:ed|ing)?\b|\bangle\s+of\s+the\b|\bslope\b"),
+                   ("heading", r"\bheading\b|\bdirection\b|\bwhich\s+way\b|\bnorth\b|\bfacing\b"),
+                   ("rotation", r"\brotation\b|\bturn(?:ing)?\s+rate\b|\bhow\s+fast\s+it(?:'s|\s+is)?\s+turn"),
+                   ("speed", r"\bspeed\b|\bvelocity\b|\bhow\s+fast\b"),
+                   ("distance", r"\bdistance\b|\bhow\s+far\b"),
+                   ("acceleration", r"\bacceleration\b|\bbumps?\b|\bcrash(?:es|ed)?\b"),
+                   ("color", r"\bcolou?rs?\b")]
+_Q_LABEL = {"yaw": "yaw", "pitch": "pitch", "roll": "roll", "tilt": "tilt", "heading": "the direction it's facing",
+            "rotation": "how fast it turns", "speed": "speed", "distance": "distance", "acceleration": "acceleration",
+            "color": "color"}
+# A question, not a statement ("I can't read yaw: no IMU is connected" is jim's own error text):
+# it starts like one, or asks "if / whether / able to" somewhere.
+_ASK_CAN = re.compile(r"^(?:so\s+|and\s+|but\s+)?(?:can|could|will|would|should|does|do|is|are|if|what|how|which|whether)\b"
+                      r"|\b(?:if|whether)\s+(?:i|we|you|an?|the|my|it)\b|\bable\s+to\b|\bpossible\b", re.I)
+_ASK_VERB = re.compile(r"\b(?:measure|determine|tell|detect|sense|know|find|get|work\s+out|figure\s+out|calculate|"
+                       r"compute|give|read|track|estimate|see|use|used|good\s+for)\b", re.I)
+# Not a question about a sensor: a build request ("how would I build a car that uses the gyro")
+# or asking jim to read its own value ("can you tell me your yaw", "... right now").
+_NOT_FACT = re.compile(r"\b(?:build|make|design|wire|robot\s+that|car\s+that|your|right\s+now)\b"
+                       r"|^(?:can|could|would|will)\s+you\b|\b(?:can|could|would|will)\s+you\s+(?:read|tell|use|show|give|get|measure)\b",
+                       re.I)
+
+
+def _speech_fixes(t):
+    """Speech-to-text slips seen on the phone: "y'all" for yaw (Dec 8 session)."""
+    return re.sub(r"\by'?\s?all\b|\byah\b(?=\s+(?:pitch|and|or|roll))", "yaw", t, flags=re.I)
+
+
+def _join_words(items):
+    items = list(items)
+    return items[0] if len(items) == 1 else ", ".join(items[:-1]) + " and " + items[-1]
+
+
+def _cap1(s):
+    return s[:1].upper() + s[1:]
+
+
+def sensor_fact(t):
+    """ "Can an accelerometer measure yaw?" -> a short answer from SENSOR_FACTS, or None.
+    At most two sentences, plus one about what jim can do where it fits. Only questions about
+    a sensor: "what is your yaw" and "can you tell me your yaw" (asking jim to read it), build
+    requests, and anything with a second instruction are left alone."""
+    t = _speech_fixes(t)
+    if re.match(r"^(?:show|type|write|display|send|read|print|reset|zero|put|run|spin|turn|set|plug|wire|connect)\b", t):
+        return None
+    if re.search(r"\b(?:show|type|write|display|send|wait|run|spin|matrix|topic|message|then)\b", t) or _NOT_FACT.search(t):
+        return None
+    sensors = [k for k, rx in _SENSOR_WORDS if re.search(rx, t, re.I)]
+    if "accelerometer" in sensors and "gyroscope" in sensors:
+        sensors = ["imu"]
+    if "imu" in sensors:
+        sensors = ["imu"]
+    if len(sensors) != 1:
+        return None
+    facts = SENSOR_FACTS[sensors[0]]
+    asked = [k for k, rx in _QUANTITY_WORDS if re.search(rx, t, re.I)]
+    if sensors[0] == "color":
+        asked = [k for k in asked if k != "color"] or (["color"] if re.search(r"\bcolou?rs?\b.*\bcolou?rs?\b", t) else [])
+    if not asked:
+        if re.search(r"\bwhat\s+(?:does|do|can|will|would)\s+(?:an?\s+|the\s+|my\s+)?[\w\s-]{0,25}?\s*"
+                     r"(?:measure|do|tell|sense|detect)\b", t):
+            return (facts["general"] + (" " + facts["tip"] if facts["tip"] else "")).strip()
+        return None
+    if not (_ASK_CAN.search(t) and _ASK_VERB.search(t)) or "can't" in t or "cannot" in t:
+        return None
+    if any(k not in facts["yes"] and k not in facts["no"] for k in asked):
+        return None                         # a quantity the table doesn't cover: the LLM's
+    yes = [k for k in asked if k in facts["yes"]]
+    no = [k for k in asked if k in facts["no"]]
+    out = []
+    if yes:
+        groups = {}
+        for k in yes:
+            groups.setdefault(facts["yes"][k], []).append(k)
+        what = _join_words(_Q_LABEL[k] for k in yes)
+        out.append(f"{_cap1(what)}, yes: {'; '.join(groups)}.")
+    if no:
+        reasons = list(dict.fromkeys(facts["no"][k] for k in no))
+        what = _join_words(_Q_LABEL[k] for k in no)
+        lead = f"{_cap1(what)}, no" if yes else f"No, {facts['name']} can't tell {what}"
+        out.append(f"{lead}: {'; '.join(reasons)}.")
+    if facts["tip"] and (sensors[0] in ("imu", "gyroscope") or any(k in ("yaw", "heading", "rotation") for k in asked)):
+        out.append(facts["tip"])
+    return " ".join(out)
 
 
 # --- plan cache ----------------------------------------------------------------

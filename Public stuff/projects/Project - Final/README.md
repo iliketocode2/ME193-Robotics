@@ -74,6 +74,32 @@ Design decisions, each from a measurement:
 - **The safety path doesn't depend on the model.** `/stop` cancels the running plan (even
   mid-LLM-call), drops the queue, and blanks the matrix from the MQTT thread.
 
+**Found in a live session (Dec 8).** A voice session the night before the demo turned up four
+gaps. Each one is now an instant rule-only intent, so the v5 prompt and grammar (hash `3d137cd717`)
+are unchanged:
+
+- **CAD feedback.** "The CAD files you generated don't use standard measurements, use M3 screws"
+  got "I don't know CAD" after 38 s. jim now says what the printed parts are (LEGO Technic 8 mm
+  grid, 4.8 mm pin holes, M3 x 30 bolts for TT motors, 3.4 mm M3 holes on the MG996R mount) and
+  what it can change. "The pins are too tight", "make the plate 10 by 6" and "my motor's holes
+  are 18 mm apart" re-size the last plan's parts and send them to the Build tab.
+- **Spoken inventory.** "I also have resistors, wires, batteries ... what else can I build?"
+  still answered "you still need a battery pack". Now "I have / I've got / I now have ..." adds
+  parts to `data/inventory.json` on the board, using names the planner knows ("batteries" becomes
+  battery pack, "wires" becomes jumper wires), and then answers the question. "I don't have X
+  anymore", "remove X", "forget X" and "what do I have" work too. `/status` shows the count. Words jim
+  doesn't know are listed but never count as a part you have. A request after the parts ("I have a
+  battery now, show a heart") is planned on its own, never stored as a part.
+- **Driver-aware wiring.** The phone had been taught a "PMSTK maker Drive motor driver", yet the
+  plan wired an L298N. A Cytron Maker Drive now gets its own wiring: M1A/M1B and M2A/M2B on PWM
+  pins, 2.5-9.5 V on VB+, and a note never to wire its 5VO output to jim. The source is Cytron's
+  MAKER-DRIVE datasheet, Rev 1.0. A driver you name out loud beats one taught earlier, an MX1508
+  gets generic two-input wiring with a "check your board's labels" row, and L298N stays the default.
+- **Sensor facts.** "Will an accelerometer tell the car's yaw ['y'all'], pitch and roll?" was
+  refused as trivia. A small fixed table now answers it for the accelerometer, gyroscope,
+  magnetometer, MPU-6050, HC-SR04, color sensor and encoder. Any other sensor or quantity still
+  goes to the model.
+
 ## Phone camera and web lookup
 
 The part recognition moved from a USB webcam on the board to the iPhone that

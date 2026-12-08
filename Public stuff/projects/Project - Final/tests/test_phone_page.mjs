@@ -1236,6 +1236,16 @@ await ok("stats: old log records (no ts / planner_kind / llm) parse, and the pla
   assert.equal(SX.parseLog(JSON.stringify({ command: "json text", planner: "intent (instant)" })).kind, "intent", "JSON text works too");
   for (const junk of [null, 5, "not json", {}, { command: 3 }]) assert.equal(SX.parseLog(junk), null);
 });
+await ok("stats: Jim's real /log (prompt_tokens = new tokens only, cached separate) counts the cache in the prompt", () => {
+  // Exactly what the board sent on Dec 8 for "show me something happy on the matrix please".
+  const e = SX.parseLog({ ts: 1796709524.737, command: "show me something happy on the matrix please", planner: "llm:Qwen3-1.7B-Q4_K_M",
+    planner_kind: "llm", refused: false, skills: ["show_icon"], plan: [{ skill: "show_icon", icon: "smile" }], total_ms: 16881,
+    llm: { prompt_tokens: 17, cached_tokens: 1315, gen_tokens: 19, prompt_ms: 7131.4, gen_ms: 9687.8, gen_tok_s: 1.86 } });
+  assert.equal(e.llm.promptTokens, 1332); assert.equal(e.llm.cachedTokens, 1315);
+  // the page's own convention (prompt already includes the cache) is left alone
+  const d = SX.parseLog({ command: "x", planner_kind: "llm", llm: { prompt_tokens: 790, cached_tokens: 742, gen_tokens: 20 } });
+  assert.equal(d.llm.promptTokens, 790);
+});
 await ok("stats: new log records carry kind, refusal, skills and the model's numbers; extra fields are ignored", () => {
   const e = SX.parseLog({ ts: 1765190100, command: "scroll hi", planner: "Qwen3-1.7B", planner_kind: "llm", refused: false, skills: ["scroll_text"],
     plan: [{ skill: "scroll_text", text: "hi" }], plan_ms: 7400, ok: true, total_ms: 8000, future_field: { x: 1 },
@@ -1264,7 +1274,8 @@ await ok("stats: aggregation -- medians, percentages, the kind mix, latency spli
   assert.deepEqual(a.mix.map((m) => [m.kind, m.n]), [["llm", 3], ["rule", 1], ["intent", 1], ["cache", 1], ["fallback", 0], ["refused", 0]]);
   assert.deepEqual(a.latency.map((c) => [c.instant, c.promptMs, c.genMs, c.ms]),
     [[true, null, null, 1], [true, null, null, 0], [true, null, null, 2], [false, 2000, 6000, 8000], [false, 1000, 3000, 4000], [false, null, null, 12000]]);
-  assert.equal(a.tokens[0].cached, 800, "cached never more than the prompt");
+  // 800 read + 900 cached (Jim's board convention): the prompt is the sum, and cached never exceeds it
+  assert.deepEqual([a.tokens[0].prompt, a.tokens[0].cached], [1700, 900], "cache counted inside the prompt");
   assert.equal(a.speed.length, 2);
   assert.equal(SX.median([3, 1, 2]), 2); assert.equal(SX.median([4, 1, 2, 3]), 2.5); assert.equal(SX.median([]), null);
   assert.equal(SX.aggregate([]).instantPct, null);

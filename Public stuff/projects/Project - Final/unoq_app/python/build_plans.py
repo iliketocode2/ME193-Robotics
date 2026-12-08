@@ -39,7 +39,7 @@ KINDS = [
     ("lego_sensor", "LEGO sensor", r"lego.*sensor"),
     ("lego_piece", "LEGO Technic pieces", r"lego|technic|duplo"),
     ("stepper_driver", "stepper driver", r"a4988|drv8825|uln2003|tmc2\d\d\d|stepper.*driver"),
-    ("motor_driver", "motor driver", r"driver|l298|tb6612|drv8833|l293|h[\s-]?bridge|motor\s*shield"),
+    ("motor_driver", "motor driver", r"driver|l298|tb6612|drv8833|l293|h[\s-]?bridge|motor\s*shield|maker[\s-]*drive|mx\s*-?1508"),
     ("servo", "servo", r"servo|sg[\s-]?90|mg[\s-]?90|mg[\s-]?996"),
     ("stepper", "stepper motor", r"stepper|nema|28byj"),
     ("dc_motor", "DC motor", r"\bdc\b|\btt\b|gear\s*motor|gearmotor|\bn20\b|hobby\s*motor|\bmotors?\b"),
@@ -84,6 +84,7 @@ class Inventory:
 
     def __init__(self, inventory, hardware):
         self.count, self.names = {}, {}
+        self.all_names = {}          # kind -> every name the user has for it (driver_model looks at all of them)
         self.connected = set()
         for raw in inventory or []:
             if not isinstance(raw, str) or not raw.strip():
@@ -93,6 +94,7 @@ class Inventory:
                 continue
             self.count[kind] = self.count.get(kind, 0) + _count(raw)
             self.names.setdefault(kind, raw.strip())
+            self.all_names.setdefault(kind, []).append(raw.strip())
         hw = hardware if isinstance(hardware, dict) else {}
         ready = {n for n, v in hw.items() if isinstance(v, dict) and v.get("ready")}
         kinds = {n: (v.get("kind") if isinstance(v, dict) else None) for n, v in hw.items()}
@@ -118,11 +120,25 @@ class Inventory:
         return next(label for k, label, _ in KINDS if k == kind)
 
     def driver_model(self):
-        text = self.names.get("motor_driver", "").lower()
-        for model in ("tb6612", "drv8833", "l293"):
-            if model in text:
-                return {"tb6612": "TB6612", "drv8833": "DRV8833", "l293": "L293D"}[model]
+        """The first driver model jim knows the wiring for, over EVERY driver the user has: live
+        session (Dec 8) had "H bridge dc motor" and "PMSTK maker Drive motor driver" and got
+        L298N wiring. L298N when none is a known model."""
+        # newest first: merge_inventory puts what the user SAID after the camera's parts, and
+        # the most recently said last, so "I have a TB6612" beats a taught Maker Drive
+        for text in reversed([n.lower() for n in self.all_names.get("motor_driver", [])]):
+            for pattern, model in DRIVER_MODELS:
+                if re.search(pattern, text):
+                    return model
         return "L298N"
+
+    def driver_name(self):
+        """The user's name for the driver whose wiring the plan uses."""
+        model = self.driver_model()
+        pattern = next((p for p, m in DRIVER_MODELS if m == model), None)
+        for n in reversed(self.all_names.get("motor_driver", [])):
+            if pattern and re.search(pattern, n.lower()):
+                return n
+        return self.name("motor_driver")
 
 
 # ── goals ────────────────────────────────────────────────────────────────────
@@ -321,6 +337,11 @@ def _servo_code(p):
     return SERVO_SKETCH.format(title=_phrase(p).capitalize(), action=action)
 
 
+DRIVER_MODELS = [(r"maker[\s-]*drive", "Maker Drive"), (r"mx\s*-?1508", "MX1508"), (r"tb6612", "TB6612"), (r"drv8833", "DRV8833"),
+                 (r"l293", "L293D"), (r"l298", "L298N")]
+# Drivers with two inputs per motor and no enable pin: PWM on one input, the other LOW.
+TWO_INPUT = ("DRV8833", "Maker Drive", "MX1508")
+
 DRIVER_PINS = {
     # EN/IN style drivers: enable (PWM) + two direction pins per motor
     "L298N": {"A": ("ENA", 5, "IN1", 7, "IN2", 8), "B": ("ENB", 6, "IN3", 2, "IN4", 4)},
@@ -328,6 +349,17 @@ DRIVER_PINS = {
     "TB6612": {"A": ("PWMA", 5, "AIN1", 7, "AIN2", 8), "B": ("PWMB", 6, "BIN1", 2, "BIN2", 4)},
     # DRV8833: two PWM inputs per motor, no enable pin
     "DRV8833": {"A": ("AIN1", 5, "AIN2", 6), "B": ("BIN1", 10, "BIN2", 11)},
+    # Cytron Maker Drive (MAKER-DRIVE Datasheet Rev 1.0, Feb 2019, Cytron Technologies;
+    # copy at https://www.electrokit.com/upload/quick/48/3d/70a9_MAKER-DRIVE-Datasheet.pdf):
+    # inputs M1A/M1B, M2A/M2B, no enable pin. A=H,B=L forward; A=L,B=H backward; both L brake;
+    # both H coast. PWM up to 20 kHz on the active input. Logic high 1.7-6 V (3.3 V is fine).
+    # Motor supply VB+/VB- 2.5-9.5 V, 1 A per channel (1.5 A peak < 5 s). 5VO = 5 V 200 mA OUTPUT.
+    # A "PMSTK maker Drive" label could not be matched to a Cytron part number: the wiring
+    # tells the user to check the board's own labels.
+    "Maker Drive": {"A": ("M1A", 5, "M1B", 6), "B": ("M2A", 10, "M2B", 11)},
+    # MX1508 modules: two inputs per motor too, but board labels vary between sellers, so the
+    # wiring uses generic IN1-IN4 names with a "check your board's labels" row, not a guess.
+    "MX1508": {"A": ("IN1", 5, "IN2", 6), "B": ("IN3", 10, "IN4", 11)},
 }
 
 DC_SKETCH = '''// {title}: {n} DC motor(s) through a {driver} on the Arduino UNO Q.
@@ -379,7 +411,7 @@ def _dc_code(p, driver, n_motors):
         decl = ", ".join(f"{nm} = {spec[k * 2 + 1]}" for k, nm in enumerate(names))
         lines.append(f"const int {decl};   // {label}")
         pin_names.append(names)
-    if driver == "DRV8833":
+    if driver in TWO_INPUT:
         fn = TWO_PWM_FN
         lc, rc = (f"motor({pin_names[0][0]}, {pin_names[0][1]}, s)", f"motor({pin_names[1][0]}, {pin_names[1][1]}, s)")
     else:
@@ -505,12 +537,27 @@ def _plate_size(goal):
     """ "a 10 by 6 plate", "10x6 holes", "a plate of 10 x 6" -> (10, 6), longer side first; None if
     not said. Needs a plate word, so "a 4x4 robot car" (four-wheel drive) or "1.5 x 2 meters" isn't a size."""
     g = goal or ""
-    m = re.search(r"(?<![\d.])(\d{1,2})\s*(?:x|×|by)\s*(\d{1,2})\s*(?:holes?\s+)?(?:plate|holes|base|grid|chassis)\b", g, re.I) \
-        or re.search(r"\b(?:plate|base|grid|chassis)\s+(?:of\s+|that'?s\s+|that\s+is\s+)?(\d{1,2})\s*(?:x|×|by)\s*(\d{1,2})\b(?![.\d])", g, re.I)
+    m = re.search(r"(?<![\d.])(\d{1,3})\s*(?:x|×|by)\s*(\d{1,3})\s*(?:holes?\s+)?(?:plate|holes|base|grid|chassis)\b", g, re.I) \
+        or re.search(r"\b(?:plate|base|grid|chassis)\s+(?:of\s+|that'?s\s+|that\s+is\s+)?(\d{1,3})\s*(?:x|×|by)\s*(\d{1,3})\b(?!\.?\d)", g, re.I)
     if not m:
         return None
     a, b = int(m.group(1)), int(m.group(2))
     return max(a, b), min(a, b)
+
+
+def _fit_p(goal, p):
+    tw = (p or {}).get("tweak") or {}
+    return _fit(goal, None) or ({"hole_d": tw["hole_d"]} if "hole_d" in tw else {})
+
+
+def _plate_p(goal, p):
+    tw = (p or {}).get("tweak") or {}
+    return _plate_size(goal) or ((tw["nx"], tw["ny"]) if "nx" in tw and "ny" in tw else None)
+
+
+def _apart_p(goal, p):
+    tw = (p or {}).get("tweak") or {}
+    return _bolt_spacing(goal) or tw.get("apart")
 
 
 def _bolt_spacing(goal):
@@ -577,9 +624,9 @@ def design_lego(goal, p, inv):
             need.append("2 LEGO wheels")
         if inv.n("lego_piece"):
             have.append(inv.name("lego_piece"))
-        nx, ny = _plate_size(goal) or (12, 8)
+        nx, ny = _plate_p(goal, p) or (12, 8)
         stl.append(_stl("chassis_plate", "base with LEGO Technic holes: pin the motor and a skid on",
-                        nx=nx, ny=ny, **_fit(goal, inv)))
+                        nx=nx, ny=ny, **_fit_p(goal, p)))
     if t in ("servo", "wave") and inv.n("lego_piece"):
         have.append(inv.name("lego_piece"))
     filename = re.sub(r"\W+", "_", _phrase(p)).strip("_") + ".py"
@@ -618,7 +665,7 @@ def design_servo(goal, p, inv):
         {"from": "servo power (red)", "to": "UNO Q 5V", "note": "one small servo only; 2+ servos need their own 5-6 V supply"},
         {"from": "servo ground (brown/black)", "to": "UNO Q GND", "note": "with a separate supply, join its ground here too"},
     ]
-    fit, model = _fit(goal, inv), _servo_model(inv)
+    fit, model = _fit_p(goal, p), _servo_model(inv)
     label = {"sg90": "SG90", "mg90s": "MG90S", "mg996r": "MG996R"}[model]
     arm = 5 if p["type"] == "wave" else 3 if p.get("angle_given") else 2
     length = 16 * arm + 8                               # 40 (2 pitches), 56 (3, pointer), 88 (5, waving arm) mm
@@ -659,7 +706,7 @@ def design_dc(goal, p, inv):
         need.append("2 DC gear motors (TT motors)" if n_motors == 2 else "a DC gear motor (TT motor)")
     if inv.n("motor_driver"):
         driver = inv.driver_model()
-        have.append(inv.name("motor_driver"))
+        have.append(inv.driver_name())
     else:
         driver = "L298N"
         need.append("a motor driver (L298N or TB6612)")
@@ -688,36 +735,50 @@ def design_dc(goal, p, inv):
     pins = DRIVER_PINS[driver]
     channels = ["A", "B"] if n_motors == 2 else (["B"] if p["side"] == "right" else ["A"])
     out_names = {"L298N": ("OUT1/OUT2", "OUT3/OUT4"), "L293D": ("1Y/2Y", "3Y/4Y"),
-                 "TB6612": ("A01/A02", "B01/B02"), "DRV8833": ("AO1/AO2", "BO1/BO2")}[driver]
+                 "TB6612": ("A01/A02", "B01/B02"), "DRV8833": ("AO1/AO2", "BO1/BO2"),
+                 "Maker Drive": ("M1A/M1B motor terminals", "M2A/M2B motor terminals"),
+                 "MX1508": ("motor A outputs", "motor B outputs")}[driver]
     wiring = []
     for ch in channels:
         spec = pins[ch]
         for k in range(0, len(spec), 2):
-            pwm = spec[k + 1] in (3, 5, 6, 9, 10, 11) and (k == 0 or driver == "DRV8833")
+            pwm = spec[k + 1] in (3, 5, 6, 9, 10, 11) and (k == 0 or driver in TWO_INPUT)
             wiring.append({"from": f"{driver} {spec[k]}", "to": f"UNO Q D{spec[k + 1]}",
-                           "note": "PWM: speed" if pwm else "direction"})
+                           "note": ("PWM: speed and direction" if driver in TWO_INPUT else "PWM: speed")
+                           if pwm else "direction"})
         side = "left" if ch == "A" else "right"
         wiring.append({"from": f"{driver} {out_names[0 if ch == 'A' else 1]}", "to": f"{side} motor's two wires",
                        "note": "swap them if it spins the wrong way"})
     power = {"L298N": ("12V", "remove the ENA/ENB jumpers; leave the 5V jumper on for <= 12 V, don't wire its 5V pin to jim"),
              "L293D": ("VCC2 (pin 8)", "VCC1 (pin 16) goes to 5V"),
              "TB6612": ("VM", "VCC to 3.3V and STBY to 3.3V"),
-             "DRV8833": ("VM", "2.7-10.8 V; tie nSLEEP/EEP to 3.3V if your board has it")}[driver]
+             "DRV8833": ("VM", "2.7-10.8 V; tie nSLEEP/EEP to 3.3V if your board has it"),
+             "Maker Drive": ("VB+", "2.5-9.5 V only (4 x AA is fine, a 12 V supply is too much); 1 A per motor"),
+             "MX1508": ("motor power +", "check your module's voltage range before connecting")}[driver]
     wiring.append({"from": "battery +", "to": f"{driver} {power[0]}", "note": power[1]})
-    wiring.append({"from": "battery -", "to": f"{driver} GND and UNO Q GND", "note": "common ground, or nothing moves"})
+    ground = "VB-" if driver == "Maker Drive" else "GND"
+    wiring.append({"from": "battery -", "to": f"{driver} {ground} and UNO Q GND", "note": "common ground, or nothing moves"})
+    if driver == "Maker Drive":
+        wiring.append({"from": "Maker Drive 5VO", "to": "nothing",
+                       "note": "it's a 5 V, 200 mA output: never wire it to jim's 5V while jim is on USB"})
+        wiring.append({"from": "Maker Drive pin labels", "to": "check your board",
+                       "note": "pins are from Cytron's Maker Drive datasheet; if your board's labels differ, follow the board"})
+    if driver == "MX1508":
+        wiring.append({"from": "MX1508 pin labels", "to": "check your board",
+                       "note": "MX1508 modules label their pins differently: two inputs per motor, PWM one and hold the other low"})
     if driver == "TB6612":
         wiring.append({"from": "TB6612 VCC, STBY", "to": "UNO Q 3.3V", "note": "logic supply and enable"})
     pwm_pins = _join(sorted({w["to"].replace("UNO Q ", "") for w in wiring if w["note"].startswith("PWM")},
                             key=lambda d: int(d[1:])))
-    fit = _fit(goal, inv)
-    apart = _bolt_spacing(goal)                         # "my motor's holes are 18 mm apart"
+    fit = _fit_p(goal, p)
+    apart = _apart_p(goal, p)                           # "my motor's holes are 18 mm apart"
     mount = _stl("tt_motor_mount", "", slot_dy=apart / 2 if apart else 8.75, **fit)
     mount["why"] = f"bolts a TT motor to the chassis plate or LEGO beams (print {n_motors})" + \
         (f", bolt holes {2 * mount['params']['slot_dy']:g} mm apart" if apart else "")   # the clamped spacing
     stl = [mount]
     if n_motors == 2:
         # room for two motors, the driver and the battery beside jim; a LiPo is smaller than 4 x AA
-        nx, ny = _plate_size(goal) or (14, 8 if inv.n("lipo") and not inv.n("battery") and driver != "L298N" else 10)
+        nx, ny = _plate_p(goal, p) or (14, 8 if inv.n("lipo") and not inv.n("battery") and driver != "L298N" else 10)
         plate = _stl("chassis_plate", "", nx=nx, ny=ny, **fit)
         plate["why"] = (f"the robot's base, {plate['params']['nx']} x {plate['params']['ny']} holes: motor mounts, "
                         f"the {driver}, the battery and jim sit on it")
@@ -813,18 +874,108 @@ def _best(goal, p, inv):
     return best
 
 
-def make_plan(goal, inventory, hardware):
-    """Goal text + part names + HardwareHub.motors() -> PLAN dict. Pure and deterministic."""
+def _tweak_dict(tweak):
+    if isinstance(tweak, str):
+        return size_tweaks(tweak)
+    return dict(tweak) if isinstance(tweak, dict) else {}
+
+
+def make_plan(goal, inventory, hardware, tweak=None):
+    """Goal text + part names + HardwareHub.motors() -> PLAN dict. Pure and deterministic.
+
+    tweak: the user's remarks about the printed parts as size_tweaks() values ({"hole_d": 5.0,
+    "nx": 10, "ny": 6, "apart": 18.0}; a string is parsed the same way). Sizes said in the goal
+    itself come first. It sizes the parts but never changes what is built."""
     goal = (goal or "").strip()
     inv = Inventory(inventory, hardware)
     p = parse_goal(goal)
     if p["type"] == "unknown":
         return design_unknown(goal, inv)
+    p["tweak"] = _tweak_dict(tweak)
     best = _best(goal, p, inv)
     plan, key = best[1], best[2]
     del plan["_core"]
+    plan["goal"] = goal_title(goal, p)
     plan["summary"] = _summary_text(p, plan, key, inv, _is_ready(p, inv))
     return plan
+
+
+_GOAL_VERB = re.compile(r"^(?:(?:i\s+want\s+to|help\s+me|let'?s|how\s+(?:do|can)\s+i|can\s+i)\s+)?"
+                        r"(?:build|make|design|create|assemble)\s+(?:me\s+)?", re.I)
+_GENERIC = re.compile(r"^(?:(?:a|an|the|my|me)\s+)?(?:robot|car|rover|vehicle|robot\s+car|thing|something)(?:\s+now)?$", re.I)
+
+
+def goal_title(goal, p=None):
+    """A readable title for the phone ("a robot car"), not the command echoed ("build a robot")."""
+    p = p or parse_goal(goal)
+    g = (goal or "").strip().rstrip(".?!")
+    rest = _GOAL_VERB.sub("", g).strip()
+    if p["type"] == "car" and (_GENERIC.match(rest) or not rest):
+        return "a robot car"
+    return rest if rest and rest != g else g
+
+
+def size_tweaks(text):
+    """What a remark about the printed parts asks for, as said (not clamped): {"hole_d": 5.0},
+    {"nx": 10, "ny": 6}, {"apart": 18.0} (TT motor bolt spacing, mm); {} if nothing jim can size."""
+    out = dict(_fit(text, None))
+    size = _plate_size(text)
+    if size:
+        out["nx"], out["ny"] = size
+    apart = _bolt_spacing(text)
+    if apart:
+        out["apart"] = apart
+    return out
+
+
+def has_plate(goal):
+    """Only builds that drive (car, drive, turn) get a chassis plate."""
+    return parse_goal(goal)["type"] in ("car", "drive", "turn")
+
+
+def plate_limits():
+    lim = PART_LIMITS["chassis_plate"]
+    return (lim["nx"]["min"], lim["ny"]["min"]), (lim["nx"]["max"], lim["ny"]["max"])
+
+
+def bolt_limits():
+    lim = PART_LIMITS["tt_motor_mount"]["slot_dy"]
+    return 2 * lim["min"], 2 * lim["max"]
+
+
+# What the printed parts really are (remote/site/stl.js), said when someone asks about the CAD.
+CAD_FACTS = ("I do make the CAD: every printed part is sized for your plan on the LEGO Technic 8 mm grid with "
+             "4.8 mm pin holes. TT motors bolt on with M3 x 30 bolts and nuts, and the MG996R servo mount "
+             "has 3.4 mm holes for M3 bolts. I can't add new parts or detail, but I can change the fit: say "
+             "\"the pins are too tight\", \"make the plate 10 by 6\" or \"my motor's holes are 18 mm apart\". "
+             "Open the Build tab to preview and download them.")
+
+
+def merge_inventory(camera, spoken):
+    """Camera-taught / identified parts plus what the user SAID they have (inventory.json).
+
+    spoken: [{"name", "known"}], oldest first; only known (canonical) names count, so "small
+    electronics" is listed by jim but never satisfies a need. Every other spoken name is added
+    after the camera's, newest last (Inventory.driver_model picks the newest driver, so a driver
+    the user just said beats one taught earlier). Counted parts (motors, servos, wheels) are the
+    exception, so one motor isn't counted twice: a spoken count that isn't more than the camera's
+    for that kind adds nothing ("12V dc motor" shown + "DC motor" said is one motor), and a bigger
+    one ("2 TT motors") stands in for the camera's entries of that kind."""
+    out = [c for c in (camera or []) if isinstance(c, str) and c.strip()]
+    for item in spoken or []:
+        name = item.get("name") if isinstance(item, dict) else None
+        if not name or not item.get("known") or name.lower() in (c.lower() for c in out):
+            continue
+        kind = part_kind(name)
+        same = [c for c in out if kind in COUNTED and part_kind(c) == kind]
+        if not same:
+            out.append(name)
+        elif _count(name) > sum(_count(c) for c in same):
+            out = [c for c in out if c not in same] + [name]
+    return out
+
+
+COUNTED = ("dc_motor", "servo", "wheel", "lego_wheel", "lego_motor", "stepper")
 
 
 # ── summary ──────────────────────────────────────────────────────────────────
@@ -873,7 +1024,7 @@ SUGGEST_GOALS = ["a motor that spins", "a robot car", "a robot arm that waves",
                  "a pointer that turns to an angle", "a tilt reader"]
 
 
-def suggest(inventory, hardware):
+def suggest(inventory, hardware, tweak=None):
     """The build that fits the user's parts best, as a PLAN dict whose summary is the
     spoken answer, plus "ideas": the other goals and what each still needs.
     No recognised parts -> a plan with no code (nothing to send) asking to be shown parts."""
@@ -895,6 +1046,7 @@ def suggest(inventory, hardware):
         p = parse_goal(goal)
         if p["type"] == "unknown":
             continue
+        p["tweak"] = _tweak_dict(tweak)
         best = _best(goal, p, inv)
         if best is None:
             continue

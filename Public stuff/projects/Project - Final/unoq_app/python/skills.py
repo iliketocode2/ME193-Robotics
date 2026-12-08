@@ -23,6 +23,7 @@ yaw after the wait, not when the command arrived.
 
 import datetime
 import json
+import os
 import re
 import threading
 import time
@@ -92,9 +93,126 @@ def _with_article(name):
     return ("an " if vowel_sound else "a ") + name
 
 
+def _part_key(name):
+    """ "2 TT motors" and "TT motor" are the same part when adding or removing."""
+    k = re.sub(r"^\d+\s+", "", str(name).strip().lower())
+    return k[:-1] if k.endswith("s") and not k.endswith("ss") else k
+
+
+class PartsStore:
+    """The parts the user SAID they have ("I also have resistors and batteries"), kept in
+    data/inventory.json on the board (data/ is never deployed or committed), so they
+    survive restarts. Items: {"name", "known"}; known = a canonical name the planner knows."""
+
+    MAX_PARTS = 100
+
+    def __init__(self, path=None):
+        self.path = path
+        self.lock = threading.Lock()
+        self.items = []
+        if path and os.path.exists(path):
+            try:
+                with open(path, encoding="utf-8") as f:
+                    saved = json.load(f)
+                if not isinstance(saved, dict) or not isinstance(saved.get("parts"), list):
+                    raise ValueError("not {\"parts\": [...]}")
+                for i in saved["parts"]:
+                    if isinstance(i, dict) and isinstance(i.get("name"), str) and i["name"].strip():
+                        self.items.append({"name": i["name"].strip()[:40], "known": bool(i.get("known"))})
+                self.items = self.items[-self.MAX_PARTS:]
+            except (OSError, ValueError, TypeError, KeyError, AttributeError) as e:
+                # a bad file never stops jim: keep it aside for a look, start empty
+                self.items = []
+                try:
+                    os.replace(path, path + ".bad")
+                except OSError:
+                    pass
+                print(f"[inventory] unreadable {path} ({e!r}); moved to .bad, starting empty", flush=True)
+
+    def parts(self):
+        with self.lock:
+            return [dict(i) for i in self.items]
+
+    def __len__(self):
+        with self.lock:
+            return len(self.items)
+
+    def add(self, items):
+        """Returns the names added or updated ("2 TT motors" replaces "TT motor")."""
+        changed = []
+        with self.lock:
+            for item in items:
+                key = _part_key(item["name"])
+                old = next((i for i in self.items if _part_key(i["name"]) == key), None)
+                if old is None:
+                    old = {"name": item["name"], "known": bool(item.get("known"))}
+                    changed.append(item["name"])
+                else:
+                    self.items.remove(old)       # said again: it's the newest (the newest driver wins)
+                    if old["name"] != item["name"] and re.match(r"\d", item["name"]):
+                        old["name"] = item["name"]
+                        changed.append(item["name"])
+                self.items.append(old)
+            self.items = self.items[-self.MAX_PARTS:]
+            self._save()
+        return changed
+
+    def clear(self):
+        with self.lock:
+            n = len(self.items)
+            self.items = []
+            self._save()
+            return n
+
+    def remove(self, names):
+        removed = []
+        with self.lock:
+            for name in names:
+                key = _part_key(name)
+                keep = [i for i in self.items if _part_key(i["name"]) != key]
+                if len(keep) < len(self.items):
+                    removed.append(name)
+                self.items = keep
+            self._save()
+        return removed
+
+    def _save(self):
+        if not self.path:
+            return
+        tmp = self.path + ".tmp"
+        try:
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump({"parts": self.items}, f)
+            os.replace(tmp, self.path)
+        except OSError as e:
+            print(f"[inventory] couldn't save: {e}", flush=True)
+
+
+def _an(n):
+    """ "an 8 by 5", "an 11 by 6", "a 10 by 6"."""
+    return "an" if str(n).startswith("8") or n in (11, 18) else "a"
+
+
+def _spoken_names(name):
+    """The inventory names a spoken part could be stored under ("the battery" -> "battery pack")."""
+    try:
+        import planner                     # standard library only; imported here to keep skills light
+        found = [p["name"] for p in planner.parse_parts(name) if p["known"]]
+    except Exception:
+        found = []
+    return found + [re.sub(r"^(?:the|my|a|an|some)\s+", "", str(name).strip(), flags=re.I)]
+
+
+def _join(items):
+    items = list(items)
+    if len(items) <= 1:
+        return "".join(items)
+    return ", ".join(items[:-1]) + " and " + items[-1]
+
+
 class Executor:
     def __init__(self, display, imu, publish, status_fn, default_topic, vision=None, web=None,
-                 hardware=None, builder=None, plan_topic=None):
+                 hardware=None, builder=None, plan_topic=None, parts=None):
         self.display = display
         self.imu = imu
         self.vision = vision           # phone_vision.PhoneVision, or None
@@ -103,6 +221,9 @@ class Executor:
         self.builder = builder         # the build_plans module (make_plan, summary), or None
         self.plan_topic = plan_topic   # where build plans go as JSON (the phone shows them)
         self.seen = {}                 # part name (lowercase) -> as said: parts jim identified or was taught
+        self.parts = parts if parts is not None else PartsStore()   # what the user said they have
+        self.last_goal = None          # the last build plan's goal: "the pins are too tight" re-sizes its parts
+        self.cad_tweaks = {}           # what the user said about the printed parts: {"hole_d", "nx", "ny", "apart"}
         self.asked_at = None           # when jim last asked "What is it?" (the next answer names the part)
         self.publish = publish
         self.status_fn = status_fn
@@ -346,13 +467,26 @@ class Executor:
             self.publish(self.default_topic, msg)
             return msg
         if skill == "forget_part":
+            # "forget the battery": the camera's photos AND a part the user said they have
+            removed = self.parts.remove(_spoken_names(step["name"]))
+            camera_off = None
             try:
                 n = self.vision.forget(step["name"], cancel=self._cancel) if self.vision else 0
             except NoCamera as e:
-                raise SkillError(f"I can't see the part: {e}")
+                if not removed:
+                    raise SkillError(f"I can't see the part: {e}")
+                n, camera_off = 0, str(e)
             self._check()
-            msg = (f"Forgot {step['name']} ({n} photos)." if n
-                   else f"I didn't know a part called {step['name']}.")
+            if n and removed:
+                msg = f"Forgot {step['name']} ({n} photos) and took {_join(removed)} off your parts list."
+            elif n:
+                msg = f"Forgot {step['name']} ({n} photos)."
+            elif removed:
+                msg = f"Took {_join(removed)} off your parts list."
+                if camera_off:
+                    msg += f" (The camera is off, so I couldn't check its photos: {camera_off}.)"
+            else:
+                msg = f"I didn't know a part called {step['name']}."
             self.publish(self.default_topic, msg)
             return msg
         if skill in ("run_motor", "set_servo"):
@@ -377,6 +511,15 @@ class Executor:
             msg = msg if isinstance(msg, str) and msg else f"Okay, the servo is on pin D{step['pin']}."
             self.publish(self.default_topic, msg)
             return msg
+        if skill == "update_inventory":
+            return self._update_inventory(step.get("add", []), step.get("remove", []))
+        if skill == "list_inventory":
+            return self._list_inventory()
+        if skill == "cad_feedback":
+            return self._cad(step.get("text", ""))
+        if skill == "say":
+            self.publish(self.default_topic, step["text"][:MAX_SENT_MESSAGE])
+            return f"said {step['text'][:40]!r}"
         if skill == "refuse":
             reason = step["reason"]
             text = f"Sorry, I can't do that: {reason}"
@@ -396,12 +539,125 @@ class Executor:
             self.seen[name.lower()] = name
 
     def inventory(self):
-        """Every part jim knows the user has: identified this session, or taught (the phone's list)."""
+        """Every part jim knows the user has: identified this session, taught (the phone's
+        list), or said ("I have a battery"). Said parts jim doesn't know are left out here, so
+        they never fill a "need" (list_inventory still says them)."""
+        camera = self._camera_parts()
+        parts = {c.lower(): c for c in camera}
+        spoken = self.parts.parts()
+        merge = getattr(self.builder, "merge_inventory", None)
+        if merge is not None:
+            return merge(camera, spoken)
+        return camera + [i["name"] for i in spoken if i["known"] and i["name"].lower() not in parts]
+
+    def _camera_parts(self):
         parts = dict(self.seen)
         if self.vision is not None:
             for k in getattr(self.vision, "known", []) or []:
                 parts.setdefault(str(k).lower(), str(k))
         return sorted(parts.values(), key=str.lower)
+
+    def _update_inventory(self, add, remove):
+        if remove == ["*"]:                    # "remove everything from my inventory"
+            n = self.parts.clear()
+            msg = (f"Got it: I cleared the {n} part(s) you told me about. Parts you showed the camera stay; "
+                   "say \"forget ...\" for those.")
+            self._check()
+            self.publish(self.default_topic, msg)
+            return msg
+        if add:
+            self.parts.add(add)
+        removed = self.parts.remove(remove) if remove else []
+        bits = []
+        if add:                    # everything said, also parts already noted ("I have a battery now")
+            bits.append(f"you have {_join(i['name'] for i in add)}")
+        if removed:
+            bits.append(f"removed {_join(removed)}")
+        elif remove:
+            bits.append(f"you hadn't told me about {_join(remove)} (for a part you showed the camera, "
+                        f"say \"forget ...\")")
+        msg = "Got it: " + "; ".join(bits) + f". You've told me about {len(self.parts)} part(s)."
+        self._check()
+        self.publish(self.default_topic, msg[:MAX_SENT_MESSAGE])
+        return msg
+
+    def _list_inventory(self):
+        if self.vision is not None:
+            try:
+                self.vision.known_parts(cancel=self._cancel)
+            except Cancelled:
+                raise
+            except Exception:
+                pass
+        names = self._camera_parts()
+        lower = {n.lower() for n in names}
+        names += [i["name"] for i in self.parts.parts() if i["name"].lower() not in lower]
+        msg = (f"You have {_join(names)}." if names else
+               "I don't know your parts yet. Show me one and say \"this is a ...\", or tell me \"I have ...\".")
+        self._check()
+        self.publish(self.default_topic, msg[:MAX_SENT_MESSAGE])
+        return f"listed {len(names)} parts"
+
+    def _cad(self, text):
+        """Feedback on the printed parts: re-size them if it's something jim can change
+        ("the pins are too tight", "make the plate 10 by 6"), otherwise say what they are.
+        Remarks are kept by kind (holes, plate, bolt spacing), newest wins, and every later
+        plan and suggestion uses them."""
+        b = self.builder
+        asked = b.size_tweaks(text) if b is not None and hasattr(b, "size_tweaks") else {}
+        facts = getattr(b, "CAD_FACTS", None) or ("I make the printed parts for each build plan; "
+                                                  "open the Build tab to preview and download them.")
+        if not asked:
+            self._check()
+            self.publish(self.default_topic, facts[:MAX_SENT_MESSAGE])
+            return "said what the printed parts are"
+        self.cad_tweaks.update(asked)
+        goal = self.last_goal or "a robot car"
+        hw, parts = self._hw_and_parts()
+        plan = b.make_plan(goal, parts, hw, tweak=dict(self.cad_tweaks))
+        stl = {s_.get("name"): s_.get("params", {}) for s_ in plan.get("stl", [])}
+        title = plan.get("goal") or goal
+        done, notes = [], []
+        if "hole_d" in asked and stl:
+            done.append(f"pin holes {asked['hole_d']:g} mm (standard is 4.8)")
+        if "nx" in asked:
+            if "chassis_plate" in stl:
+                got = stl["chassis_plate"]
+                done.append(f"{_an(got['nx'])} {got['nx']} by {got['ny']} hole plate")
+                (lo_x, lo_y), (hi_x, hi_y) = b.plate_limits()
+                want = (asked["nx"], asked["ny"])
+                if (got["nx"], got["ny"]) != want:
+                    if got["nx"] == lo_x and got["ny"] == lo_y:
+                        notes.append(f"{lo_x} by {lo_y} is the smallest plate I make")
+                    elif got["nx"] == hi_x and got["ny"] == hi_y:
+                        notes.append(f"{hi_x} by {hi_y} is the largest plate I make")
+                    else:
+                        notes.append(f"plates go from {lo_x} by {lo_y} to {hi_x} by {hi_y} holes")
+            else:
+                notes.append(f"{title} has no chassis plate, so I'll use {asked['nx']} by {asked['ny']} "
+                             "the next time you ask for a robot car")
+        if "apart" in asked:
+            if "tt_motor_mount" in stl:
+                got = 2 * stl["tt_motor_mount"]["slot_dy"]
+                done.append(f"motor bolt holes {got:g} mm apart")
+                lo, hi = b.bolt_limits()
+                if got != asked["apart"]:
+                    notes.append(f"{hi:g} mm is the widest the mount allows" if asked["apart"] > hi
+                                 else f"{lo:g} mm is the narrowest the mount allows")
+            else:
+                notes.append(f"{title} has no TT motor mount, so I'll use that spacing next time")
+        if done:
+            msg = f"Done: {_join(done)} for {title}."
+            if notes:
+                msg += " " + "; ".join(notes)[:1].upper() + "; ".join(notes)[1:] + "."
+            msg += " Open the Build tab to preview and download them."
+        else:
+            msg = "; ".join(notes)[:1].upper() + "; ".join(notes)[1:] + "." if notes else facts
+        self._check()
+        if done and self.plan_topic and _has_build_content(plan):
+            self.publish(self.plan_topic, json.dumps(plan))
+        self.publish(self.default_topic, msg[:MAX_SENT_MESSAGE])
+        return msg
 
     def _motor_name(self, wanted):
         """The connected motor the user means, or None."""
@@ -501,7 +757,12 @@ class Executor:
         if self.builder is None or not hasattr(self.builder, "suggest"):
             raise SkillError("my build planner isn't available")
         hw, parts = self._hw_and_parts()
-        plan = self.builder.suggest(parts, hw)
+        if self.cad_tweaks:     # the fit and sizes the user asked for earlier
+            plan = self.builder.suggest(parts, hw, tweak=dict(self.cad_tweaks))
+        else:
+            plan = self.builder.suggest(parts, hw)
+        if plan.get("code", {}).get("text") and plan.get("goal"):
+            self.last_goal = plan["goal"]
         said = plan.get("summary", "")
         self._check()          # a /stop during the phone refresh: send nothing
         if send and self.plan_topic and plan.get("code", {}).get("text"):
@@ -515,7 +776,11 @@ class Executor:
         if self.builder is None:
             raise SkillError("my build planner isn't available")
         hw, parts = self._hw_and_parts()
-        plan = self.builder.make_plan(goal, parts, hw)
+        if self.cad_tweaks:         # "the pins are too tight" earlier: keep that fit
+            plan = self.builder.make_plan(goal, parts, hw, tweak=dict(self.cad_tweaks))
+        else:
+            plan = self.builder.make_plan(goal, parts, hw)
+        self.last_goal = goal
         said = self.builder.summary(plan)
         msg = f"{lead} {said}".strip() if lead else said
         self._check()          # after a /stop, neither the plan nor the summary goes out

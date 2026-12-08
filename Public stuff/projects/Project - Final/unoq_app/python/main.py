@@ -36,7 +36,7 @@ import matrix
 import planner
 from imu import Imu
 from phone_vision import PhoneVision
-from skills import Cancelled, Executor, SkillError, describe
+from skills import Cancelled, Executor, PartsStore, SkillError, describe
 
 # --- configuration -------------------------------------------------------------
 NAME = "will"
@@ -241,8 +241,10 @@ except Exception as e:
     print(f"[build] build plans disabled: {e!r}", flush=True)
     build_plans = None
 
+# What the user SAID they have ("I also have resistors and batteries"): data/inventory.json.
+parts_store = PartsStore(os.path.join(_DATA, "inventory.json"))
 executor = Executor(display, imu, publish, lambda: status_text(), TOPIC_REPLY, phone, web,
-                    hardware=hw, builder=build_plans, plan_topic=TOPIC_PLAN)
+                    hardware=hw, builder=build_plans, plan_topic=TOPIC_PLAN, parts=parts_store)
 executor.reply_fn = reply          # a refusal's fan-out to named topics is said once by /ask
 
 
@@ -296,9 +298,15 @@ def make_plan(command, cancel):
     plan = planner.intent_plan(command, asked)
     if plan is not None:
         try:
-            return planner.validate(plan, FORBIDDEN_TOPICS), "intent (instant)", {"ms": 0}
+            steps = planner.validate(plan, FORBIDDEN_TOPICS)
         except planner.PlanError as e:
             return [{"skill": "refuse", "reason": str(e)}], "intent (instant)", {"ms": 0}
+        if plan.get("rest"):
+            # "I have a battery now, show a heart on the matrix": the parts are recorded by the
+            # intent, and the request after them is planned like any command (rules, cache, LLM).
+            more, used, info = make_plan(plan["rest"], cancel)
+            return steps + more, f"{used} + intent (instant)", info
+        return steps, "intent (instant)", {"ms": 0}
     if mode == "llm":
         if llm.model:
             plan_cache.use(f"{llm.model}|{planner.prompt_tag(llm.prompt_version)}")
@@ -429,7 +437,8 @@ def add_telemetry(record, steps, used, info, llm_called=False):
     kind = planner_kind(used, steps, llm_called)
     record["planner_kind"] = kind
     record["llm"] = llm_block(info) if kind == "llm" else None
-    record["refused"] = bool(steps) and isinstance(steps[0], dict) and steps[0].get("skill") == "refuse"
+    # Any refusal counts: "I have a breadboard, send hello to <cmd topic>" is [update_inventory, refuse].
+    record["refused"] = any(isinstance(s, dict) and s.get("skill") == "refuse" for s in steps)
     record["skills"] = [s.get("skill") for s in steps if isinstance(s, dict)]
     return record
 
@@ -701,7 +710,7 @@ def status_text():
     return (f"{BOARD} is running (up {uptime()}). Now: {doing}. "
             f"Queue: {commands.qsize()}. Commands done: {done}. Last: {last}. "
             f"Planner: {mode} (LLM {llm_state}). Display: {display.description}. "
-            f"{imu.describe()}. {phone.describe()}. "
+            f"{imu.describe()}. {phone.describe()}. Inventory: {len(parts_store)} part(s) you told me about. "
             f"{web.describe() if web else 'Web lookup: not installed'}. "
             f"Motors: {_hw_describe()}.")
 

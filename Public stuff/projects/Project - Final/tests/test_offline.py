@@ -8,6 +8,7 @@ Remote page. The eye_crypto tests need the cryptography package and are
 skipped without it.
 """
 
+import json
 import sys
 from pathlib import Path
 
@@ -84,7 +85,11 @@ check("validate: refuse wins over other steps",
 # --- schema is valid JSON schema-ish and lists every skill -------------------------
 check("schema skills", planner.SKILLS,
       ["show_text", "show_icon", "clear_display", "reset_yaw", "wait", "send_message",
-       "remember_part", "forget_part", "run_motor", "stop_motors", "set_servo", "build_plan", "refuse", "declare_servo", "suggest_build"])
+       "remember_part", "forget_part", "run_motor", "stop_motors", "set_servo", "build_plan", "refuse", "declare_servo", "suggest_build",
+       "update_inventory", "list_inventory", "cad_feedback", "say"])     # rule-only (Dec 8 live session)
+check("schema: the rule-only skills are not in the LLM grammar",
+      [s for s in ("update_inventory", "list_inventory", "cad_feedback", "say", "suggest_build", "declare_servo")
+       if s in json.dumps(planner.PLAN_SCHEMAS["v5"])], [])
 
 
 # --- placeholder repair (v3) ---------------------------------------------------------
@@ -1224,6 +1229,299 @@ check("intent: 'run the left motor for 3 seconds' unchanged", _ip("run the left 
       [{"skill": "run_motor", "motor": "left", "speed": 50, "seconds": 3.0}])
 check("intent: 'wave hello' is left to the LLM", _ip("wave hello"), None)
 check("prompt v5 text and grammar unchanged by these fixes (plan cache key)", planner.prompt_tag("v5"), "v5-3d137cd717")   # the tag the board ran (Dec 7)
+
+# --- live session, Dec 8 (board log + phone debug report): A-D, paraphrases, negatives ----
+import build_plans as _bp  # noqa: E402
+from skills import PartsStore  # noqa: E402
+
+SESSION_A = ("Hey Jim the CAD files that you generated for the robot don't look like they use standard "
+             "measurements please redesign them to be more detailed and use M3 screws")
+SESSION_B1 = ("I also have a bunch of assorted resistors capacitors wires batteries etc. what else can I build "
+              "with everything that I have")
+SESSION_B2 = ("Yes I have a battery now in addition to the assorted wires resistors capacitors and other small "
+              "electronics can I build a robot now")
+SESSION_D = ("If I attach an accelerometer to the car will I be able to determine the cars y'all pitch and roll "
+             "or direction that is facing")
+TAUGHT = ["12V dc motor", "H bridge dc motor", "PMSTK maker Drive motor driver", "voltage divider"]
+_k = lambda c: [s["skill"] for s in (_ip(c) or [])]
+_known = lambda n: {"name": n, "known": True}
+
+check("session A: CAD feedback, not the LLM's 'I don't know CAD'", _ip(SESSION_A),
+      [{"skill": "cad_feedback", "text": SESSION_A}])
+check("session B1: parts added, then the suggestion", _ip(SESSION_B1),
+      [{"skill": "update_inventory", "add": [_known("resistors"), _known("capacitors"), _known("jumper wires"),
+                                             _known("battery pack")], "remove": []},
+       {"skill": "suggest_build", "send": True}])
+check("session B2: battery + wires added (unknown kept as free text), then the plan", _ip(SESSION_B2),
+      [{"skill": "update_inventory", "add": [_known("battery pack"), _known("jumper wires"), _known("resistors"),
+                                             _known("capacitors"), {"name": "small electronics", "known": False}],
+        "remove": []},
+       {"skill": "build_plan", "goal": "a robot"}])
+_d = _ip(SESSION_D)
+check("session D: answered from the sensor table (one 'say' step)", [s["skill"] for s in _d], ["say"])
+check("session D: \"y'all\" heard as yaw; pitch/roll yes, yaw/heading no, MPU-6050 tip",
+      all(w in _d[0]["text"] for w in ("Pitch and roll, yes", "Yaw and the direction it's facing, no",
+                                        "gyroscope", "Qwiic", "what is your yaw?")), True)
+check("session D: at most 3 sentences (answer + tip)", _d[0]["text"].count(". ") + 1 <= 3, True)
+check("session: every A-D plan validates",
+      all(planner.validate({"steps": _ip(c)}) for c in (SESSION_A, SESSION_B1, SESSION_B2, SESSION_D)), True)
+_instr = 'Type "Hi" on the LED matrix and then send back on MQTT on topic fred message "I am done"'
+check("instructor command still goes through the strict rule",
+      planner.validate(rp.plan(_instr, strict=True)[0]),
+      [{"skill": "show_text", "text": "Hi"}, {"skill": "send_message", "topic": "fred", "message": "I am done"}])
+check("instructor command: no new intent catches it", _ip(_instr), None)
+
+# paraphrases
+for cmd, want in [
+        ("the 3D printed parts are too loose", ["cad_feedback"]),
+        ("the pins are too tight", ["cad_feedback"]), ("make the plate 10 by 6", ["cad_feedback"]),
+        ("my motor's holes are 18 mm apart", ["cad_feedback"]), ("can you resize the STL files", ["cad_feedback"]),
+        ("what screws do the motor mounts use", ["cad_feedback"]),
+        ("I've got two TT motors and a caster", ["update_inventory"]), ("I now have a breadboard and some LEDs", ["update_inventory"]),
+        ("I have a battery so what can I build", ["update_inventory", "suggest_build"]),
+        ("what can I build I have a battery", ["update_inventory", "suggest_build"]),
+        ("how do I build a robot car I have two TT motors", ["update_inventory", "build_plan"]),
+        ("I have an accelerometer can it measure yaw", ["update_inventory", "say"]),
+        ("I don't have the battery anymore", ["update_inventory"]), ("I no longer have a caster", ["update_inventory"]),
+        ("remove the jumper wires", ["update_inventory"]), ("remove the battery from my inventory", ["update_inventory"]),
+        ("what do I have", ["list_inventory"]), ("what's in my inventory", ["list_inventory"]),
+        ("list my parts", ["list_inventory"]),
+        ("can a gyroscope measure yaw", ["say"]), ("what does an ultrasonic sensor measure", ["say"]),
+        ("will a compass tell which way the car is facing", ["say"]), ("is an MPU-6050 able to tell pitch", ["say"]),
+        ("can an encoder measure distance", ["say"]), ("I want to know if an accelerometer can measure yaw", ["say"]),
+        ("can I build a robot car", ["build_plan"]), ("can I build something now", ["suggest_build"])]:
+    check(f"paraphrase {cmd!r}", _k(cmd), want)
+check("inventory: counts kept ('two TT motors' -> '2 TT motors')",
+      _ip("I've got two TT motors and a caster")[0]["add"], [_known("2 TT motors"), _known("caster")])
+check("inventory: removal uses the canonical name", _ip("I don't have the batteries anymore")[0]["remove"], ["battery pack"])
+
+# negatives: not inventory, not CAD, not sensor facts
+for cmd in ["print hello", "show a heart", "I have a question", "I have to go", "do I have a battery", "I have no idea",
+            "I have a cat", "I have a question about the battery", "I have a battery but it is dead",
+            "I can't read yaw: no IMU is connected.", "I don't have a servo connected", "show the plate",
+            "can a camera measure yaw", "can an accelerometer measure temperature", "read the accelerometer",
+            "show the yaw on the matrix", "what is this accelerometer", "I have been building all day",
+            "I have a servo on pin 9", "this is a 3D printed part with holes"]:
+    check(f"negative {cmd!r} -> no new intent",
+          [s for s in _k(cmd) if s in ("update_inventory", "list_inventory", "cad_feedback", "say")], [])
+check("negative: 'what is your yaw' still reads jim's IMU", _ip("what is your yaw"),
+      [{"skill": "send_message", "topic": "", "message": "My yaw is {yaw} degrees."}])
+check("negative: 'What do I have now?' still identifies the part in hand", _ip("What do I have now?"), _ID["steps"])
+
+# every canonical name maps to the kind the build planner needs (or to none: never fills a need)
+_kinds = {n: _bp.part_kind(n) for n, _ in planner.INVENTORY_PARTS}
+check("canonical parts -> planner kinds",
+      {n: _kinds[n] for n in ("battery pack", "jumper wires", "breadboard", "wheels", "caster", "TT motor", "DC motor",
+                              "SG90 servo", "MG996R servo", "Maker Drive motor driver", "L298N motor driver",
+                              "motor driver", "MPU-6050 IMU", "accelerometer", "LiPo battery", "resistors", "capacitors",
+                              "LEDs", "HC-SR04 ultrasonic sensor", "encoders")},
+      {"battery pack": "battery", "jumper wires": "jumpers", "breadboard": "breadboard", "wheels": "wheel",
+       "caster": "caster", "TT motor": "dc_motor", "DC motor": "dc_motor", "SG90 servo": "servo",
+       "MG996R servo": "servo", "Maker Drive motor driver": "motor_driver", "L298N motor driver": "motor_driver",
+       "motor driver": "motor_driver", "MPU-6050 IMU": "imu", "accelerometer": "imu", "LiPo battery": "lipo",
+       "resistors": None, "capacitors": None, "LEDs": None, "HC-SR04 ultrasonic sensor": None, "encoders": None})
+try:
+    planner.validate({"steps": [{"skill": "update_inventory", "add": [], "remove": []}]})
+    check("validate: update_inventory with no parts is refused", "accepted", "PlanError")
+except planner.PlanError:
+    check("validate: update_inventory with no parts is refused", "PlanError", "PlanError")
+
+
+class KnownVision(FakeVision):
+    """A phone that has been taught parts (the session's list)."""
+
+    def __init__(self, known):
+        super().__init__({"sure": True, "label": known[0], "guesses": known[:1]})
+        self.known = list(known)
+
+    def known_parts(self, **kw):
+        return list(self.known)
+
+
+_inv_dir = tempfile.mkdtemp()
+_inv_path = os.path.join(_inv_dir, "inventory.json")
+
+
+def run_session(steps, store=None):
+    out = []
+    e = Executor(disp, FakeImu(None), lambda t, m: out.append((t, m)), lambda: "fine", "r", KnownVision(TAUGHT), None,
+                 hardware=None, builder=_bp, plan_topic="plan", parts=store or PartsStore(_inv_path))
+    e.run(steps)
+    return out, e
+
+out, e = run_session(_ip(SESSION_B1))
+check("session B1: says what it added", out[0],
+      ("r", "Got it: you have resistors, capacitors, jumper wires and battery pack. You've told me about 4 part(s)."))
+_said = out[-1][1]
+_sent = json.loads(next(m for t, m in out if t == "plan"))
+check("session B1: the battery isn't 'still needed' any more", "battery" in _said.lower() and "need" in _said.lower(), False)
+check("session B1: need never lists a part the user said they have",
+      [n for n in _sent["need"] + [x for i in _sent.get("ideas", []) for x in i["need"]] if "battery" in n or "jumper" in n], [])
+out, e = run_session(_ip(SESSION_B2))
+_sent = json.loads(next(m for t, m in out if t == "plan"))
+check("session B2: goal title is readable", _sent["goal"], "a robot car")
+check("session B2: need has no battery and no wires",
+      [n for n in _sent["need"] if "battery" in n or "jumper" in n], [])
+check("session B2: wiring is the taught Maker Drive's, not an L298N",
+      (any("Maker Drive M1A" == w["from"] for w in _sent["wiring"]), "L298N" in json.dumps(_sent["wiring"])), (True, False))
+check("session B2: 'small electronics' kept but never in the plan's 'have'", "small electronics" in json.dumps(_sent), False)
+check("inventory persists across a restart (new store, same file)",
+      [i["name"] for i in PartsStore(_inv_path).parts()],
+      ["battery pack", "jumper wires", "resistors", "capacitors", "small electronics"])   # re-said parts move to the end
+out, e = run_session([{"skill": "list_inventory"}])
+check("list_inventory: camera-taught + said parts, unknown ones too",
+      all(w in out[-1][1] for w in ("12V dc motor", "PMSTK maker Drive motor driver", "battery pack", "small electronics")), True)
+out, e = run_session(_ip("I don't have the battery anymore"))
+check("remove: battery gone from the inventory", ("battery pack" in e.inventory(), out[-1][1].startswith("Got it: removed battery pack")),
+      (False, True))
+out, e = run_session(_ip("remove the potato from my inventory"))
+check("remove: a part never told is said plainly", "you hadn't told me about" in out[-1][1], True)
+out, e = run_session(_ip("I've got two TT motors"))
+out, e = run_session(_ip("I've got two TT motors"))
+check("add: saying it twice doesn't double it", sum(1 for i in e.parts.parts() if "TT motor" in i["name"]), 1)
+check("merge: a spoken DC motor doesn't double the camera's one (but 2 TT motors replaces it)",
+      [n for n in e.inventory() if _bp.part_kind(n) == "dc_motor"], ["2 TT motors"])
+
+# CAD feedback in the executor
+out, e = run_session(_ip(SESSION_A))
+check("session A: says what the printed parts really are", out[-1][1], _bp.CAD_FACTS)
+check("session A: truthful facts (M3 x 30, 4.8 mm, 3.4 mm, Build tab; no promise of new detail)",
+      all(w in out[-1][1] for w in ("M3 x 30", "4.8 mm", "3.4 mm", "Build tab", "can't add new parts or detail")), True)
+out, e = run_session([{"skill": "build_plan", "goal": "a robot car"}] + _ip("the pins are too tight"))
+_sent = [json.loads(m) for t, m in out if t == "plan"][-1]
+check("CAD tweak: 'pins are too tight' re-makes the parts with 5.0 mm holes",
+      {s["name"]: s["params"]["hole_d"] for s in _sent["stl"]}, {"chassis_plate": 5.0, "tt_motor_mount": 5.0})
+check("CAD tweak: said plainly", out[-1][1], "Done: pin holes 5 mm (standard is 4.8) for a robot car. "
+      "Open the Build tab to preview and download them.")
+out2 = []
+e.publish = lambda t, m: out2.append((t, m))
+e.run(_ip("make the plate 10 by 6"))
+_sent = [json.loads(m) for t, m in out2 if t == "plan"][-1]
+check("CAD tweak: plate 10 by 6 keeps the earlier hole fit",
+      next(s["params"] for s in _sent["stl"] if s["name"] == "chassis_plate"), {"nx": 10, "ny": 6, "hole_d": 5.0})
+out, e = run_session(_ip(SESSION_D))
+check("session D: the answer is said", out[-1][1], _d[0]["text"])
+
+# --- review of the Dec 8 fixes: every repro from the reviewer --------------------------------
+_full = lambda c: planner.intent_plan(c) or {}
+_adds = lambda c: [a["name"] for a in (_full(c).get("steps") or [{}])[0].get("add", [])]
+# 1. a request after the parts is never stored as a part; it is planned (here, or by main.make_plan via "rest")
+for cmd, parts, then, rest in [
+        ('I have a breadboard. Send "ok" to topic fred', ["breadboard"], [], 'Send "ok" to topic fred'),
+        ("I have a battery now show a heart on the matrix", ["battery pack"], [], "show a heart on the matrix"),
+        ('I have a battery now and type "Hi" on the matrix', ["battery pack"], [], 'type "Hi" on the matrix'),
+        ("I have a servo can you turn it to 90", ["servo"], [{"skill": "set_servo", "angle": 90}], None),
+        ("I have an LED, can you blink it", ["LEDs"], [], "can you blink the LEDs"),
+        ("I have two motors can you spin them", ["2 DC motors"], [], "can you spin the DC motors"),
+        ("we got two TT motors, how do I wire them", ["2 TT motors"], [{"skill": "build_plan", "goal": "the tt motors"}], None),
+        ("I also have resistors etc. tell me what I can build", ["resistors"], [{"skill": "suggest_build", "send": True}], None)]:
+    got = _full(cmd)
+    check(f"review 1: {cmd!r}", (_adds(cmd), got["steps"][1:], got.get("rest")), (parts, then, rest))
+# 1b. several parts: "it/them" names a part only when the verb picks one, never just the first part
+for cmd, then, rest in [
+        ("I have a battery and a servo, can you turn it to 90", [{"skill": "set_servo", "angle": 90}], None),
+        ("I have a battery and two motors can you spin them", [], "can you spin the DC motors"),
+        ("I have a battery and a servo can you blink it", [], "can you blink it")]:
+    got = _full(cmd)
+    check(f"review 1b: {cmd!r}", (got["steps"][1:], got.get("rest")), (then, rest))
+# 2. a build request that mentions a sensor is a build plan, not a sensor fact
+for cmd, goal in [("how would I build a car that uses the gyro to know its heading", "a car that uses the gyro to know its heading"),
+                  ("can I build a robot that uses an ultrasonic sensor to measure distance",
+                   "a robot that uses an ultrasonic sensor to measure distance")]:
+    check(f"review 2: {cmd!r} -> build_plan", _ip(cmd), [{"skill": "build_plan", "goal": goal}])
+for cmd in ["can you use the accelerometer to tell me your pitch", "is the gyro able to tell your yaw right now",
+            "I have a gyro can you tell me your yaw"]:
+    check(f"review 2: asking jim to read a value is not a sensor fact: {cmd!r}", "say" in _k(cmd), False)
+check("nit: the crash answer has its own sentence", _ip("will the accelerometer tell me if the car crashes"),
+      [{"skill": "say", "text": "Acceleration, yes: an accelerometer measures it directly, so a bump or crash shows up "
+                                "as a sudden spike."}])
+_imu = _ip("can the imu tell my heading")[0]["text"]
+check("nit: IMU heading is a consistent no, at most 2 sentences",
+      (_imu.startswith("No, an MPU-6050 can't tell the direction it's facing"), "magnetometer" in _imu,
+       _imu.count(". ") + 1 <= 2), (True, True, True))
+# number junk and counts
+for said, want in [("I have 4 wheels and 2 motors", ["4 wheels", "2 DC motors"]), ("I have a pair of servos", ["2 servos"]),
+                   ("I have a 2S LiPo", ["LiPo battery"]), ("I've got two 12V motors", ["2 DC motors"]),
+                   ("I have 10 resistors", ["resistors"]), ("I have a battery holder for 4 AA batteries", ["battery pack"]),
+                   ("I have a couple of servos", ["2 servos"])]:
+    check(f"nit: no numbers as parts: {said!r}", _adds(said), want)
+check("nit: 'how far' is a question, not a part", _adds("I have an ultrasonic sensor how far can it see"),
+      ["HC-SR04 ultrasonic sensor"])
+check("nit: \"what's in my inventory now\" lists", _ip("what's in my inventory now"), [{"skill": "list_inventory"}])
+check("nit: 'tell me what I have' lists", _ip("tell me what I have"), [{"skill": "list_inventory"}])
+check("nit: 'remove everything from my inventory' clears", _ip("remove everything from my inventory"),
+      [{"skill": "update_inventory", "add": [], "remove": ["*"]}])
+check("nit: 'I have a 10 by 6 plate' is not CAD feedback", "cad_feedback" in _k("I have a 10 by 6 plate"), False)
+
+# executor: CAD tweaks kept by kind (newest wins), honest plate replies, clamping
+def cad_run(cmds, first=None):
+    sent, said = [], []
+    ex = Executor(disp, FakeImu(None), lambda t, m: (sent if t == "plan" else said).append(m), lambda: "", "r",
+                  KnownVision(TAUGHT), None, builder=_bp, plan_topic="plan", parts=PartsStore())
+    if first:
+        ex.run(first)
+    for c in cmds:
+        ex.run(_ip(c))
+    return [json.loads(m) for m in sent], said, ex
+
+_stl = lambda plan: {s["name"]: s["params"] for s in plan["stl"]}
+plans, said, _ = cad_run(["make the plate 10 by 6", "the pins are too tight"])
+check("review 3: plate 10 by 6 then tight pins keeps the plate", _stl(plans[-1])["chassis_plate"],
+      {"nx": 10, "ny": 6, "hole_d": 5.0})
+plans, said, _ = cad_run(["the pins are too tight", "the pins are too loose"])
+check("review 3: tight then loose -> 4.7 mm, in the plan and in the reply",
+      (_stl(plans[-1])["chassis_plate"]["hole_d"], said[-1].startswith("Done: pin holes 4.7 mm")), (4.7, True))
+plans, said, ex = cad_run(["make the plate 10 by 6"], first=[{"skill": "build_plan", "goal": "a robot arm"}])
+check("review 4: plate on an arm plan is answered honestly, nothing re-sent",
+      (said[-1], len(plans)), ("A robot arm has no chassis plate, so I'll use 10 by 6 the next time you ask for a robot car.", 1))
+ex.run([{"skill": "build_plan", "goal": "a robot car"}])
+check("review 4: ... and the next car plan uses it", _stl(json.loads(json.dumps(_bp.make_plan(
+    "a robot car", ex.inventory(), {}, tweak=ex.cad_tweaks))))["chassis_plate"]["nx"], 10)
+for cmd, want in [("make the plate 1 by 1", "4 by 3 is the smallest plate I make"),
+                  ("make the plate 100 by 60", None), ("make the plate 8 by 5", "Done: an 8 by 5 hole plate"),
+                  ("my motor's holes are 30 mm apart", "19 mm is the widest the mount allows")]:
+    plans, said, _ = cad_run([cmd])
+    check(f"nit: clamped sizes are said: {cmd!r}", want is None or want in said[-1], True)
+plans, said, ex = cad_run(["the pins are too tight"])
+said.clear()
+ex.run([{"skill": "suggest_build", "send": True}])
+check("nit: suggest_build applies the CAD remarks", ex.cad_tweaks, {"hole_d": 5.0})
+
+# 5. a driver the user SAYS beats the taught one; every name is listed
+out, e = run_session([], store=PartsStore(os.path.join(_inv_dir, "tb.json")))
+e.run(_ip("I have a TB6612 and two TT motors"))
+_names = e.inventory()
+check("review 5: newest driver wins (TB6612 over the taught Maker Drive)",
+      _bp.Inventory(_names, {}).driver_model(), "TB6612")
+out.clear()
+e.run([{"skill": "list_inventory"}])
+check("review 5: 'what do I have' lists TB6612 and the 12V dc motor too",
+      all(w in out[-1][1] for w in ("TB6612 motor driver", "12V dc motor", "2 TT motors", "PMSTK maker Drive")), True)
+# forget: spoken inventory too
+out, e = run_session(_ip("I have a battery"), store=PartsStore(os.path.join(_inv_dir, "forget.json")))
+out.clear()
+e.run(_ip("forget the battery"))
+check("nit: 'forget the battery' takes a said battery off the list", (out[-1][1], "battery pack" in e.inventory()),
+      ("Took battery pack off your parts list.", False))
+out, e = run_session(_ip("remove everything from my inventory"), store=PartsStore(os.path.join(_inv_dir, "forget.json")))
+check("nit: clearing says so", out[-1][1].startswith("Got it: I cleared the"), True)
+
+# 6. a bad inventory.json never stops jim
+for bad in ("[]", "null", '{"parts": [{"name": "x"}, 5, {"name": {"a": 1}}]}', "{not json", '{"parts": 3}'):
+    f = os.path.join(_inv_dir, "bad.json")
+    with open(f, "w", encoding="utf-8") as fh:
+        fh.write(bad)
+    if os.path.exists(f + ".bad"):
+        os.remove(f + ".bad")
+    try:
+        got = [i["name"] for i in PartsStore(f).parts()]
+        check(f"review 6: {bad!r} -> no crash", got, ["x"] if "x" in bad else [])
+        check(f"review 6: {bad!r} moved aside only when unreadable", os.path.exists(f + ".bad"), "x" not in bad)
+    except Exception as ex_:
+        check(f"review 6: {bad!r} -> no crash", repr(ex_), "no exception")
+_big = PartsStore(os.path.join(_inv_dir, "big.json"))
+_big.add([{"name": f"part {i}", "known": False} for i in range(150)])
+check("review 6: at most 100 parts kept", (len(_big), len(PartsStore(os.path.join(_inv_dir, "big.json")))), (100, 100))
 
 # --- matrix ---------------------------------------------------------------------------
 check("matrix: 'Hi' fits without scrolling", matrix.TextScene("Hi").scrolls, False)

@@ -3,7 +3,7 @@
 // model actually wrote), the benchmark, and Clear. Data comes from stats.js (a StatsStore);
 // charts from charts.js. Only basic DOM calls, and the document is passed in, so tests can
 // drive it with a fake DOM.
-import { aggregate, fmtMs, fmtNum, KIND_LABELS, INSTANT } from "./stats.js?v=1";
+import { aggregate, fmtMs, fmtNum, KIND_LABELS, INSTANT } from "./stats.js?v=2";
 import { Charts } from "./charts.js?v=1";
 
 const STATE = { ready: ["good", "Ready"], warming: ["warning", "Warming up"], down: ["critical", "Down"] };

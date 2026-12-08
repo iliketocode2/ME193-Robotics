@@ -1,0 +1,1005 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>How Jim works (animated explainer source)</title>
+<!--
+  Deterministic animation: render(t) draws the frame at time t (seconds).
+  No wall-clock use. Open in a browser to preview (plays in real time),
+  or drive render(t) frame by frame (see render_frames.mjs) to export video.
+-->
+<style>
+  html, body { margin: 0; background: #070b16; overflow: hidden; }
+  canvas { display: block; width: 1920px; height: 1080px; }
+</style>
+</head>
+<body>
+<canvas id="c" width="1920" height="1080"></canvas>
+<script>
+"use strict";
+const W = 1920, H = 1080, DURATION = 67.5;
+const cv = document.getElementById('c');
+const ctx = cv.getContext('2d');
+
+// ---------- palette ----------
+const C = {
+  bg0: '#070b16', bg1: '#0d1428', ink: '#f5f7fb', ink2: '#aab4c8', ink3: '#6c7891',
+  orange: '#FF7A1A', orange2: '#FFB070', blue: '#4C8DFF', blue2: '#9cc0ff',
+  green: '#34d399', red: '#ff5a5f', glass: 'rgba(255,255,255,0.06)', line: 'rgba(255,255,255,0.12)',
+  teal: '#0d8487'
+};
+const SANS = '"Inter", "Segoe UI Variable Display", "Segoe UI", system-ui, sans-serif';
+const MONO = '"Cascadia Mono", "Consolas", ui-monospace, monospace';
+
+// ---------- optional real screenshots (filled in if files exist) ----------
+const SHOTS = window.SHOTS || {     // real phone screenshots (relative to this file)
+  build: '../../screenshots/03_build_parts_inventory.png',
+  ar: '../../screenshots/08_ar_view_fullscreen.png',
+};
+const IMG = {};
+
+// ---------- math helpers ----------
+const clamp = (x, a = 0, b = 1) => Math.max(a, Math.min(b, x));
+const lerp = (a, b, t) => a + (b - a) * t;
+const prog = (t, a, b) => clamp((t - a) / (b - a));
+const eIO = t => t < .5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
+const eOut = t => 1 - Math.pow(1 - t, 3);
+const eBack = t => { const c1 = 1.5, c3 = c1 + 1; return 1 + c3 * Math.pow(t - 1, 3) + c1 * Math.pow(t - 1, 2); };
+function hash(n) { const s = Math.sin(n * 127.1 + 311.7) * 43758.5453; return s - Math.floor(s); }
+// in/out envelope for an element living from a to b
+function env(t, a, b, fi = .45, fo = .4) { return Math.min(eOut(prog(t, a, a + fi)), 1 - eIO(prog(t, b - fo, b))); }
+
+// ---------- drawing helpers ----------
+function rr(x, y, w, h, r) {
+  r = Math.min(r, w / 2, h / 2);
+  ctx.beginPath();
+  ctx.moveTo(x + r, y); ctx.arcTo(x + w, y, x + w, y + h, r); ctx.arcTo(x + w, y + h, x, y + h, r);
+  ctx.arcTo(x, y + h, x, y, r); ctx.arcTo(x, y, x + w, y, r); ctx.closePath();
+}
+function card(x, y, w, h, o = {}) {
+  const r = o.r ?? 22;
+  ctx.save();
+  if (o.shadow !== false) { ctx.shadowColor = 'rgba(0,0,0,0.45)'; ctx.shadowBlur = o.blur ?? 40; ctx.shadowOffsetY = 14; }
+  rr(x, y, w, h, r);
+  if (o.grad) {
+    const g = ctx.createLinearGradient(x, y, x, y + h); g.addColorStop(0, o.grad[0]); g.addColorStop(1, o.grad[1]); ctx.fillStyle = g;
+  } else ctx.fillStyle = o.fill ?? 'rgba(22,30,52,0.82)';
+  ctx.fill();
+  ctx.restore();
+  ctx.save();
+  rr(x + .5, y + .5, w - 1, h - 1, r);
+  ctx.strokeStyle = o.stroke ?? 'rgba(255,255,255,0.10)'; ctx.lineWidth = o.lw ?? 1.5; ctx.stroke();
+  // glass top sheen
+  if (o.sheen !== false) {
+    ctx.clip();
+    const g2 = ctx.createLinearGradient(x, y, x, y + Math.min(h, 120));
+    g2.addColorStop(0, 'rgba(255,255,255,0.07)'); g2.addColorStop(1, 'rgba(255,255,255,0)');
+    ctx.fillStyle = g2; ctx.fillRect(x, y, w, Math.min(h, 120));
+  }
+  ctx.restore();
+}
+function glow(x, y, r, color, a = 1) {
+  ctx.save(); ctx.globalAlpha *= a;
+  const g = ctx.createRadialGradient(x, y, 0, x, y, r);
+  g.addColorStop(0, color); g.addColorStop(1, 'rgba(0,0,0,0)');
+  ctx.fillStyle = g; ctx.fillRect(x - r, y - r, 2 * r, 2 * r); ctx.restore();
+}
+function txt(s, x, y, o = {}) {
+  ctx.save();
+  ctx.font = `${o.weight ?? 500} ${o.size ?? 32}px ${o.mono ? MONO : SANS}`;
+  ctx.fillStyle = o.color ?? C.ink; ctx.textAlign = o.align ?? 'left'; ctx.textBaseline = o.base ?? 'middle';
+  if (o.ls) ctx.letterSpacing = o.ls + 'px';
+  if (o.alpha != null) ctx.globalAlpha *= o.alpha;
+  ctx.fillText(s, x, y);
+  const w = ctx.measureText(s).width;
+  ctx.restore();
+  return w;
+}
+function measure(s, size, weight = 500, mono = false) {
+  ctx.save(); ctx.font = `${weight} ${size}px ${mono ? MONO : SANS}`; const w = ctx.measureText(s).width; ctx.restore(); return w;
+}
+function pill(s, x, y, o = {}) { // x,y = left, center-y
+  const size = o.size ?? 26, padX = o.padX ?? 20, h = o.h ?? size * 1.9;
+  const w = measure(s, size, o.weight ?? 600, o.mono) + padX * 2 + (o.dot ? 22 : 0);
+  const X = o.align === 'center' ? x - w / 2 : x;
+  ctx.save(); if (o.alpha != null) ctx.globalAlpha *= o.alpha;
+  rr(X, y - h / 2, w, h, h / 2);
+  ctx.fillStyle = o.fill ?? 'rgba(255,255,255,0.07)'; ctx.fill();
+  ctx.strokeStyle = o.stroke ?? 'rgba(255,255,255,0.14)'; ctx.lineWidth = 1.5; ctx.stroke();
+  if (o.dot) { ctx.beginPath(); ctx.arc(X + padX + 5, y, 6, 0, 7); ctx.fillStyle = o.dot; ctx.fill(); }
+  txt(s, X + padX + (o.dot ? 22 : 0), y + 1, { size, weight: o.weight ?? 600, color: o.color ?? C.ink, mono: o.mono });
+  ctx.restore();
+  return w;
+}
+function check(x, y, r, color = C.green, a = 1) {
+  ctx.save(); ctx.globalAlpha *= a;
+  ctx.beginPath(); ctx.arc(x, y, r, 0, 7); ctx.fillStyle = color; ctx.fill();
+  ctx.strokeStyle = '#06210f'; ctx.lineWidth = r * .22; ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+  ctx.beginPath(); ctx.moveTo(x - r * .45, y + r * .02); ctx.lineTo(x - r * .1, y + r * .38); ctx.lineTo(x + r * .48, y - r * .34); ctx.stroke();
+  ctx.restore();
+}
+function cross(x, y, r, color = C.red, a = 1) {
+  ctx.save(); ctx.globalAlpha *= a;
+  ctx.beginPath(); ctx.arc(x, y, r, 0, 7); ctx.fillStyle = color; ctx.fill();
+  ctx.strokeStyle = '#2a0607'; ctx.lineWidth = r * .22; ctx.lineCap = 'round';
+  ctx.beginPath(); ctx.moveTo(x - r * .36, y - r * .36); ctx.lineTo(x + r * .36, y + r * .36);
+  ctx.moveTo(x + r * .36, y - r * .36); ctx.lineTo(x - r * .36, y + r * .36); ctx.stroke();
+  ctx.restore();
+}
+// cubic path helpers
+function bez(p0, p1, p2, p3, t) {
+  const u = 1 - t;
+  return [u*u*u*p0[0] + 3*u*u*t*p1[0] + 3*u*t*t*p2[0] + t*t*t*p3[0], u*u*u*p0[1] + 3*u*u*t*p1[1] + 3*u*t*t*p2[1] + t*t*t*p3[1]];
+}
+function curve(p0, p1, p2, p3, o = {}) {
+  ctx.save();
+  ctx.beginPath(); ctx.moveTo(...p0); ctx.bezierCurveTo(...p1, ...p2, ...p3);
+  ctx.strokeStyle = o.color ?? 'rgba(255,255,255,0.18)'; ctx.lineWidth = o.lw ?? 3;
+  if (o.dash) { ctx.setLineDash(o.dash); ctx.lineDashOffset = o.offset ?? 0; }
+  if (o.alpha != null) ctx.globalAlpha *= o.alpha;
+  ctx.stroke(); ctx.restore();
+}
+function packet(p, color, r = 12) {
+  glow(p[0], p[1], r * 4, color + '99');
+  ctx.beginPath(); ctx.arc(p[0], p[1], r, 0, 7); ctx.fillStyle = color; ctx.fill();
+  ctx.beginPath(); ctx.arc(p[0] - r * .3, p[1] - r * .3, r * .35, 0, 7); ctx.fillStyle = 'rgba(255,255,255,.7)'; ctx.fill();
+}
+
+// ---------- LED matrix "Hi" (8 rows x 13 cols, as on the UNO Q) ----------
+const HI = [
+  '.............',
+  '..#...#..#...',
+  '..#...#......',
+  '..#####..#...',
+  '..#...#..#...',
+  '..#...#..#...',
+  '..#...#..#...',
+  '.............'];
+
+// ---------- the board (stylized Arduino UNO Q) ----------
+// led(r,c) -> brightness 0..1
+function board(x, y, s, led, o = {}) {
+  ctx.save(); ctx.translate(x, y); ctx.scale(s, s);
+  const w = 560, h = 380;
+  ctx.save(); ctx.shadowColor = 'rgba(0,0,0,.55)'; ctx.shadowBlur = 60; ctx.shadowOffsetY = 24;
+  rr(0, 0, w, h, 26);
+  const g = ctx.createLinearGradient(0, 0, w, h); g.addColorStop(0, '#13a0a3'); g.addColorStop(1, '#0a6467');
+  ctx.fillStyle = g; ctx.fill(); ctx.restore();
+  rr(1, 1, w - 2, h - 2, 25); ctx.strokeStyle = 'rgba(255,255,255,.22)'; ctx.lineWidth = 2; ctx.stroke();
+  // header pins top and bottom
+  for (let i = 0; i < 18; i++) {
+    rr(70 + i * 22, 14, 14, 26, 3); ctx.fillStyle = '#0b2224'; ctx.fill();
+    ctx.beginPath(); ctx.arc(77 + i * 22, 27, 3, 0, 7); ctx.fillStyle = '#d9b45a'; ctx.fill();
+  }
+  for (let i = 0; i < 14; i++) {
+    rr(150 + i * 22, h - 40, 14, 26, 3); ctx.fillStyle = '#0b2224'; ctx.fill();
+    ctx.beginPath(); ctx.arc(157 + i * 22, h - 27, 3, 0, 7); ctx.fillStyle = '#d9b45a'; ctx.fill();
+  }
+  // USB-C
+  rr(-10, 150, 46, 70, 10); ctx.fillStyle = '#c9d2dc'; ctx.fill();
+  rr(-2, 172, 22, 26, 6); ctx.fillStyle = '#5b6672'; ctx.fill();
+  // processor
+  ctx.save(); ctx.shadowColor = 'rgba(0,0,0,.4)'; ctx.shadowBlur = 10;
+  rr(70, 120, 120, 120, 10); ctx.fillStyle = '#1b2430'; ctx.fill(); ctx.restore();
+  rr(82, 132, 96, 96, 6); ctx.strokeStyle = 'rgba(255,255,255,.12)'; ctx.lineWidth = 2; ctx.stroke();
+  if (o.brain) { // blue LLM glow over the processor
+    glow(130, 180, 120, 'rgba(76,141,255,.75)', o.brain);
+    ctx.save(); ctx.globalAlpha *= o.brain;
+    txt('LLM', 130, 181, { size: 30, weight: 800, color: '#cfe0ff', align: 'center' }); ctx.restore();
+  }
+  // small chips
+  rr(210, 260, 60, 40, 6); ctx.fillStyle = '#1b2430'; ctx.fill();
+  rr(70, 262, 120, 36, 6); ctx.fillStyle = '#1b2430'; ctx.fill();
+  // matrix: 13 x 8
+  const mx = 230, my = 92, p = 22;
+  rr(mx - 16, my - 16, 13 * p + 20, 8 * p + 20, 12); ctx.fillStyle = 'rgba(0,20,22,.55)'; ctx.fill();
+  for (let r = 0; r < 8; r++) for (let c = 0; c < 13; c++) {
+    const b = led ? led(r, c) : 0;
+    const cx = mx + c * p, cy = my + r * p;
+    ctx.beginPath(); ctx.arc(cx, cy, 6.5, 0, 7); ctx.fillStyle = 'rgba(255,255,255,.10)'; ctx.fill();
+    if (b > 0.01) {
+      glow(cx, cy, 22, `rgba(255,150,70,${.55 * b})`);
+      ctx.beginPath(); ctx.arc(cx, cy, 6.5, 0, 7); ctx.fillStyle = `rgba(255,${Math.round(170 + 60 * b)},${Math.round(120 + 80 * b)},${b})`; ctx.fill();
+    }
+  }
+  txt('UNO Q', w - 30, h - 60, { size: 26, weight: 800, color: 'rgba(255,255,255,.85)', align: 'right', ls: 2 });
+  if (o.tag !== false) { // name tag
+    rr(296, h - 92, 96, 40, 20); ctx.fillStyle = C.orange; ctx.fill();
+    txt('jim', 344, h - 71, { size: 24, weight: 800, color: '#1a0d02', align: 'center' });
+  }
+  ctx.restore();
+}
+const SMILE = [
+  '.............',
+  '....#...#....',
+  '....#...#....',
+  '.............',
+  '...#.....#...',
+  '....#...#....',
+  '.....###.....',
+  '.............'];
+const ledHi = (k) => (r, c) => (HI[r][c] === '#' ? k(r, c) : 0);
+
+// ---------- icons ----------
+function iconLaptop(x, y, s, color = C.ink) {
+  ctx.save(); ctx.translate(x, y); ctx.scale(s, s); ctx.strokeStyle = color; ctx.lineWidth = 3.2; ctx.lineJoin = 'round';
+  rr(-22, -18, 44, 30, 4); ctx.stroke(); ctx.beginPath(); ctx.moveTo(-30, 18); ctx.lineTo(30, 18); ctx.stroke(); ctx.restore();
+}
+function iconPerson(x, y, s, color = C.ink) {
+  ctx.save(); ctx.translate(x, y); ctx.scale(s, s); ctx.strokeStyle = color; ctx.lineWidth = 3.2;
+  ctx.beginPath(); ctx.arc(0, -10, 10, 0, 7); ctx.stroke();
+  ctx.beginPath(); ctx.arc(0, 22, 20, Math.PI * 1.1, Math.PI * 1.9); ctx.stroke(); ctx.restore();
+}
+function iconPhone(x, y, s, color = C.ink) {
+  ctx.save(); ctx.translate(x, y); ctx.scale(s, s); ctx.strokeStyle = color; ctx.lineWidth = 3.2;
+  rr(-14, -24, 28, 48, 6); ctx.stroke(); ctx.beginPath(); ctx.moveTo(-5, 17); ctx.lineTo(5, 17); ctx.stroke(); ctx.restore();
+}
+function iconBolt(x, y, s, color) {
+  ctx.save(); ctx.translate(x, y); ctx.scale(s, s); ctx.fillStyle = color;
+  ctx.beginPath(); ctx.moveTo(4, -20); ctx.lineTo(-12, 4); ctx.lineTo(0, 4); ctx.lineTo(-4, 20); ctx.lineTo(12, -4); ctx.lineTo(0, -4); ctx.closePath(); ctx.fill(); ctx.restore();
+}
+function iconLock(x, y, s, color) {
+  ctx.save(); ctx.translate(x, y); ctx.scale(s, s); ctx.strokeStyle = color; ctx.fillStyle = color; ctx.lineWidth = 3;
+  ctx.beginPath(); ctx.arc(0, -6, 8, Math.PI, 0); ctx.stroke(); rr(-12, -6, 24, 18, 4); ctx.fill(); ctx.restore();
+}
+
+// ---------- background ----------
+function background(t) {
+  const g = ctx.createLinearGradient(0, 0, W, H); g.addColorStop(0, '#0a1022'); g.addColorStop(1, '#060912');
+  ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
+  glow(300 + 80 * Math.sin(t * .21), 180 + 40 * Math.cos(t * .17), 760, 'rgba(255,122,26,0.10)');
+  glow(1650 + 70 * Math.cos(t * .19), 900 + 50 * Math.sin(t * .23), 900, 'rgba(76,141,255,0.12)');
+  // faint dot grid
+  ctx.save(); ctx.fillStyle = 'rgba(255,255,255,0.035)';
+  for (let yy = 30; yy < H; yy += 48) for (let xx = 30; xx < W; xx += 48) { ctx.fillRect(xx, yy, 2, 2); }
+  ctx.restore();
+}
+
+// ---------- timeline ----------
+const S = {
+  title: [0, 5], meet: [5, 11], mqtt: [11, 19], fast: [19, 25], skills: [25, 32],
+  llm: [32, 43], checks: [43, 48], smile: [48, 52], refuse: [52, 56.5], phone: [56.5, 64], end: [64, 67.5]
+};
+const CAPS = [
+  [5.4, 10.7, 'Meet Jim: an LLM on the board'],
+  [11.4, 15.0, 'Commands arrive over MQTT'],
+  [15.0, 18.7, 'From a laptop, the instructor, or a phone'],
+  [19.4, 22.3, 'Fast path first: rules, intents, plan cache'],
+  [22.3, 24.7, 'A strict rule plans it in ~1 ms'],
+  [25.4, 29.4, 'Skills run: the matrix shows “Hi”'],
+  [29.4, 31.7, 'Then “I am done” goes to fred'],
+  [32.4, 36.0, 'No rule matches? The on-board LLM plans'],
+  [36.0, 39.6, 'A grammar keeps the plan valid JSON'],
+  [39.6, 42.7, 'Real run: 19 tokens in 16.9 s'],
+  [43.4, 47.7, 'Checks run after the model'],
+  [48.3, 51.7, 'Checked, then the smile appears'],
+  [52.3, 56.2, 'Can’t do it? Jim says so'],
+  [56.9, 60.5, 'The phone app plans your build'],
+  [60.5, 63.8, 'The phone camera names your parts'],
+];
+function caption(t) {
+  for (const [a, b, s] of CAPS) {
+    if (t < a - .01 || t > b) continue;
+    const contiguousIn = CAPS.some(c => Math.abs(c[1] - a) < .01);
+    const contiguousOut = CAPS.some(c => Math.abs(c[0] - b) < .01);
+    const fin = contiguousIn ? prog(t, a, a + .3) : eOut(prog(t, a, a + .4));
+    const fout = contiguousOut ? 1 - prog(t, b - .3, b) : 1 - eIO(prog(t, b - .35, b));
+    const k = Math.min(fin, fout);
+    const size = 40, w = measure(s, size, 600) + 96, h = 84, x = W / 2 - w / 2, y = 948 + (1 - k) * 16;
+    ctx.save(); ctx.globalAlpha = k;
+    ctx.shadowColor = 'rgba(0,0,0,.5)'; ctx.shadowBlur = 30;
+    rr(x, y, w, h, h / 2); ctx.fillStyle = 'rgba(14,20,38,0.88)'; ctx.fill(); ctx.shadowBlur = 0;
+    ctx.strokeStyle = 'rgba(255,255,255,.14)'; ctx.lineWidth = 1.5; ctx.stroke();
+    ctx.beginPath(); ctx.arc(x + 42, y + h / 2, 7, 0, 7); ctx.fillStyle = C.orange; ctx.fill();
+    txt(s, x + 64, y + h / 2 + 1, { size, weight: 600 });
+    ctx.restore();
+  }
+}
+// top step tracker during the main pipeline
+// header pill: which command the story is following
+const ROUTES = [
+  [S.mqtt[0], S.skills[1], 'Command 1', 'Type “Hi” … “I am done” on fred', 'strict rule, ~1 ms', C.orange],
+  [S.llm[0], S.smile[1], 'Command 2', '“show me something happy on the matrix please”', 'on-board LLM, 16.9 s', C.blue],
+];
+function tracker(t) {
+  for (const [a, b, n, c, r, col] of ROUTES) {
+    const k = env(t, a + .2, b, .5, .5);
+    if (k <= 0) continue;
+    ctx.save(); ctx.globalAlpha = k;
+    const size = 22;
+    const w1 = measure(n, size, 800), w2 = measure(c, size, 500), w3 = measure(r, size, 700);
+    const w = 28 + 22 + w1 + 18 + w2 + 22 + w3 + 40 + 28;
+    const x = W / 2 - w / 2, y = 64;
+    rr(x, y - 24, w, 48, 24); ctx.fillStyle = 'rgba(14,20,38,.9)'; ctx.fill();
+    ctx.strokeStyle = col === C.blue ? 'rgba(156,192,255,.45)' : 'rgba(255,122,26,.45)'; ctx.lineWidth = 1.5; ctx.stroke();
+    let xx = x + 28;
+    ctx.beginPath(); ctx.arc(xx + 6, y, 7, 0, 7); ctx.fillStyle = col; ctx.fill(); xx += 22;
+    txt(n, xx, y + 1, { size, weight: 800 }); xx += w1 + 18;
+    txt(c, xx, y + 1, { size, weight: 500, color: C.ink2 }); xx += w2 + 22;
+    txt('→', xx, y + 1, { size, weight: 700, color: C.ink3 }); xx += 40;
+    txt(r, xx, y + 1, { size, weight: 700, color: col === C.blue ? C.blue2 : C.orange2 });
+    ctx.restore();
+  }
+}
+
+// =====================================================================
+// SCENES
+// =====================================================================
+function sceneTitle(t) {
+  const [a, b] = S.title; const k = env(t, a, b, .01, .6);
+  if (k <= 0) return; ctx.save(); ctx.globalAlpha = k;
+  const e1 = eOut(prog(t, .2, 1.2)), e2 = eOut(prog(t, .6, 1.6)), e3 = eOut(prog(t, 1.0, 2.0));
+  ctx.globalAlpha = k * e1; pill('Tufts ME193 · Final project', 160, 330 - 20 * (1 - e1), { size: 26, dot: C.orange, color: C.ink2 });
+  ctx.globalAlpha = k * e2;
+  txt('How Jim works', 152, 470 - 30 * (1 - e2), { size: 132, weight: 800, ls: -2 });
+  ctx.globalAlpha = k * e3;
+  txt('A language model that plans robot commands', 160, 590 - 20 * (1 - e3), { size: 40, weight: 500, color: C.ink2 });
+  txt('on a 4 GB Arduino UNO Q.', 160, 645 - 20 * (1 - e3), { size: 40, weight: 500, color: C.ink2 });
+  // board with gentle sparkle, then "Hi"
+  const eb = eOut(prog(t, .4, 1.8));
+  ctx.globalAlpha = k * eb;
+  board(1180, 300 + 40 * (1 - eb), 1.05, (r, c) => {
+    const ph = hash(r * 13 + c) * 6.28; const v = .5 + .5 * Math.sin(t * 2.2 + ph);
+    return Math.pow(v, 6) * .9;
+  }, { brain: .55 + .25 * Math.sin(t * 2) });
+  ctx.restore();
+}
+
+function sceneMeet(t) {
+  const [a, b] = S.meet; const k = env(t, a, b, .6, .5);
+  if (k <= 0) return; ctx.save(); ctx.globalAlpha = k;
+  const eb = eOut(prog(t, a, a + .9));
+  board(170, 290 + 30 * (1 - eb), 1.2, null, { brain: eOut(prog(t, a + 1.2, a + 2.2)) * (.85 + .15 * Math.sin(t * 3)) });
+  txt('Arduino UNO Q, nicknamed “Jim”', 170, 220, { size: 34, weight: 600, color: C.ink2, alpha: eOut(prog(t, a + .3, a + 1)) });
+  const items = [
+    ['4 GB RAM', 'shared by Linux, the model and the app', C.orange, 'ram'],
+    ['4× Cortex-A53 cores', 'Linux side of the board', C.orange, 'cpu'],
+    ['Qwen3-1.7B (Q4_K_M)', 'the language model', C.blue, 'llm'],
+    ['llama.cpp, on the board', 'no cloud needed to plan', C.blue, 'llm'],
+  ];
+  items.forEach(([h1, h2, col], i) => {
+    const e = eOut(prog(t, a + .9 + i * .45, a + 1.6 + i * .45));
+    const x = 1060 + 40 * (1 - e), y = 250 + i * 150;
+    ctx.save(); ctx.globalAlpha *= e;
+    card(x, y, 700, 124, { r: 24 });
+    rr(x + 26, y + 30, 64, 64, 18); ctx.fillStyle = col === C.blue ? 'rgba(76,141,255,.18)' : 'rgba(255,122,26,.16)'; ctx.fill();
+    if (col === C.blue) { glow(x + 58, y + 62, 34, 'rgba(76,141,255,.6)'); ctx.beginPath(); ctx.arc(x + 58, y + 62, 11, 0, 7); ctx.fillStyle = C.blue2; ctx.fill(); }
+    else iconBolt(x + 58, y + 62, .95, C.orange);
+    txt(h1, x + 116, y + 48, { size: 36, weight: 700 });
+    txt(h2, x + 116, y + 88, { size: 26, weight: 500, color: C.ink2 });
+    ctx.restore();
+  });
+  ctx.restore();
+}
+
+const CMD = 'Type “Hi” on the LED matrix and then send back on MQTT on topic fred message “I am done”';
+function cmdCard(x, y, w, chars, o = {}) {
+  card(x, y, w, 96, { r: 24, fill: 'rgba(20,28,50,.92)', stroke: o.stroke });
+  txt('“', x + 30, y + 56, { size: 60, weight: 800, color: C.orange });
+  const s = CMD.slice(0, chars);
+  const tw = txt(s, x + 68, y + 50, { size: o.size ?? 30, weight: 500 });
+  if (o.caret) { ctx.fillStyle = C.orange; ctx.fillRect(x + 72 + tw, y + 30, 3, 40); }
+}
+
+function sceneMqtt(t) {
+  const [a, b] = S.mqtt; const k = env(t, a, b, .6, .5);
+  if (k <= 0) return; ctx.save(); ctx.globalAlpha = k;
+  // command card typing
+  const chars = Math.floor(CMD.length * prog(t, a + .4, a + 2.6));
+  ctx.save(); ctx.globalAlpha *= eOut(prog(t, a, a + .5));
+  cmdCard(150, 140, 1620, chars, { caret: t < a + 3 && (Math.floor(t * 3) % 2 === 0), size: 30 });
+  txt('the instructor’s example command', 150, 262, { size: 24, weight: 500, color: C.ink3 });
+  ctx.restore();
+  // sources
+  const src = [['Laptop', iconLaptop], ['Instructor', iconPerson], ['Phone', iconPhone]];
+  const sy = [430, 580, 730];
+  const broker = [880, 580];
+  const jimP = [1430, 580];
+  src.forEach(([name, ic], i) => {
+    const e = eOut(prog(t, a + .5 + i * .2, a + 1.2 + i * .2));
+    const hl = i === 1 ? env(t, a + 2.6, a + 4.6) : env(t, a + 4.2 + (i === 0 ? 0 : .9), a + 6.2 + (i === 0 ? 0 : .9));
+    ctx.save(); ctx.globalAlpha *= e;
+    card(150 - 30 * (1 - e), sy[i] - 55, 300, 110, { r: 24, stroke: hl > .05 ? `rgba(255,122,26,${.3 + .6 * hl})` : undefined });
+    ic(218 - 30 * (1 - e), sy[i], 1.1, hl > .05 ? C.orange2 : C.ink);
+    txt(name, 270 - 30 * (1 - e), sy[i], { size: 32, weight: 600 });
+    ctx.restore();
+    const dash = Math.min(1, e);
+    curve([450, sy[i]], [600, sy[i]], [640, broker[1]], [broker[0] - 200, broker[1]], { dash: [8, 10], offset: -t * 40, alpha: dash, color: 'rgba(255,255,255,.22)' });
+  });
+  // broker
+  const eB = eOut(prog(t, a + .8, a + 1.6));
+  ctx.save(); ctx.globalAlpha *= eB;
+  card(broker[0] - 200, broker[1] - 95, 400, 190, { r: 95, grad: ['rgba(36,46,78,.95)', 'rgba(20,26,46,.95)'] });
+  txt('MQTT broker', broker[0], broker[1] - 30, { size: 36, weight: 700, align: 'center' });
+  txt('ws://test.mosquitto.org:8080', broker[0], broker[1] + 28, { size: 22, mono: true, color: C.ink2, align: 'center' });
+  ctx.restore();
+  // broker -> jim line with topic label
+  curve([broker[0] + 200, broker[1]], [1000, broker[1]], [1150, jimP[1]], [1320, jimP[1]], { dash: [8, 10], offset: -t * 40, alpha: eB });
+  ctx.save(); ctx.globalAlpha *= eOut(prog(t, a + 1.2, a + 2));
+  pill('ME193/q/will/cmd', 1180, broker[1] - 175, { size: 22, mono: true, align: 'center', color: C.orange2, stroke: 'rgba(255,122,26,.5)', fill: 'rgba(255,122,26,.1)' });
+  ctx.restore();
+  // jim
+  const eJ = eOut(prog(t, a + 1, a + 1.8));
+  const pulse = env(t, a + 5.6, a + 7.4, .2, .8);
+  ctx.save(); ctx.globalAlpha *= eJ;
+  glow(1330 + 280 * .8, jimP[1], 360, 'rgba(255,122,26,.35)', pulse);
+  board(1330, jimP[1] - 152, .8, null, {});
+  ctx.restore();
+  // packets: instructor -> broker -> jim
+  const p1 = prog(t, a + 3.0, a + 4.3), p2 = prog(t, a + 4.3, a + 5.6);
+  if (p1 > 0 && p1 < 1) packet(bez([450, sy[1]], [600, sy[1]], [640, broker[1]], [broker[0] - 200, broker[1]], eIO(p1)), C.orange);
+  if (p2 > 0 && p2 < 1) packet(bez([broker[0] + 200, broker[1]], [1000, broker[1]], [1200, jimP[1]], [1330, jimP[1]], eIO(p2)), C.orange);
+  // later: laptop and phone also send
+  [[0, a + 4.3], [2, a + 5.2]].forEach(([i, st]) => {
+    const p = prog(t, st, st + 1.2);
+    if (p > 0 && p < 1) packet(bez([450, sy[i]], [600, sy[i]], [640, broker[1]], [broker[0] - 200, broker[1]], eIO(p)), '#ffd2ad', 9);
+  });
+  ctx.restore();
+}
+
+function lane(x, y, w, label, sub, chipText, state, hl) {
+  // state: 0 idle, 1 = no match
+  rr(x, y, w, 96, 20);
+  ctx.fillStyle = hl > 0 ? `rgba(255,122,26,${.08 + .14 * hl})` : 'rgba(255,255,255,.04)'; ctx.fill();
+  ctx.strokeStyle = hl > 0 ? `rgba(255,122,26,${.3 + .5 * hl})` : 'rgba(255,255,255,.10)'; ctx.lineWidth = 1.5; ctx.stroke();
+  iconBolt(x + 44, y + 48, .9, C.orange);
+  txt(label, x + 84, y + 34, { size: 32, weight: 700 });
+  txt(sub, x + 84, y + 70, { size: 22, weight: 500, color: C.ink2 });
+  if (chipText) pill(chipText, x + w - 24 - measure(chipText, 24, 700) - 40, y + 48, { size: 24, weight: 700, color: C.orange2, fill: 'rgba(255,122,26,.12)', stroke: 'rgba(255,122,26,.4)' });
+  if (state > 0) cross(x + w + 34, y + 48, 18, '#8b93a7', state);
+}
+
+function sceneFast(t) {
+  const [a, b] = S.fast; const k = env(t, a, b, .6, .5);
+  if (k <= 0) return; ctx.save(); ctx.globalAlpha = k;
+  const bx = 600, by = 200, bw = 700;
+  const e0 = eOut(prog(t, a, a + .8));
+  ctx.save(); ctx.globalAlpha *= e0;
+  card(bx, by, bw, 480, { r: 30, grad: ['rgba(40,30,28,.6)', 'rgba(22,26,44,.9)'], stroke: 'rgba(255,122,26,.35)' });
+  txt('Fast path', bx + 40, by + 52, { size: 40, weight: 800 });
+  txt('tried first, before the model', bx + 250, by + 54, { size: 24, weight: 500, color: C.ink2 });
+  const hit = env(t, a + 1.7, b, .3, .3);
+  lane(bx + 30, by + 100, bw - 60, 'Strict rules', 'exact commands', '~1 ms', 0, hit);
+  lane(bx + 30, by + 216, bw - 60, 'Intents', 'common phrasings', '0.2–0.6 s', 0, 0);
+  lane(bx + 30, by + 332, bw - 60, 'Plan cache', 'plans Jim already made', null, 0, 0);
+  const ok = eBack(prog(t, a + 2.0, a + 2.5));
+  if (ok > 0) check(bx + bw + 40, by + 148, 22, C.green, clamp(ok));
+  ctx.restore();
+  // right: plan ready, LLM skipped
+  const eR = eOut(prog(t, a + .4, a + 1.2));
+  const ready = eOut(prog(t, a + 3.3, a + 3.8));
+  ctx.save(); ctx.globalAlpha *= eR;
+  card(1440, 230, 360, 150, { r: 26, stroke: `rgba(52,211,153,${.25 + .5 * ready})` });
+  txt('Plan ready', 1480, 285, { size: 34, weight: 700 }); txt('2 steps, no model', 1480, 330, { size: 24, color: C.ink2 });
+  if (ready > 0) check(1752, 270, 20, C.green, ready);
+  const dim = 1 - .55 * eOut(prog(t, a + 3.4, a + 4.0));
+  ctx.save(); ctx.globalAlpha *= dim;
+  card(1440, 530, 360, 160, { r: 26, grad: ['rgba(40,70,140,.85)', 'rgba(24,40,90,.9)'], stroke: 'rgba(156,192,255,.35)' });
+  txt('On-board LLM', 1480, 588, { size: 34, weight: 700 });
+  txt(t > a + 3.4 ? 'not needed here' : 'Qwen3-1.7B', 1480, 634, { size: 26, color: C.blue2 });
+  ctx.restore();
+  ctx.restore();
+  // the instructor's command: slides in, matches the strict rule, becomes a plan
+  const q2 = prog(t, a + .4, a + 1.3);
+  const q3 = 0;
+  // connectors: command -> strict rule, check -> plan ready
+  const c1 = prog(t, a + 1.2, a + 1.8), c2 = prog(t, a + 2.6, a + 3.3);
+  if (c1 > 0) curve([570, 440], [600, 440], [600, 348], [630, 348], { dash: [8, 10], offset: -t * 40, alpha: c1, color: 'rgba(255,122,26,.7)' });
+  if (c2 > 0) curve([1362, 348], [1400, 348], [1400, 305], [1440, 305], { dash: [8, 10], offset: -t * 40, alpha: c2, color: 'rgba(52,211,153,.8)' });
+  if (q2 > 0) {
+    let p;
+    if (q3 <= 0) p = [lerp(-200, 380, eOut(q2)), 440];
+    else p = bez([380, 440], [700, 120], [1200, 120], [1460, 305], eIO(q3));
+    const sc = q3 > 0 ? lerp(1, .5, eIO(q3)) : 1;
+    const fade = 1;
+    ctx.save(); ctx.globalAlpha *= fade; ctx.translate(p[0], p[1]); ctx.scale(sc, sc);
+    card(-190, -70, 380, 140, { r: 22, fill: 'rgba(30,38,62,.96)', stroke: 'rgba(255,122,26,.7)' });
+    txt('Type “Hi” on the LED matrix', -164, -24, { size: 24, weight: 600 });
+    txt('and then send back on MQTT', -164, 10, { size: 24, weight: 500, color: C.ink2 });
+    txt('on topic fred … “I am done”', -164, 44, { size: 24, weight: 500, color: C.ink2 });
+    ctx.restore();
+  }
+  ctx.restore();
+}
+
+const JSON_LINES = [
+  [['{', 'p'], ['"steps"', 'k'], [': [', 'p']],
+  [['  {', 'p'], ['"skill"', 'k'], [': ', 'p'], ['"show_icon"', 's'], [',', 'p']],
+  [['   ', 'p'], ['"icon"', 'k'], [': ', 'p'], ['"smile"', 's'], ['}', 'p']],
+  [[']}', 'p']],
+];
+const JSON_TOTAL = JSON_LINES.reduce((n, l) => n + l.reduce((m, [s]) => m + s.length, 0), 0);
+function codeBlock(x, y, chars, size = 34) {
+  let left = chars; const lh = size * 1.55; const cw = measure('M', size, 500, true);
+  let caret = null;
+  JSON_LINES.forEach((line, i) => {
+    let cx = x;
+    for (const [s, kind] of line) {
+      if (left <= 0) break;
+      const part = s.slice(0, left); left -= part.length;
+      const col = kind === 'k' ? C.blue2 : kind === 's' ? C.orange2 : '#8f9bb3';
+      txt(part, cx, y + i * lh, { size, mono: true, color: col, weight: 500 });
+      cx += part.length * cw; caret = [cx, y + i * lh];
+    }
+  });
+  return caret;
+}
+
+const CMD2 = '“show me something happy on the matrix please”';
+function sceneLlm(t) {
+  const [a, b] = S.llm; const k = env(t, a, b, .6, .5);
+  if (k <= 0) return; ctx.save(); ctx.globalAlpha = k;
+  const top = 150;
+  // left blue model panel
+  const e0 = eOut(prog(t, a + .2, a + 1));
+  ctx.save(); ctx.globalAlpha *= e0;
+  const lx = 120, ly = top, lw = 780, lh = 740;
+  glow(lx + 300, ly + 200, 420, 'rgba(76,141,255,.25)');
+  card(lx, ly, lw, lh, { r: 32, grad: ['rgba(34,62,128,.92)', 'rgba(16,26,58,.95)'], stroke: 'rgba(156,192,255,.35)' });
+  pill('No rule matched → the model plans', lx + 40, ly + 56, { size: 22, color: C.blue2, fill: 'rgba(76,141,255,.15)', stroke: 'rgba(156,192,255,.35)' });
+  txt('Qwen3-1.7B', lx + 40, ly + 136, { size: 60, weight: 800 });
+  txt('Q4_K_M · llama.cpp, on the board', lx + 40, ly + 194, { size: 30, weight: 500, color: C.blue2 });
+  // prompt cache bar: 1315 cached + 17 new
+  const cb = eIO(prog(t, a + 1.2, a + 3.0));
+  txt('Prompt tokens', lx + 40, ly + 278, { size: 26, weight: 600, color: C.ink2 });
+  const bw = lw - 80, bx = lx + 40, by = ly + 304;
+  rr(bx, by, bw, 34, 17); ctx.fillStyle = 'rgba(255,255,255,.08)'; ctx.fill();
+  const fC = bw * (1315 / 1332);
+  ctx.save(); rr(bx, by, bw, 34, 17); ctx.clip();
+  ctx.fillStyle = C.blue; ctx.fillRect(bx, by, fC * cb, 34);
+  const newA = prog(t, a + 3.0, a + 3.4);
+  ctx.fillStyle = C.orange; ctx.globalAlpha *= newA; ctx.fillRect(bx + fC, by, bw - fC, 34);
+  ctx.restore();
+  ctx.save(); ctx.globalAlpha *= prog(t, a + 2.6, a + 3.4);
+  txt('1315 cached', bx, by + 70, { size: 30, weight: 700 });
+  txt('+ 17 new tokens to read', bx + bw, by + 70, { size: 26, weight: 600, color: C.orange2, align: 'right' });
+  ctx.restore();
+  // stats from the board's log for this command
+  const stats = [['19', 'tokens written'], ['1.86', 'tokens per second'], ['16.9 s', 'total for this plan']];
+  stats.forEach(([v, l], i) => {
+    const e = eOut(prog(t, a + 7.6 + i * .4, a + 8.3 + i * .4));
+    const sw = 222, sx = lx + 40 + i * (sw + 17), sy = ly + 470;
+    ctx.save(); ctx.globalAlpha *= e;
+    rr(sx, sy, sw, 170, 22); ctx.fillStyle = 'rgba(255,255,255,.06)'; ctx.fill(); ctx.strokeStyle = 'rgba(255,255,255,.12)'; ctx.lineWidth = 1.5; ctx.stroke();
+    txt(v, sx + 24, sy + 66, { size: 52, weight: 800 });
+    txt(l, sx + 24, sy + 128, { size: 22, weight: 500, color: C.ink2 });
+    ctx.restore();
+  });
+  ctx.save(); ctx.globalAlpha *= eOut(prog(t, a + 8.8, a + 9.4));
+  txt('measured on the board for this command', lx + 40, ly + 686, { size: 22, weight: 500, color: C.ink3 });
+  ctx.restore();
+  ctx.restore();
+  // right code panel
+  const e1 = eOut(prog(t, a + .5, a + 1.3));
+  ctx.save(); ctx.globalAlpha *= e1;
+  const cx = 960, cy = top, cw = 840, ch = 740;
+  card(cx + 30 * (1 - e1), cy, cw, ch, { r: 32, fill: 'rgba(10,14,28,.94)' });
+  ['#ff5f57', '#febc2e', '#28c840'].forEach((c, i) => { ctx.beginPath(); ctx.arc(cx + 44 + i * 28, cy + 44, 8, 0, 7); ctx.fillStyle = c; ctx.fill(); });
+  txt('model output (raw)', cx + 150, cy + 45, { size: 24, mono: true, color: C.ink3 });
+  const eg = eOut(prog(t, a + 4.0, a + 4.8));
+  ctx.save(); ctx.globalAlpha *= eg;
+  pill('JSON grammar', cx + cw - 40 - (measure('JSON grammar', 22, 700) + 40 + 22), cy + 45, { size: 22, weight: 700, dot: C.blue, color: C.blue2, fill: 'rgba(76,141,255,.14)', stroke: 'rgba(156,192,255,.45)' });
+  ctx.restore();
+  // the command being planned
+  ctx.save(); ctx.globalAlpha *= eOut(prog(t, a + .8, a + 1.5));
+  txt('command', cx + 50, cy + 120, { size: 22, weight: 600, color: C.ink3 });
+  txt(CMD2, cx + 50, cy + 162, { size: 28, weight: 600 });
+  ctx.restore();
+  const chars = Math.floor(JSON_TOTAL * prog(t, a + 3.6, a + 7.4));
+  const caret = codeBlock(cx + 50, cy + 270, chars, 36);
+  if (caret && t < a + 7.8 && Math.floor(t * 3) % 2 === 0) { ctx.fillStyle = C.orange; ctx.fillRect(caret[0] + 2, caret[1] - 22, 3, 44); }
+  ctx.save(); ctx.globalAlpha *= env(t, a + 3.6, a + 7.6, .4, .4);
+  pill('shown sped up', cx + 50, cy + ch - 60, { size: 22, weight: 600, color: C.ink2 });
+  ctx.restore();
+  ctx.save(); ctx.globalAlpha *= eOut(prog(t, a + 7.6, a + 8.2));
+  check(cx + 68, cy + ch - 60, 18);
+  txt('Valid JSON, every time', cx + 98, cy + ch - 58, { size: 28, weight: 700 });
+  ctx.restore();
+  ctx.restore();
+  ctx.restore();
+}
+
+function stepCard(x, y, w, title, detail, okA, scanA) {
+  card(x, y, w, 120, { r: 24, fill: 'rgba(22,30,52,.95)', stroke: okA > 0 ? `rgba(52,211,153,${.25 + .5 * okA})` : undefined });
+  txt(title, x + 30, y + 44, { size: 30, weight: 700, mono: true, color: C.ink });
+  txt(detail, x + 30, y + 86, { size: 26, weight: 500, color: C.ink2 });
+  if (okA > 0) check(x + w - 50, y + 60, 24, C.green, okA);
+}
+function sceneChecks(t) {
+  const [a, b] = S.checks; const k = env(t, a, b, .6, .5);
+  if (k <= 0) return; ctx.save(); ctx.globalAlpha = k;
+  const rules = [
+    ['validate()', 'known skills, sane values'],
+    ['Motors', 'only if the command names a motor'],
+    ['Servo', 'angle 0–180, and said by the user'],
+  ];
+  rules.forEach(([h1, h2], i) => {
+    const e = eOut(prog(t, a + .3 + i * .3, a + 1.0 + i * .3));
+    const x = 140 + i * 560, y = 150;
+    ctx.save(); ctx.globalAlpha *= e;
+    card(x, y + 20 * (1 - e), 520, 150, { r: 24, stroke: 'rgba(255,122,26,.3)' });
+    pill(i === 0 ? 'Check' : 'Grounding', x + 30, y + 48 + 20 * (1 - e), { size: 20, weight: 700, color: C.orange2, fill: 'rgba(255,122,26,.12)', stroke: 'rgba(255,122,26,.4)' });
+    txt(h1, x + 30, y + 98 + 20 * (1 - e), { size: 30, weight: 700, mono: i === 0 });
+    txt(h2, x + 30, y + 130 + 20 * (1 - e), { size: 23, weight: 500, color: C.ink2 });
+    ctx.restore();
+  });
+  // gate
+  const eg = eOut(prog(t, a + .6, a + 1.4));
+  const gx = 960;
+  ctx.save(); ctx.globalAlpha *= eg;
+  const lg = ctx.createLinearGradient(0, 360, 0, 860); lg.addColorStop(0, 'rgba(255,122,26,0)'); lg.addColorStop(.5, 'rgba(255,122,26,.95)'); lg.addColorStop(1, 'rgba(255,122,26,0)');
+  ctx.fillStyle = lg; ctx.fillRect(gx - 2, 360, 4, 500);
+  glow(gx, 610, 200, 'rgba(255,122,26,.18)');
+  ctx.restore();
+  const steps = [['show_icon', '“smile” · from the model’s plan']];
+  steps.forEach(([ti, de], i) => {
+    const st = a + 1.4 + i * .8;
+    const p = eIO(prog(t, st, st + 2.4));
+    const w = 560, x = lerp(140, 1220, p), y = 520 + i * 170;
+    const ok = (x + w / 2 > gx) ? eBack(prog(t, st + 1.2, st + 1.6)) : 0;
+    ctx.save(); ctx.globalAlpha *= eOut(prog(t, st - .4, st + .2));
+    stepCard(x, y, w, ti, de, clamp(ok, 0, 1.2), 0);
+    ctx.restore();
+  });
+  ctx.restore();
+}
+
+function skillTile(x, y, w, label, hl) {
+  rr(x, y, w, 70, 20);
+  ctx.fillStyle = hl > 0 ? `rgba(255,122,26,${.1 + .18 * hl})` : 'rgba(255,255,255,.05)'; ctx.fill();
+  ctx.strokeStyle = hl > 0 ? `rgba(255,122,26,${.3 + .6 * hl})` : 'rgba(255,255,255,.12)'; ctx.lineWidth = 1.5; ctx.stroke();
+  txt(label, x + w / 2, y + 36, { size: 24, weight: 600, align: 'center', color: hl > .3 ? C.ink : C.ink2 });
+}
+function sceneSkills(t) {
+  const [a, b] = S.skills; const k = env(t, a, b, .6, .5);
+  if (k <= 0) return; ctx.save(); ctx.globalAlpha = k;
+  const tiles = ['LED matrix', 'IMU yaw', 'MQTT reply', 'Motors & servo', 'Build plans', 'Camera look'];
+  const tw = 262, gap = 18, x0 = W / 2 - (tiles.length * tw + (tiles.length - 1) * gap) / 2;
+  tiles.forEach((s, i) => {
+    const e = eOut(prog(t, a + .1 + i * .08, a + .7 + i * .08));
+    const hl = i === 0 ? env(t, a + .8, a + 4, .3, .4) : i === 2 ? env(t, a + 3.9, b, .3, .3) : 0;
+    ctx.save(); ctx.globalAlpha *= e; skillTile(x0 + i * (tw + gap), 130 + 16 * (1 - e), tw, s, hl); ctx.restore();
+  });
+  // board with Hi
+  const eb = eOut(prog(t, a, a + .8));
+  ctx.save(); ctx.globalAlpha *= eb;
+  board(130, 330, 1.25, ledHi((r, c) => eOut(prog(t, a + .9 + c * .09 + r * .02, a + 1.2 + c * .09 + r * .02))), { brain: 0 });
+  ctx.restore();
+  ctx.save(); ctx.globalAlpha *= eOut(prog(t, a + .6, a + 1.2));
+  pill('Plan from the strict rule: show_text, send_message', 130, 870, { size: 22, color: C.orange2, fill: 'rgba(255,122,26,.1)', stroke: 'rgba(255,122,26,.4)' });
+  ctx.restore();
+  // laptop "fred"
+  const fx = 1180, fy = 330, fw = 620, fh = 420;
+  const ef = eOut(prog(t, a + 3.2, a + 4.0));
+  ctx.save(); ctx.globalAlpha *= ef;
+  card(fx + 40 * (1 - ef), fy, fw, fh, { r: 28 });
+  txt('MQTT subscriber', fx + 40, fy + 56, { size: 24, weight: 600, color: C.ink3 });
+  pill('topic: fred', fx + 40, fy + 112, { size: 26, mono: true, color: C.orange2, fill: 'rgba(255,122,26,.1)', stroke: 'rgba(255,122,26,.5)' });
+  ctx.restore();
+  // message flight
+  const pm = prog(t, a + 4.2, a + 5.3);
+  const P0 = [130 + 560 * 1.25 - 20, 470], P3 = [fx + 60, fy + 230];
+  if (pm > 0 && pm < 1) {
+    const p = bez(P0, [900, 300], [1050, 300], P3, eIO(pm));
+    packet(p, C.orange, 12);
+  }
+  const em = eBack(prog(t, a + 5.2, a + 5.7));
+  if (em > 0) {
+    ctx.save(); ctx.globalAlpha *= clamp(em);
+    const bw = 380, bh = 110, bx = fx + 40, by = fy + 190;
+    ctx.translate(bx, by + bh / 2); ctx.scale(lerp(.8, 1, clamp(em, 0, 1.1)), lerp(.8, 1, clamp(em, 0, 1.1))); ctx.translate(-bx, -(by + bh / 2));
+    rr(bx, by, bw, bh, 26); ctx.fillStyle = C.orange; ctx.fill();
+    txt('I am done', bx + 36, by + bh / 2 + 2, { size: 44, weight: 800, color: '#1a0d02' });
+    ctx.restore();
+  }
+  // replies chips
+  const ec = eOut(prog(t, a + 5.8, a + 6.4));
+  ctx.save(); ctx.globalAlpha *= ec;
+  let x = fx + 40; const y = fy + fh - 60;
+  x += pill('/reply', x, y, { size: 22, mono: true, color: C.ink2 }) + 12;
+  x += pill('/status anytime', x, y, { size: 22, mono: true, color: C.ink2 }) + 12;
+  pill('/log JSON', x, y, { size: 22, mono: true, color: C.ink2 });
+  ctx.restore();
+  ctx.restore();
+}
+
+function sceneSmile(t) {
+  const [a, b] = S.smile; const k = env(t, a, b, .6, .5);
+  if (k <= 0) return; ctx.save(); ctx.globalAlpha = k;
+  const eb = eOut(prog(t, a, a + .8));
+  ctx.save(); ctx.globalAlpha *= eb;
+  board(130, 300, 1.25, (r, c) => SMILE[r][c] === '#' ? eOut(prog(t, a + .7 + c * .05, a + 1.0 + c * .05)) : 0, { brain: .5 });
+  ctx.restore();
+  const e = eOut(prog(t, a + .6, a + 1.3));
+  ctx.save(); ctx.globalAlpha *= e;
+  card(1120 + 30 * (1 - e), 300, 680, 420, { r: 28, stroke: 'rgba(156,192,255,.4)' });
+  pill('Command 2', 1160, 360, { size: 22, weight: 700, dot: C.blue, color: C.blue2, fill: 'rgba(76,141,255,.14)', stroke: 'rgba(156,192,255,.45)' });
+  txt('“show me something happy', 1160, 430, { size: 30, weight: 600 });
+  txt('on the matrix please”', 1160, 470, { size: 30, weight: 600 });
+  txt('show_icon · smile', 1160, 550, { size: 30, weight: 700, mono: true, color: C.orange2 });
+  check(1180, 630, 18);
+  txt('passed the checks, then ran', 1212, 632, { size: 26, weight: 600, color: C.ink2 });
+  ctx.restore();
+  ctx.restore();
+}
+
+function sceneRefuse(t) {
+  const [a, b] = S.refuse; const k = env(t, a, b, .6, .5);
+  if (k <= 0) return; ctx.save(); ctx.globalAlpha = k;
+  const e1 = eOut(prog(t, a + .1, a + .8));
+  ctx.save(); ctx.globalAlpha *= e1;
+  card(W / 2 - 420, 170 + 20 * (1 - e1), 840, 120, { r: 60 });
+  txt('“Open the garage door”', W / 2, 232 + 20 * (1 - e1), { size: 48, weight: 700, align: 'center' });
+  ctx.restore();
+  // arrow down
+  const ea = prog(t, a + .8, a + 1.5);
+  ctx.save(); ctx.globalAlpha *= ea;
+  curve([W / 2, 300], [W / 2, 340], [W / 2, 360], [W / 2, 400], { dash: [8, 10], offset: -t * 40 });
+  ctx.restore();
+  // jim small
+  ctx.save(); ctx.globalAlpha *= eOut(prog(t, a + .5, a + 1.2));
+  board(W / 2 - 168, 410, .6, null, {});
+  ctx.restore();
+  // refusal card
+  const er = eBack(prog(t, a + 1.6, a + 2.2));
+  if (er > 0) {
+    ctx.save(); ctx.globalAlpha *= clamp(er);
+    const cw = 900, cx = W / 2 - cw / 2, cy = 680;
+    card(cx, cy, cw, 200, { r: 30, stroke: 'rgba(255,90,95,.55)', grad: ['rgba(60,24,32,.9)', 'rgba(30,18,30,.92)'] });
+    cross(cx + 70, cy + 70, 28, C.red);
+    txt('Refused, honestly', cx + 120, cy + 70, { size: 42, weight: 800 });
+    txt('Out of domain: no motor runs, no made-up answer', cx + 120, cy + 126, { size: 26, weight: 500, color: C.ink2 });
+    txt('The reason goes back on /reply', cx + 120, cy + 164, { size: 24, weight: 500, color: C.ink3 });
+    ctx.restore();
+  }
+  ctx.restore();
+}
+
+// ---------- phone mockups ----------
+function phoneFrame(x, y, w, h, drawScreen, shotKey) {
+  ctx.save();
+  ctx.shadowColor = 'rgba(0,0,0,.6)'; ctx.shadowBlur = 60; ctx.shadowOffsetY = 24;
+  rr(x, y, w, h, 54); ctx.fillStyle = '#1c2230'; ctx.fill(); ctx.restore();
+  rr(x + 1, y + 1, w - 2, h - 2, 53); ctx.strokeStyle = 'rgba(255,255,255,.25)'; ctx.lineWidth = 2; ctx.stroke();
+  const sx = x + 12, sy = y + 12, sw = w - 24, sh = h - 24;
+  ctx.save(); rr(sx, sy, sw, sh, 44); ctx.clip();
+  const img = shotKey && IMG[shotKey];
+  if (img) {
+    const r = Math.max(sw / img.width, sh / img.height);
+    const iw = img.width * r, ih = img.height * r;
+    ctx.drawImage(img, sx + (sw - iw) / 2, sy, iw, ih);
+  } else {
+    ctx.fillStyle = '#f6f7fb'; ctx.fillRect(sx, sy, sw, sh);
+    drawScreen(sx, sy, sw, sh);
+  }
+  ctx.restore();
+}
+function tabBar(sx, sy, sw, sh, active) {
+  const tabs = ['Talk', 'Build', 'Camera', 'Stats', 'More'];
+  const y = sy + sh - 78;
+  ctx.fillStyle = '#ffffff'; ctx.fillRect(sx, y, sw, 78);
+  ctx.fillStyle = '#e4e7ee'; ctx.fillRect(sx, y, sw, 1.5);
+  tabs.forEach((t, i) => {
+    const cx = sx + sw * (i + .5) / tabs.length;
+    const on = t === active;
+    ctx.beginPath(); ctx.arc(cx, y + 26, 8, 0, 7); ctx.fillStyle = on ? C.orange : '#c4c9d4'; ctx.fill();
+    txt(t, cx, y + 52, { size: 17, weight: on ? 700 : 500, color: on ? '#d35f0a' : '#7b8496', align: 'center' });
+  });
+}
+function screenBuild(t, t0) {
+  return (sx, sy, sw, sh) => {
+    const dk = '#111827', mid = '#5b6475';
+    txt('Build', sx + 26, sy + 92, { size: 36, weight: 800, color: dk });
+    txt('A robot car that turns', sx + 26, sy + 132, { size: 20, weight: 500, color: mid });
+    const blocks = [
+      ['You have', ['UNO Q', 'MPU-6050', 'TT motor ×2'], '#e8f7ef', '#178a55'],
+      ['Print (STL)', ['Motor mount', 'Base plate'], '#fff1e6', '#c4560a'],
+    ];
+    let y = sy + 160;
+    blocks.forEach(([h, chips, bg, fg], i) => {
+      const e = eOut(prog(t, t0 + .4 + i * .4, t0 + 1 + i * .4));
+      const bh = i === 0 ? 150 : 116;
+      ctx.save(); ctx.globalAlpha *= e;
+      rr(sx + 18, y, sw - 36, bh, 18); ctx.fillStyle = '#ffffff'; ctx.fill(); ctx.strokeStyle = '#e4e7ee'; ctx.lineWidth = 1.5; ctx.stroke();
+      txt(h, sx + 36, y + 30, { size: 19, weight: 700, color: dk });
+      let cx = sx + 36, cy = y + 76;
+      chips.forEach(c => {
+        const cw = measure(c, 16, 600) + 26;
+        if (cx + cw > sx + sw - 30) { cx = sx + 36; cy += 34; }
+        rr(cx, cy - 15, cw, 30, 15); ctx.fillStyle = bg; ctx.fill();
+        txt(c, cx + 13, cy + 1, { size: 16, weight: 600, color: fg }); cx += cw + 8;
+      });
+      ctx.restore();
+      y += bh + 16;
+    });
+    // picture step
+    const e = eOut(prog(t, t0 + 1.3, t0 + 1.9));
+    ctx.save(); ctx.globalAlpha *= e;
+    rr(sx + 18, y, sw - 36, 190, 18); ctx.fillStyle = '#ffffff'; ctx.fill(); ctx.strokeStyle = '#e4e7ee'; ctx.stroke();
+    txt('Step 2 of 6', sx + 36, y + 30, { size: 19, weight: 700, color: dk });
+    rr(sx + 36, y + 52, sw - 72, 126, 12); ctx.fillStyle = '#eef1f6'; ctx.fill();
+    // little drawing: plate with two motors
+    const px = sx + sw / 2, py = y + 115;
+    rr(px - 80, py - 26, 160, 52, 8); ctx.fillStyle = '#ffb070'; ctx.fill();
+    rr(px - 112, py - 18, 30, 36, 6); ctx.fillStyle = '#facc15'; ctx.fill();
+    rr(px + 82, py - 18, 30, 36, 6); ctx.fillStyle = '#facc15'; ctx.fill();
+    for (let i = 0; i < 6; i++) { ctx.beginPath(); ctx.arc(px - 60 + i * 24, py, 4, 0, 7); ctx.fillStyle = '#c4560a'; ctx.fill(); }
+    ctx.restore();
+    tabBar(sx, sy, sw, sh, 'Build');
+  };
+}
+function mpu(x, y, s) { // stylized MPU-6050 breakout
+  ctx.save(); ctx.translate(x, y); ctx.scale(s, s);
+  rr(-80, -60, 160, 120, 8); ctx.fillStyle = '#2b3a8f'; ctx.fill();
+  for (let i = 0; i < 8; i++) { ctx.beginPath(); ctx.arc(-63 + i * 18, -44, 5, 0, 7); ctx.fillStyle = '#d9b45a'; ctx.fill(); }
+  rr(-22, -12, 44, 44, 4); ctx.fillStyle = '#111'; ctx.fill();
+  rr(40, 10, 18, 10, 2); ctx.fillStyle = '#e5e7eb'; ctx.fill();
+  ctx.restore();
+}
+function screenCamera(t, t0) {
+  return (sx, sy, sw, sh) => {
+    const g = ctx.createLinearGradient(sx, sy, sx + sw, sy + sh); g.addColorStop(0, '#dff3ea'); g.addColorStop(.5, '#f1f1f7'); g.addColorStop(1, '#ece6fb');
+    ctx.fillStyle = g; ctx.fillRect(sx, sy, sw, sh);
+    txt('Camera', sx + 24, sy + 104, { size: 34, weight: 800, color: '#111827' });
+    // viewfinder
+    const vx = sx + 50, vy = sy + 140, vw = sw - 100, vh = 300;
+    ctx.save(); rr(vx, vy, vw, vh, 26); ctx.clip();
+    const wg = ctx.createLinearGradient(vx, vy, vx, vy + vh); wg.addColorStop(0, '#9a6a43'); wg.addColorStop(1, '#7a5233');
+    ctx.fillStyle = wg; ctx.fillRect(vx, vy, vw, vh);
+    for (let i = 0; i < 14; i++) { ctx.fillStyle = 'rgba(0,0,0,.06)'; ctx.fillRect(vx, vy + i * 22, vw, 8); }
+    const cx = vx + vw / 2, cy = vy + vh / 2;
+    mpu(cx + 4 * Math.sin(t * 1.3), cy + 3 * Math.cos(t * 1.1), .8);
+    const q = 190, X = cx - q / 2, Y = cy - q / 2;
+    ctx.setLineDash([10, 8]); ctx.strokeStyle = 'rgba(255,255,255,.9)'; ctx.lineWidth = 3; rr(X, Y, q, q, 8); ctx.stroke(); ctx.setLineDash([]);
+    const sp = prog(t, t0 + .6, t0 + 2.2);
+    if (sp > 0 && sp < 1) { const yy = Y + q * eIO(sp); ctx.fillStyle = 'rgba(255,122,26,.95)'; ctx.fillRect(X + 4, yy, q - 8, 3); }
+    ctx.restore();
+    txt('hold the part inside the square', sx + sw / 2, vy + vh + 30, { size: 16, weight: 500, color: '#5b6475', align: 'center' });
+    // result card
+    const by = vy + vh + 64;
+    rr(sx + 18, by, sw - 36, 150, 22); ctx.fillStyle = '#fbfbfd'; ctx.fill(); ctx.strokeStyle = '#e4e7ee'; ctx.lineWidth = 1.5; ctx.stroke();
+    txt('WHAT JIM LAST SAW', sx + 40, by + 34, { size: 15, weight: 800, color: '#4b5563', ls: 1 });
+    const e = eBack(prog(t, t0 + 2.2, t0 + 2.7));
+    if (e > 0) {
+      ctx.save(); ctx.globalAlpha *= clamp(e);
+      txt('MPU-6050', sx + 40, by + 80, { size: 34, weight: 800, color: '#111827' });
+      txt('named on the phone by MobileCLIP-S0', sx + 40, by + 120, { size: 15, weight: 500, color: '#5b6475' });
+      ctx.restore();
+    } else txt('looking\u2026', sx + 40, by + 80, { size: 24, weight: 500, color: '#9aa3b2' });
+    rr(sx + sw - 132, sy + 82, 112, 32, 16); ctx.fillStyle = 'rgba(17,24,39,.75)'; ctx.fill();
+    txt('illustration', sx + sw - 76, sy + 99, { size: 16, weight: 700, color: '#ffffff', align: 'center' });
+    tabBar(sx, sy, sw, sh, 'Camera');
+  };
+}
+function screenAR(t, t0) { // fallback if the AR screenshot is missing
+  return (sx, sy, sw, sh) => { ctx.fillStyle = '#8a5d3b'; ctx.fillRect(sx, sy, sw, sh);
+    txt('AR view', sx + sw / 2, sy + sh / 2, { size: 30, weight: 700, color: '#fff', align: 'center' }); };
+}
+function arCard(x, y, w, h, t, t0) {
+  card(x, y, w, h, { r: 28 });
+  txt('AR preview on a printed marker', x + 36, y + 50, { size: 28, weight: 700 });
+  // isometric marker
+  const cx = x + w / 2, cy = y + h * .62;
+  const iso = (u, v) => [cx + (u - v) * .9, cy + (u + v) * .45];
+  const N = 6, S2 = 34; // 6x6 ArUco-like grid incl. border
+  const pat = ['######', '#..#.#', '##..##', '#.##.#', '#...##', '######'];
+  for (let r = 0; r < N; r++) for (let c = 0; c < N; c++) {
+    const u = (c - N / 2) * S2, v = (r - N / 2) * S2;
+    const p = [iso(u, v), iso(u + S2, v), iso(u + S2, v + S2), iso(u, v + S2)];
+    ctx.beginPath(); ctx.moveTo(...p[0]); p.slice(1).forEach(q => ctx.lineTo(...q)); ctx.closePath();
+    ctx.fillStyle = pat[r][c] === '#' ? '#0f1115' : '#f2f3f5'; ctx.fill();
+  }
+  // white margin outline
+  // robot rising
+  const e = eOut(prog(t, t0 + .5, t0 + 1.6));
+  const hgt = 70 * e, bob = 4 * Math.sin(t * 2);
+  const top = (u, v, z) => { const p = iso(u, v); return [p[0], p[1] - z]; };
+  ctx.save(); ctx.globalAlpha *= e;
+  const s = 52;
+  const z0 = 14 + bob * .5, z1 = z0 + hgt;
+  // shadow
+  ctx.beginPath(); ctx.ellipse(cx, cy + 4, 70, 32, 0, 0, 7); ctx.fillStyle = 'rgba(0,0,0,.18)'; ctx.fill();
+  const face = (pts, col) => { ctx.beginPath(); ctx.moveTo(...pts[0]); pts.slice(1).forEach(q => ctx.lineTo(...q)); ctx.closePath(); ctx.fillStyle = col; ctx.fill(); };
+  // body box from z0 to z1
+  face([top(s, -s, z0), top(s, s, z0), top(s, s, z1), top(s, -s, z1)], '#c4560a');
+  face([top(-s, s, z0), top(s, s, z0), top(s, s, z1), top(-s, s, z1)], '#e8690f');
+  face([top(-s, -s, z1), top(s, -s, z1), top(s, s, z1), top(-s, s, z1)], '#ffa35c');
+  // wheels
+  [[s + 4, -s * .4], [s + 4, s * .6]].forEach(([u, v]) => { const p = top(u, v, z0 + 4); ctx.beginPath(); ctx.ellipse(p[0] + 6, p[1] - 6, 14, 22, -.5, 0, 7); ctx.fillStyle = '#1f2937'; ctx.fill(); });
+  [[-s * .4, s + 4], [s * .6, s + 4]].forEach(([u, v]) => { const p = top(u, v, z0 + 4); ctx.beginPath(); ctx.ellipse(p[0] - 6, p[1] - 6, 14, 22, .5, 0, 7); ctx.fillStyle = '#111827'; ctx.fill(); });
+  ctx.restore();
+  pill('ArUco marker', x + 36, y + h - 40, { size: 20, color: C.ink2 });
+}
+
+function scenePhone(t) {
+  const [a, b] = S.phone; const k = env(t, a, b, .6, .5);
+  if (k <= 0) return; ctx.save(); ctx.globalAlpha = k;
+  const pw = 360, ph = 760, py = 150;
+  const phones = [
+    [120, a, screenBuild(t, a + .3), 'build', 'Build tab: parts to print and get'],
+    [540, a + 1.4, screenAR(t, a + 1.6), 'ar', 'AR on a printed ArUco marker'],
+    [960, a + 3.4, screenCamera(t, a + 3.8), null, 'Camera tab (illustration)'],
+  ];
+  phones.forEach(([x, st, scr, key, label]) => {
+    const e = eOut(prog(t, st, st + .9));
+    ctx.save(); ctx.globalAlpha *= e;
+    phoneFrame(x, py + 40 * (1 - e), pw, ph, scr, key);
+    ctx.restore();
+  });
+  const feats = [
+    ['Build plans from your inventory', C.orange, a + .8], ['Parametric STL parts', C.orange, a + 1.3],
+    ['Picture steps and AR', C.orange, a + 1.9], ['MobileCLIP-S0 names parts', C.blue, a + 5.0],
+    ['Request and answer encrypted', C.blue, a + 5.6],
+  ];
+  feats.forEach(([s, col, st], i) => {
+    const e = eOut(prog(t, st, st + .6));
+    ctx.save(); ctx.globalAlpha *= e;
+    const y = 300 + i * 92 + (i >= 3 ? 40 : 0);
+    if (i === 4) iconLock(1412, y, .85, C.blue2);
+    else { ctx.beginPath(); ctx.arc(1412, y, 8, 0, 7); ctx.fillStyle = col; ctx.fill(); }
+    txt(s, 1438, y + 1, { size: 27, weight: 600 });
+    ctx.restore();
+  });
+  ctx.save(); ctx.globalAlpha *= eOut(prog(t, a + .4, a + 1));
+  txt('Build Buddy, the phone app', 1398, 210, { size: 24, weight: 600, color: C.ink3 });
+  ctx.restore();
+  ctx.restore();
+}
+
+function sceneEnd(t) {
+  const [a, b] = S.end; const k = env(t, a, b + 1, .7, .1);
+  if (k <= 0) return; ctx.save(); ctx.globalAlpha = k;
+  const fadeOut = 1 - prog(t, b - .6, b);
+  ctx.globalAlpha *= fadeOut;
+  txt('How Jim works', W / 2, 220, { size: 84, weight: 800, align: 'center', alpha: eOut(prog(t, a, a + .7)) });
+  const nodes = [['MQTT', C.orange], ['Fast path', C.orange], ['LLM, if needed', C.blue], ['Checks', C.orange], ['Skills', C.orange]];
+  const nw = 270, gap = 60, x0 = W / 2 - (nodes.length * nw + (nodes.length - 1) * gap) / 2, y = 420;
+  nodes.forEach(([s, col], i) => {
+    const e = eOut(prog(t, a + .3 + i * .18, a + .8 + i * .18));
+    const x = x0 + i * (nw + gap);
+    ctx.save(); ctx.globalAlpha *= e;
+    card(x, y + 20 * (1 - e), nw, 120, { r: 26, stroke: col === C.blue ? 'rgba(156,192,255,.5)' : 'rgba(255,122,26,.45)', grad: col === C.blue ? ['rgba(40,70,140,.85)', 'rgba(24,40,90,.9)'] : undefined });
+    txt(s, x + nw / 2, y + 60 + 20 * (1 - e), { size: 32, weight: 700, align: 'center' });
+    if (i < nodes.length - 1) {
+      ctx.beginPath(); ctx.moveTo(x + nw + 12, y + 60); ctx.lineTo(x + nw + gap - 12, y + 60);
+      ctx.strokeStyle = 'rgba(255,255,255,.35)'; ctx.lineWidth = 3; ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(x + nw + gap - 12, y + 60); ctx.lineTo(x + nw + gap - 22, y + 52); ctx.lineTo(x + nw + gap - 22, y + 68); ctx.closePath(); ctx.fillStyle = 'rgba(255,255,255,.35)'; ctx.fill();
+    }
+    ctx.restore();
+  });
+  const e2 = eOut(prog(t, a + 1.3, a + 2));
+  txt('Plans made on the board, checked before they run.', W / 2, 680, { size: 40, weight: 500, color: C.ink2, align: 'center', alpha: e2 });
+  txt('Tufts ME193 · Final project · Arduino UNO Q', W / 2, 800, { size: 26, weight: 600, color: C.ink3, align: 'center', alpha: e2 });
+  ctx.restore();
+}
+
+function render(t) {
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.globalAlpha = 1;
+  background(t);
+  sceneTitle(t); sceneMeet(t); sceneMqtt(t); sceneFast(t); sceneLlm(t); sceneChecks(t);
+  sceneSkills(t); sceneSmile(t); sceneRefuse(t); scenePhone(t); sceneEnd(t);
+  tracker(t);
+  caption(t);
+}
+window.render = render;
+window.DURATION = DURATION;
+
+// load optional screenshots, then mark ready
+window.__ready = false;
+(async () => {
+  try { await document.fonts.ready; } catch (e) {}
+  await Promise.all(Object.entries(SHOTS).map(([k, src]) => new Promise(res => {
+    const im = new Image(); im.onload = () => { IMG[k] = im; res(); }; im.onerror = () => res(); im.src = src;
+  })));
+  render(0);
+  window.__ready = true;
+  if (!/[?&]norun/.test(location.search)) { // live preview in a normal browser
+    const t0 = performance.now();
+    const loop = () => { render(((performance.now() - t0) / 1000) % DURATION); requestAnimationFrame(loop); };
+    requestAnimationFrame(loop);
+  }
+})();
+</script>
+</body>
+</html>
