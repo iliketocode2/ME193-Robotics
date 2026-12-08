@@ -14,7 +14,7 @@
 (function () {
   const t0 = Date.now(), MAX = 4000;
   const lines = window.__jimDebug = [];
-  const show = /[?&]debug=1\b/.test(location.search);
+  window.__jimDebugShow = /[?&]debug=1\b/.test(location.search);   // Settings › "Show the debug log" turns it on later
   const text = x => {
     if (x instanceof Error) return x.name + ": " + x.message + (x.stack ? "\n    " + x.stack.split("\n").slice(0, 4).join("\n    ") : "");
     if (x && typeof x === "object") { try { return JSON.stringify(x).slice(0, 500); } catch (e) { return String(x); } }
@@ -24,7 +24,7 @@
     const line = `${((Date.now() - t0) / 1000).toFixed(1)}s ${kind ? kind + ": " : ""}${s}`;
     lines.push(line);
     if (lines.length > MAX) lines.splice(0, lines.length - MAX);
-    if (!show) return;
+    if (!window.__jimDebugShow) return;
     const el = document.getElementById("debug");
     if (el) { el.textContent += line + "\n"; el.scrollTop = el.scrollHeight; }
   }
@@ -46,72 +46,149 @@
 </script>
 <link rel="icon" href="data:,">
 <style>
+  /* Look: iOS-style "liquid glass". A soft colorful gradient sits behind everything so the
+     blur reads. Only the chrome is real glass (status pill, tab bar, toast, the small
+     controls over the camera): few blurred layers, and none over the live video except
+     those controls. Content cards are frosted (translucent, no blur), which is cheap. */
   :root {
-    --bg: #f6f5f1; --panel: #ffffff; --ink: #1d1d1b; --muted: #6b6a66; --line: #e2e0da;
-    --accent: #2f6f4f; --accent-ink: #ffffff; --you: #e8efe9; --jim: #ffffff; --warn: #a3452f;
+    color-scheme: light dark;
+    --ink: #17181c; --muted: #50525a; --accent: #2a6446; --accent-text: #24583d; --accent-ink: #ffffff;
+    --warn: #a3412b; --focus: #1a5fd0; --line: rgba(20, 24, 40, .12);
+    --glass: rgba(255, 255, 255, .58); --glass-solid: #f4f5f8; --card: rgba(255, 255, 255, .80); --card-solid: #ffffff;
+    --rim: rgba(255, 255, 255, .75); --hi: rgba(255, 255, 255, .85);
+    --shadow: 0 10px 30px rgba(24, 32, 64, .14), 0 1px 2px rgba(24, 32, 64, .08);
+    --you: rgba(214, 236, 223, .92); --btn: rgba(255, 255, 255, .72); --tab-on: rgba(255, 255, 255, .85);
+    --bg-grad: radial-gradient(60% 45% at 12% 8%, #bfe8d6 0%, transparent 70%),
+               radial-gradient(55% 45% at 92% 18%, #d9d0ff 0%, transparent 70%),
+               radial-gradient(70% 50% at 45% 105%, #ffdcc8 0%, transparent 70%),
+               linear-gradient(180deg, #eef2f7, #f3eff4);
+    --primary-grad: linear-gradient(180deg, #33784f, #2a6446);
+    --blur: blur(22px) saturate(180%);
   }
   @media (prefers-color-scheme: dark) {
     :root {
-      --bg: #141413; --panel: #1f1f1d; --ink: #ecebe6; --muted: #9a9993; --line: #33322f;
-      --accent: #5fae86; --accent-ink: #0f1a14; --you: #22302a; --jim: #1f1f1d; --warn: #e08a72;
+      --ink: #eef0f4; --muted: #b0b3bc; --accent: #5fae86; --accent-text: #7fcca3; --accent-ink: #0c1a12;
+      --warn: #f09a82; --focus: #8ab4ff; --line: rgba(255, 255, 255, .12);
+      --glass: rgba(34, 36, 46, .55); --glass-solid: #1d1f27; --card: rgba(30, 32, 42, .80); --card-solid: #1d1f27;
+      --rim: rgba(255, 255, 255, .16); --hi: rgba(255, 255, 255, .14);
+      --shadow: 0 10px 30px rgba(0, 0, 0, .45), 0 1px 2px rgba(0, 0, 0, .3);
+      --you: rgba(46, 82, 64, .92); --btn: rgba(255, 255, 255, .10); --tab-on: rgba(255, 255, 255, .16);
+      --bg-grad: radial-gradient(60% 45% at 12% 8%, #17402f 0%, transparent 70%),
+                 radial-gradient(55% 45% at 92% 18%, #2e2760 0%, transparent 70%),
+                 radial-gradient(70% 50% at 45% 105%, #4a2a24 0%, transparent 70%),
+                 linear-gradient(180deg, #0c0e13, #111018);
+      --primary-grad: linear-gradient(180deg, #6cbb92, #57a37c);
     }
   }
   * { box-sizing: border-box; }
-  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--ink);
-    font: 16px/1.4 -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif; }
-  body { display: flex; flex-direction: column; padding: env(safe-area-inset-top) 16px env(safe-area-inset-bottom);
+  html { height: 100%; -webkit-text-size-adjust: 100%; }
+  html, body { margin: 0; color: var(--ink);
+    font: 16px/1.4 -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", system-ui, sans-serif; }
+  html { background: var(--glass-solid); }
+  /* the backdrop the glass blurs (a fixed layer: background-attachment: fixed is unreliable on iOS) */
+  body::before { content: ""; position: fixed; inset: 0; z-index: -1; background: var(--bg-grad); }
+  /* exactly one screen tall (dvh: the iPhone toolbar comes and goes); each screen scrolls itself */
+  body { display: flex; flex-direction: column; height: 100vh; height: 100dvh; overflow: hidden;
+    padding: env(safe-area-inset-top) env(safe-area-inset-right) 0 env(safe-area-inset-left);
     -webkit-user-select: none; user-select: none; }
-  header { display: flex; align-items: center; justify-content: space-between; padding: 14px 0 8px; }
-  h1 { font-size: 20px; margin: 0; letter-spacing: -0.01em; }
-  .pill { font-size: 13px; color: var(--muted); display: flex; align-items: center; gap: 6px; }
-  .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--muted); }
-  .dot.on { background: var(--accent); } .dot.off { background: var(--warn); }
-  #doing { font-size: 14px; font-weight: 600; color: var(--accent); min-height: 20px; font-variant-numeric: tabular-nums; }
-  #voicebar { font-size: 12px; color: var(--muted); min-height: 16px; margin-bottom: 6px; }
-  #voicebar.warn { color: var(--warn); }
-  #log { flex: 1; overflow-y: auto; display: flex; flex-direction: column; gap: 8px; padding-bottom: 8px;
-    -webkit-user-select: text; user-select: text; }
-  .msg { max-width: 85%; padding: 9px 12px; border-radius: 14px; border: 1px solid var(--line);
-    white-space: pre-wrap; overflow-wrap: anywhere; }
+  button { font: inherit; color: var(--ink); background: var(--btn); border: 1px solid var(--rim); border-radius: 14px;
+    min-height: 44px; padding: 0 16px; touch-action: manipulation; cursor: pointer; box-shadow: inset 0 1px 0 var(--hi); }
+  button:disabled { opacity: .6; cursor: default; }
+  button.primary { background: var(--primary-grad); color: var(--accent-ink); border-color: transparent; font-weight: 600;
+    box-shadow: inset 0 1px 0 rgba(255,255,255,.35), 0 6px 16px rgba(42,100,70,.28); }
+  button.danger { background: var(--warn); color: #fff; border-color: transparent; font-weight: 600; }
+  @media (prefers-color-scheme: dark) { button.danger { background: #b5462f; } }
+  input { font: inherit; font-size: 16px; color: var(--ink); -webkit-user-select: text; user-select: text; }  /* 16px: iOS doesn't zoom */
+  a { color: var(--accent-text); }
+  code { font-size: 13px; overflow-wrap: anywhere; }
+  :focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; }
+  .fine { font-size: 13px; color: var(--muted); margin: 4px 0 0; }
+  .eyebrow { font-size: 12px; font-weight: 700; letter-spacing: .05em; text-transform: uppercase; color: var(--muted); }
+
+  /* glass = real blur (chrome only); card = frosted, no blur */
+  .glass { background: var(--glass); -webkit-backdrop-filter: var(--blur); backdrop-filter: var(--blur);
+    border: 1px solid var(--rim); box-shadow: var(--shadow), inset 0 1px 0 var(--hi); }
+  .card { background: var(--card); border: 1px solid var(--rim); border-radius: 22px; box-shadow: var(--shadow), inset 0 1px 0 var(--hi);
+    padding: 14px 16px; }
+  @supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+    .glass { background: var(--glass-solid); }
+  }
+  @media (prefers-reduced-transparency: reduce) {
+    .glass { background: var(--glass-solid); -webkit-backdrop-filter: none; backdrop-filter: none; }
+    .card { background: var(--card-solid); }
+    body::before { background: var(--glass-solid); }
+  }
+
+  /* ---- top: one status pill (tap: Jim's status), and Stop Jim while Jim is busy ---- */
+  #topbar { display: flex; align-items: center; justify-content: center; gap: 8px; padding: 8px 12px 6px; flex: none; }
+  #pill { display: inline-flex; align-items: center; gap: 8px; min-width: 0; max-width: 100%; border-radius: 999px;
+    font-size: 15px; font-weight: 600; padding: 0 18px; }
+  #pilltext { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums; }
+  #stop { border-radius: 999px; flex: none; }
+  .dot { width: 10px; height: 10px; border-radius: 50%; background: var(--muted); flex: none; display: inline-block; }
+  .dot.on { background: #2f9e62; box-shadow: 0 0 0 3px rgba(47,158,98,.22); } .dot.off { background: var(--warn); }
+
+  /* ---- the screens: one visible at a time ---- */
+  #screens { position: relative; flex: 1; min-height: 0; }
+  .screen { position: absolute; inset: 0; overflow-y: auto; overscroll-behavior: contain; display: flex; flex-direction: column; gap: 12px;
+    padding: 6px 14px calc(env(safe-area-inset-bottom) + 96px); }
+  .screen[hidden] { display: none; }
+  .screen:not([hidden]) { animation: screen-in .18s ease-out; }
+  @keyframes screen-in { from { opacity: 0; transform: translateY(6px); } }
+  .screen:focus { outline: none; }
+  .screentitle { font-size: 28px; font-weight: 700; letter-spacing: -0.02em; margin: 4px 2px 0; }
+  .empty { color: var(--muted); }
+
+  /* ---- floating tab bar ---- */
+  #tabbar { position: fixed; z-index: 10; left: 50%; transform: translateX(-50%);
+    bottom: calc(env(safe-area-inset-bottom) + 10px); width: min(calc(100% - 24px), 440px);
+    display: grid; grid-template-columns: repeat(4, 1fr); gap: 4px; padding: 6px; border-radius: 30px; }
+  .tab { position: relative; min-height: 54px; border: none; background: transparent; box-shadow: none; border-radius: 24px; padding: 0 4px;
+    display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px;
+    font-size: 12px; font-weight: 600; color: var(--muted); }
+  .tab svg { width: 24px; height: 24px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+  .tab[aria-current="page"] { color: var(--accent-text); background: var(--tab-on); box-shadow: inset 0 1px 0 var(--hi), 0 2px 8px rgba(24,32,64,.10); }
+  .badge { position: absolute; top: 4px; left: calc(50% + 6px); min-width: 20px; height: 20px; padding: 0 5px; border-radius: 10px;
+    background: #c7312a; color: #fff; font-size: 12px; font-weight: 700; line-height: 20px; text-align: center; }
+  .badge[hidden] { display: none; }
+
+  /* ---- toast: "New build plan · View" ---- */
+  #toast { position: fixed; z-index: 11; left: 50%; transform: translateX(-50%);
+    bottom: calc(env(safe-area-inset-bottom) + 90px); width: max-content; max-width: calc(100% - 32px);
+    display: flex; align-items: center; gap: 12px; padding: 6px 6px 6px 18px; border-radius: 999px; font-weight: 600; font-size: 15px;
+    animation: toast-in .2s ease-out; }
+  #toast[hidden] { display: none; }
+  @keyframes toast-in { from { opacity: 0; transform: translate(-50%, 8px); } }
+  #toast button { border-radius: 999px; }
+
+  /* ---- Talk ---- */
+  #screen-talk { overflow: hidden; }
+  .latest { flex: none; }
+  #latest { font-size: 21px; line-height: 1.35; margin: 4px 0 0; max-height: 30vh; max-height: 30dvh; overflow-y: auto;
+    white-space: pre-wrap; overflow-wrap: anywhere; -webkit-user-select: text; user-select: text; }
+  #doing { flex: none; font-size: 15px; font-weight: 600; color: var(--accent-text); min-height: 21px; padding: 0 4px; font-variant-numeric: tabular-nums; }
+  #doing:empty::before { content: "Waiting for you"; color: var(--muted); font-weight: 400; }
+  #log { flex: 1; min-height: 60px; overflow-y: auto; display: flex; flex-direction: column; gap: 8px; padding: 10px 12px;
+    border-radius: 22px; background: var(--card); border: 1px solid var(--rim);
+    -webkit-user-select: text; user-select: text; overscroll-behavior: contain; position: relative; }
+  .msg { max-width: 85%; padding: 8px 12px; border-radius: 16px; border: 1px solid var(--line);
+    white-space: pre-wrap; overflow-wrap: anywhere; font-size: 15px; }
   .you { align-self: flex-end; background: var(--you); }
-  .jim { align-self: flex-start; background: var(--jim); }
-  .late { align-self: flex-start; background: var(--jim); opacity: 0.55; font-size: 14px; }
-  .sys { align-self: center; font-size: 13px; color: var(--muted); border: none; padding: 2px; }
-  .meta { display: block; font-size: 11px; color: var(--muted); margin-top: 3px; }
+  .jim { align-self: flex-start; background: var(--card-solid); }
+  .late { align-self: flex-start; background: var(--card-solid); color: var(--muted); font-size: 14px; border-style: dashed; }
+  .sys { align-self: center; font-size: 13px; color: var(--muted); border: none; padding: 2px; text-align: center; }
+  .meta { display: block; font-size: 12px; color: var(--muted); margin-top: 3px; }
+  #controls { flex: none; display: grid; gap: 8px; }
+  #talk { width: 100%; height: 72px; border: none; border-radius: 24px; font-size: 20px; font-weight: 600;
+    touch-action: none; -webkit-touch-callout: none; }
+  #talk.listening { filter: brightness(1.12); outline: 4px solid color-mix(in srgb, var(--accent) 40%, transparent); }
+  .row { display: flex; gap: 8px; }
+  .row input { flex: 1; min-width: 0; height: 44px; padding: 0 14px; border-radius: 14px; border: 1px solid var(--rim);
+    background: var(--card); }
 
-  /* build plan card (topic .../plan) */
-  .plan { white-space: normal; }
-  .plan h3 { font-size: 15px; margin: 0 0 4px; }
-  .plan p, .plan ul, .plan ol { margin: 4px 0; padding-left: 18px; font-size: 14px; }
-  .plan p { padding-left: 0; }
-  .plan pre { font: 11px/1.35 ui-monospace, Menlo, monospace; white-space: pre; overflow-x: auto; margin: 4px 0;
-    padding: 6px; background: var(--bg); border-radius: 6px; }
-  .plan summary { font-size: 14px; color: var(--accent); }
-  .plan a { color: var(--accent); }
-  .plan .arbutton { margin: 6px 0 4px; font-size: 14px; padding: 8px 14px; font-weight: 600; }
-  .plan .stlinfo { font-size: 12px; opacity: .75; margin-top: 2px; }
-  .plan .stlrow { display: flex; gap: 8px; align-items: center; margin: 4px 0 8px; flex-wrap: wrap; }
-  .plan .stlrow button { font-size: 13px; padding: 5px 10px; }
-  .plan .stlrow a { font-size: 12px; }
-  .demobadge { display: inline-block; font-size: 11px; font-weight: 700; letter-spacing: .04em; text-transform: uppercase;
-    color: var(--accent-ink); background: var(--warn); border-radius: 6px; padding: 2px 7px; margin-bottom: 4px; }
-  /* one printed part in 3D (preview.js) */
-  .pvwrap { position: fixed; inset: 0; z-index: 30; background: rgba(0,0,0,.45); display: flex; align-items: center;
-    justify-content: center; padding: calc(env(safe-area-inset-top) + 12px) 12px calc(env(safe-area-inset-bottom) + 12px); }
-  .pvpanel { width: min(100%, 460px); background: var(--panel); color: var(--ink); border-radius: 14px; padding: 10px 12px 12px;
-    border: 1px solid var(--line); display: flex; flex-direction: column; gap: 6px; }
-  .pvtop { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-  .pvtitle { text-transform: capitalize; }
-  .pvclose { width: 36px; height: 36px; border-radius: 18px; border: 1px solid var(--line); background: var(--bg); color: var(--ink); font-size: 16px; }
-  .pvstage { position: relative; width: 100%; aspect-ratio: 1 / 1; max-height: 60vh; background: var(--bg); border-radius: 10px; overflow: hidden; }
-  .pvcanvas { width: 100%; height: 100%; display: block; touch-action: none; }
-  .pvmsg { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; font-size: 13px; color: var(--muted); padding: 12px; text-align: center; }
-  .pvsize { font-size: 13px; }
-  .pvhint { font-size: 12px; color: var(--muted); }
-
-  /* voice-memo bubble shown while you hold the talk button */
+  /* the voice-memo bubble shown while you hold the talk button */
   .memo { align-self: flex-end; background: var(--you); max-width: 85%; min-width: 210px; padding: 10px 12px;
-    border-radius: 14px; border: 1px solid var(--accent); }
+    border-radius: 16px; border: 1px solid var(--accent); }
   .memo-top { display: flex; align-items: center; gap: 10px; }
   .rec { width: 10px; height: 10px; border-radius: 50%; background: #d64533; animation: blink 1s infinite; flex: none; }
   @keyframes blink { 50% { opacity: 0.35; } }
@@ -121,99 +198,332 @@
   .memo-text { margin-top: 6px; min-height: 20px; color: var(--ink); }
   .memo-text.waiting { color: var(--muted); font-style: italic; }
 
-  #controls { display: grid; gap: 10px; padding: 10px 0 14px; }
-  #talk { width: 100%; height: 72px; border: none; border-radius: 18px; background: var(--accent);
-    color: var(--accent-ink); font-size: 19px; font-weight: 600; touch-action: none; -webkit-touch-callout: none; }
-  #talk.listening { filter: brightness(1.15); outline: 4px solid color-mix(in srgb, var(--accent) 40%, transparent); }
-  .row { display: flex; gap: 8px; }
-  .row input { flex: 1; min-width: 0; height: 44px; padding: 0 12px; border-radius: 12px; border: 1px solid var(--line);
-    background: var(--panel); color: var(--ink); font-size: 16px; -webkit-user-select: text; user-select: text; }
-  .row button { height: 44px; padding: 0 12px; border-radius: 12px; border: 1px solid var(--line);
-    background: var(--panel); color: var(--ink); font-size: 15px; }
-  #stop { color: var(--warn); }
-  #start { position: fixed; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center;
-    gap: 14px; background: var(--bg); padding: 24px; text-align: center; z-index: 5; }
-  #start button { height: 60px; padding: 0 32px; border-radius: 18px; border: none; background: var(--accent);
-    color: var(--accent-ink); font-size: 18px; font-weight: 600; }
-  #start p { color: var(--muted); max-width: 320px; margin: 0; }
-  /* camera view: the phone's back camera is jim's eye (eye.js). The box takes the video's
-     shape (set from its size in camLayout), so the dashed square is exactly the centre
-     square the model looks at. */
-  #campanel { margin-bottom: 8px; }
-  .camwrap { position: relative; width: min(100%, calc(32vh * 4 / 3)); aspect-ratio: 4 / 3; background: #000;
-    border-radius: 12px; overflow: hidden; margin: 0 auto; }
+  /* ---- Build: the current plan, its parts (an inventory list) and its steps ---- */
+  #buildview { display: flex; flex-direction: column; gap: 12px; }
+  .bpick { display: flex; flex-direction: column; gap: 4px; }
+  .bpick select { min-height: 44px; font: inherit; font-size: 16px; color: var(--ink); background: var(--card); border: 1px solid var(--rim);
+    border-radius: 14px; padding: 0 12px; }
+  .bgoal { font-size: 22px; margin: 2px 0 4px; line-height: 1.25; }
+  .bsum { margin: 0; color: var(--muted); font-size: 15px; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+  .arbutton { width: 100%; min-height: 54px; font-size: 18px; border-radius: 18px; }
+  .bprog { display: flex; align-items: center; gap: 12px; font-weight: 600; font-size: 15px; padding: 0 4px; }
+  .bbar { flex: 1; height: 8px; border-radius: 4px; background: var(--line); overflow: hidden; }
+  .bbar span { display: block; height: 100%; background: var(--accent); border-radius: 4px; transition: width .2s; }
+  .sechead { font-size: 13px; font-weight: 700; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); margin: 8px 4px -4px; }
+  .sechead.row { display: flex; align-items: center; justify-content: space-between; }
+  .sechead.row h3 { font-size: inherit; margin: 0; }
+  .startbuild { text-transform: none; letter-spacing: 0; font-size: 15px; font-weight: 600; color: var(--accent-text); border-radius: 999px; }
+  .ilist { list-style: none; margin: 0; padding: 0; background: var(--card); border: 1px solid var(--rim); border-radius: 20px; overflow: hidden; }
+  .igroup { font-size: 12px; font-weight: 700; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); padding: 12px 16px 2px; }
+  .irow { display: flex; align-items: center; gap: 12px; min-height: 68px; padding: 6px 10px 6px 14px; border-top: 1px solid var(--line); }
+  .igroup + .irow { border-top: none; }
+  .ithumb { width: 56px; height: 56px; flex: none; border-radius: 12px; background: rgba(127,127,127,.12);
+    display: flex; align-items: center; justify-content: center; overflow: hidden; }
+  .ithumb img { width: 56px; height: 56px; object-fit: contain; }
+  .ithumb svg { width: 28px; height: 28px; fill: none; stroke: var(--ink); stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+  .itext { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+  .iname { font-weight: 600; font-size: 16px; }
+  .isub { font-size: 13px; color: var(--muted); }
+  .tag { display: inline-block; margin-left: 6px; font-size: 11px; font-weight: 700; color: var(--accent-text); border: 1px solid currentColor;
+    border-radius: 6px; padding: 0 5px; vertical-align: 2px; }
+  .iprint { font-size: 14px; padding: 0 14px; border-radius: 999px; color: var(--accent-text); font-weight: 600; flex: none; }
+  .icheck { width: 44px; height: 44px; padding: 0; flex: none; border-radius: 50%; border: 2px solid var(--muted); background: transparent;
+    box-shadow: none; font-size: 20px; font-weight: 700; color: var(--accent-ink); }
+  .icheck[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); }
+  .ph { font-size: 11px; color: var(--muted); text-align: center; padding: 4px; }
+  .steps { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 12px; }
+  .stepcard { background: var(--card); border: 1px solid var(--rim); border-radius: 20px; overflow: hidden; }
+  .stepimg { display: block; width: 100%; padding: 0; border: none; border-radius: 0; box-shadow: none; aspect-ratio: 4 / 3;
+    background: rgba(127,127,127,.10); cursor: zoom-in; }
+  .stepimg img { width: 100%; height: 100%; object-fit: contain; display: block; }
+  .stepimg .ph { display: flex; height: 100%; align-items: center; justify-content: center; font-size: 14px; }
+  .steptext { display: flex; gap: 12px; align-items: flex-start; padding: 12px 16px; }
+  .steptext p { margin: 0; font-size: 17px; line-height: 1.35; }
+  .stepnum { flex: none; width: 28px; height: 28px; border-radius: 50%; background: var(--accent); color: var(--accent-ink);
+    font-weight: 700; font-size: 15px; display: flex; align-items: center; justify-content: center; }
+  .stepmore { margin: 0 16px 10px; }
+  .stepmore summary { min-height: 44px; display: flex; align-items: center; font-weight: 600; color: var(--accent-text); cursor: pointer; }
+  .stepmore ul { padding-left: 20px; font-size: 14px; margin: 0 0 6px; }
+  .stepmore li { margin: 4px 0; }
+  .stepmore pre { font: 12px/1.4 ui-monospace, Menlo, monospace; white-space: pre; overflow-x: auto; padding: 8px; margin: 0 0 6px;
+    background: var(--card-solid); border-radius: 10px; -webkit-user-select: text; user-select: text; }
+  .demobadge { display: inline-block; font-size: 12px; font-weight: 700; letter-spacing: .04em; text-transform: uppercase;
+    color: #fff; background: #a3412b; border-radius: 8px; padding: 2px 8px; }
+  /* Start building: one step at a time, full screen */
+  .stepper { position: fixed; inset: 0; z-index: 25; display: flex; flex-direction: column; gap: 12px; background: var(--bg-grad);
+    background-color: var(--glass-solid); color: var(--ink);
+    padding: calc(env(safe-area-inset-top) + 10px) calc(env(safe-area-inset-right) + 16px) calc(env(safe-area-inset-bottom) + 14px) calc(env(safe-area-inset-left) + 16px); }
+  .steppertop { min-height: 44px; display: flex; align-items: center; font-weight: 700; font-size: 17px; padding-right: 120px; }
+  .stepperbody { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 12px; }
+  .stepimg.big { border-radius: 20px; flex: none; }
+  .steppertext { font-size: 22px; line-height: 1.35; margin: 0; }
+  .dots { display: flex; justify-content: center; gap: 6px; flex-wrap: wrap; }
+  .dots span { width: 8px; height: 8px; border-radius: 4px; background: var(--muted); opacity: .45; }
+  .dots span.on { width: 22px; background: var(--accent); opacity: 1; }
+  .steppernav { display: grid; grid-template-columns: 1fr 2fr; gap: 10px; }
+  .steppernav button { min-height: 54px; font-size: 18px; border-radius: 18px; }
+  .stepper .fsclose { background: var(--btn); color: var(--ink); border: 1px solid var(--rim); -webkit-backdrop-filter: none; backdrop-filter: none; }
+  /* Print sheet (glass, from the bottom) */
+  dialog.sheet { width: 100%; max-width: 560px; margin: auto auto 0; border: none; border-radius: 28px 28px 0 0; color: var(--ink);
+    padding: 12px 18px calc(18px + env(safe-area-inset-bottom)); max-height: 88vh; max-height: 88dvh; overflow-y: auto; }
+  dialog.sheet::backdrop { background: rgba(8, 10, 20, .45); }
+  dialog:not([open]) { display: none; }
+  .sheettop { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+  .sheettop h3 { margin: 0; font-size: 19px; }
+  .sheetimg { display: block; width: 160px; height: 160px; margin: 6px auto; object-fit: contain; }
+  .sheetsize { text-align: center; font-weight: 600; margin: 4px 0; }
+  .sheetacts { display: grid; gap: 8px; margin-top: 12px; }
+  .sheetacts button { min-height: 50px; font-size: 17px; border-radius: 16px; }
+
+  /* ---- one printed part in 3D (preview.js) ---- */
+  .pvwrap { position: fixed; inset: 0; z-index: 30; background: rgba(8, 10, 20, .5); display: flex; align-items: center;
+    justify-content: center; padding: calc(env(safe-area-inset-top) + 12px) 12px calc(env(safe-area-inset-bottom) + 12px); }
+  .pvpanel { position: relative; width: min(100%, 460px); background: var(--card-solid); color: var(--ink); border-radius: 26px; padding: 12px 14px 14px;
+    border: 1px solid var(--rim); box-shadow: var(--shadow); display: flex; flex-direction: column; gap: 6px; }
+  .pvtop { display: flex; align-items: center; gap: 8px; }
+  .pvtitle { text-transform: capitalize; flex: 1; }
+  .pvclose { width: 44px; padding: 0; border-radius: 22px; font-size: 17px; }
+  .pvfull { font-size: 14px; border-radius: 22px; }
+  .pvstage { position: relative; width: 100%; aspect-ratio: 1 / 1; max-height: 60vh; max-height: 60dvh;
+    background: radial-gradient(circle at 50% 40%, rgba(127,127,127,.10), rgba(127,127,127,.22)); border-radius: 18px; overflow: hidden; }
+  .pvcanvas { width: 100%; height: 100%; display: block; touch-action: none; }
+  .pvmsg { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; font-size: 14px; color: var(--muted); padding: 12px; text-align: center; }
+  .pvsize { font-size: 14px; }
+  .pvhint { font-size: 13px; color: var(--muted); }
+  .pvpanel.fs { position: fixed; inset: 0; z-index: 40; width: 100vw; height: 100vh; height: 100dvh; max-width: none; border: none; border-radius: 0;
+    padding: calc(env(safe-area-inset-top) + 8px) calc(env(safe-area-inset-right) + 12px) calc(env(safe-area-inset-bottom) + 12px) calc(env(safe-area-inset-left) + 12px); }
+  .pvpanel.fs .pvstage { flex: 1; aspect-ratio: auto; max-height: none; }
+  .pvpanel.fs .pvclose { display: none; }
+  .pvpanel.fs .pvtop { padding-right: 160px; min-height: 44px; }
+
+  /* ---- full screen (fullscreen.js): one element fills the screen, the rest is hidden ---- */
+  body.fs-open .fs-hide { visibility: hidden; }
+  body.fs-open .fs { visibility: visible; }        /* the camera/AR box lives inside the hidden screens */
+  /* small glass controls over the video: dark enough (≥ 0.68) that white text stays readable over a bright picture */
+  .fsclose, .camfullbtn, .arclose, .arbtn, .arstatus, .arhint, .arlegend, .camfsnote {
+    background: rgba(18, 18, 24, .68); color: #fff; border: 1px solid rgba(255,255,255,.22);
+    -webkit-backdrop-filter: blur(14px) saturate(160%); backdrop-filter: blur(14px) saturate(160%);
+    box-shadow: 0 6px 18px rgba(0,0,0,.25), inset 0 1px 0 rgba(255,255,255,.18); }
+  @media (prefers-reduced-transparency: reduce) {
+    .fsclose, .camfullbtn, .arclose, .arbtn, .arstatus, .arhint, .arlegend, .camfsnote { background: #18181c; -webkit-backdrop-filter: none; backdrop-filter: none; }
+  }
+  .fsclose { position: absolute; z-index: 5; top: calc(env(safe-area-inset-top) + 10px); right: calc(env(safe-area-inset-right) + 10px);
+    border-radius: 22px; font-weight: 600; padding: 0 16px; }
+
+  /* ---- Camera ---- */
+  #campanel { flex: none; }
+  .camwrap { position: relative; width: min(100%, calc(42vh * 4 / 3)); aspect-ratio: 4 / 3; background: #000;
+    border-radius: 24px; overflow: hidden; margin: 0 auto; cursor: zoom-in; box-shadow: var(--shadow); }
   .camwrap video { width: 100%; height: 100%; object-fit: contain; display: block; }
+  .camoff { display: none; }
+  #campanel.off .camoff { display: flex; position: absolute; inset: 0; align-items: center; justify-content: center;
+    color: #d8d8dc; font-size: 15px; text-align: center; padding: 16px; }
+  #campanel.off .camwrap { cursor: default; }
+  #campanel.off .cropbox, #campanel.off .camfullbtn { display: none; }
   .cropbox { position: absolute; top: 0; bottom: 0; left: 12.5%; right: 12.5%;
-    border: 2px dashed rgba(255, 255, 255, 0.75); border-radius: 4px; pointer-events: none; }
-  #eyedebug { position: absolute; left: 4px; top: 4px; margin: 0; padding: 3px 5px; border-radius: 6px;
-    font: 10px/1.3 ui-monospace, Menlo, monospace; color: #fff; background: rgba(0, 0, 0, 0.55); pointer-events: none; }
-  /* AR view (ar.js): the camera box goes full screen; video and 3D canvas share the
-     same cover crop so the robot lines up with the video */
+    border: 2px dashed rgba(255, 255, 255, 0.85); border-radius: 6px; pointer-events: none; }
+  #eyedebug { position: absolute; left: 6px; top: 6px; margin: 0; padding: 3px 5px; border-radius: 6px;
+    font: 10px/1.3 ui-monospace, Menlo, monospace; color: #fff; background: rgba(0, 0, 0, 0.6); pointer-events: none; }
+  .camfullbtn { position: absolute; right: 8px; bottom: 8px; width: 44px; padding: 0; border-radius: 22px; font-size: 20px; }
+  .camfsnote { display: none; }
+  #caminfo { font-size: 14px; color: var(--muted); text-align: center; flex: none; }
+  #cam { width: 100%; min-height: 52px; font-size: 17px; border-radius: 18px; flex: none; }
+  #lastseen { font-size: 18px; margin: 4px 0 0; -webkit-user-select: text; user-select: text; }
+  /* camera full screen */
+  .camwrap.fs { position: fixed; inset: 0; width: 100vw !important; height: 100vh; height: 100dvh;
+    aspect-ratio: auto !important; border-radius: 0; z-index: 20; margin: 0; cursor: default; touch-action: none; box-shadow: none; }
+  .camwrap.fs .camfullbtn { display: none; }
+  .camwrap.fs:not(.ar) .camfsnote { display: block; position: absolute; left: 50%; transform: translateX(-50%);
+    bottom: calc(env(safe-area-inset-bottom) + 16px); width: max-content; max-width: calc(100% - 32px); padding: 8px 14px;
+    border-radius: 16px; font-size: 14px; text-align: center; }
+  .camwrap.fs:not(.ar) .camfsnote:empty { display: none; }
+  /* AR view (ar.js): always full screen; video and 3D canvas share the same cover crop */
   .camwrap.ar { position: fixed; inset: 0; width: 100vw !important; height: 100vh; height: 100dvh;
-    aspect-ratio: auto !important; border-radius: 0; z-index: 20; margin: 0; }
+    aspect-ratio: auto !important; border-radius: 0; z-index: 20; margin: 0; cursor: default; touch-action: none; box-shadow: none; }
   .camwrap.ar video, .camwrap.ar .arcanvas { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
-  .camwrap.ar .cropbox, .camwrap.ar #eyedebug { display: none; }
-  .arui { position: absolute; inset: 0; display: flex; flex-direction: column; justify-content: space-between;
-    padding: calc(env(safe-area-inset-top) + 8px) 10px calc(env(safe-area-inset-bottom) + 10px); touch-action: none;
-    -webkit-user-select: none; user-select: none; color: #fff; }
+  .camwrap.ar .cropbox, .camwrap.ar #eyedebug, .camwrap.ar .camfullbtn, .camwrap.ar .camfsnote, .camwrap.ar .camoff { display: none !important; }
+  .arui { position: absolute; inset: 0; display: flex; flex-direction: column; gap: 6px;
+    padding: calc(env(safe-area-inset-top) + 8px) calc(env(safe-area-inset-right) + 10px) calc(env(safe-area-inset-bottom) + 10px) calc(env(safe-area-inset-left) + 10px);
+    touch-action: none; -webkit-user-select: none; user-select: none; color: #fff; }
   .artop { display: flex; align-items: center; gap: 8px; }
-  .artitle { flex: 1; font-weight: 600; font-size: 15px; text-shadow: 0 1px 3px #000; }
-  .arclose { width: 40px; height: 40px; border-radius: 20px; border: none; background: rgba(0,0,0,.55); color: #fff; font-size: 18px; }
-  .arstatus, .arlabel { align-self: center; max-width: 92%; text-align: center; font-size: 13px; padding: 6px 10px;
-    border-radius: 10px; background: rgba(0,0,0,.55); margin-top: 6px; }
-  .arlabel { background: rgba(255,138,31,.92); color: #111; font-weight: 600; margin-top: auto; margin-bottom: 8px; }
-  .arbar { display: flex; gap: 8px; justify-content: center; flex-wrap: wrap; }
-  .arbtn { font-size: 13px; padding: 8px 12px; border-radius: 10px; border: none; background: rgba(0,0,0,.6);
-    color: #fff; text-decoration: none; }
-  #caminfo { font-size: 12px; color: var(--muted); margin-top: 4px; text-align: center; }
-  .camopts { font-size: 12px; color: var(--muted); text-align: center; margin-top: 2px; }
-  #debugbar { display: flex; gap: 6px; flex-wrap: wrap; padding: 6px 0 0; border-top: 1px solid var(--line); }
-  #debugbar button { font-size: 12px; padding: 6px 10px; }
-  #debugbar span { font-size: 12px; color: var(--muted); align-self: center; }
-  #debug { font: 11px/1.35 ui-monospace, Menlo, monospace; white-space: pre-wrap; max-height: 22vh; overflow-y: auto;
-    border-top: 1px solid var(--line); padding: 6px 0; color: var(--muted); -webkit-user-select: text; user-select: text; }
+  .artitle { flex: 1; font-weight: 600; font-size: 16px; text-shadow: 0 1px 3px #000, 0 0 8px #000; }
+  .arclose { flex: none; border-radius: 22px; font-weight: 600; padding: 0 16px; }
+  .arstatus, .arhint { align-self: center; max-width: 94%; text-align: center; border-radius: 16px; }
+  .arstatus { font-size: 15px; font-weight: 600; padding: 8px 14px; }
+  .arstatus:empty { display: none; }
+  .arstatus[data-kind="found"] { background: rgba(18, 105, 58, .9); }
+  .arhint { font-size: 13px; padding: 4px 12px; }
+  .arfoot { margin-top: auto; display: flex; flex-direction: column; gap: 8px; }
+  .arlabel { align-self: center; max-width: 94%; text-align: center; font-size: 15px; padding: 8px 14px; border-radius: 16px;
+    background: rgba(255,138,31,.95); color: #111; font-weight: 600; }
+  .arbottom { display: flex; align-items: flex-end; gap: 8px; }
+  .arlegend { flex: 1; list-style: none; margin: 0; padding: 8px 12px; border-radius: 18px;
+    font-size: 13px; display: flex; flex-wrap: wrap; gap: 2px 12px; max-height: 26vh; max-height: 26dvh; overflow-y: auto; }
+  .arlegend li { display: flex; align-items: center; gap: 6px; }
+  .arswatch { width: 12px; height: 12px; border-radius: 3px; border: 1px solid rgba(255,255,255,.7); flex: none; }
+  .arswatch.bought { border-radius: 50%; }
+  .arbtn { border-radius: 18px; font-size: 14px; flex: none; }
+
+  /* ---- More: Jim's status, Stop, and everything set once ---- */
+  .statlist { margin: 6px 0 10px; display: grid; gap: 6px; }
+  .statlist div { display: flex; justify-content: space-between; gap: 12px; align-items: baseline; }
+  .statlist dt { color: var(--muted); font-size: 14px; flex: none; }
+  .statlist dd { margin: 0; text-align: right; font-size: 15px; display: inline-flex; gap: 6px; align-items: center; justify-content: flex-end; flex-wrap: wrap; }
+  #voicebar:empty::before { content: attr(data-idle); }
+  #voicebar.warn { color: var(--warn); }
+  .card h3 { font-size: 17px; margin: 0 0 6px; }
+  .setrow { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 44px; }
+  .switch { min-width: 76px; font-weight: 600; border-radius: 999px; }
+  .switch[aria-pressed="true"] { background: var(--primary-grad); color: var(--accent-ink); border-color: transparent; }
+  label.field { display: block; font-size: 14px; margin: 6px 0; }
+  label.check { display: flex; align-items: center; gap: 10px; min-height: 44px; font-size: 15px; }
+  label.check input { width: 22px; height: 22px; margin: 0; flex: none; accent-color: var(--accent); }
+  #camkey { -webkit-text-security: disc; }       /* the screen may be on a projector */
+  .btnlink { display: inline-flex; align-items: center; min-height: 44px; font-weight: 600; }
+  .saved { color: var(--accent-text); font-weight: 600; }
+  #debugbar { display: flex; gap: 6px; flex-wrap: wrap; padding: 6px 0 0; }
+  #debugbar button { font-size: 13px; }
+  #debugbar span { font-size: 13px; color: var(--muted); align-self: center; }
+  #debug { font: 11px/1.35 ui-monospace, Menlo, monospace; white-space: pre-wrap; max-height: 40vh; overflow-y: auto;
+    padding: 8px; margin: 6px 0 0; border-radius: 12px; background: var(--card-solid); color: var(--muted); -webkit-user-select: text; user-select: text; }
+
+  /* ---- the Start screen: one step ---- */
+  #start { position: fixed; inset: 0; z-index: 50; display: flex; align-items: center; justify-content: center;
+    background: var(--bg-grad); padding: calc(env(safe-area-inset-top) + 24px) 20px calc(env(safe-area-inset-bottom) + 24px); }
+  #start .card { width: min(100%, 380px); text-align: center; padding: 28px 22px; display: grid; gap: 14px; justify-items: center; border-radius: 30px; }
+  #start h1 { font-size: 32px; margin: 0; letter-spacing: -0.02em; }
+  #start .lead { font-size: 17px; margin: 0; }
+  #startBtn { width: 100%; height: 60px; border-radius: 20px; font-size: 20px; }
+
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after { animation: none !important; transition: none !important; scroll-behavior: auto !important; }
+  }
 </style>
 </head>
 <body>
 <div id="start">
-  <h1>Jim Remote</h1>
-  <p>Talk to jim, the Arduino UNO Q, and hear its answers. Tap once so your phone allows the microphone and sound.</p>
-  <button id="startBtn">Start</button>
+  <div class="card">
+    <h1>Jim Remote</h1>
+    <p class="lead">Talk to Jim, the robot, from this phone.</p>
+    <button id="startBtn" type="button" class="primary">Start</button>
+    <p id="startnote" class="fine">The first start downloads Jim's voice once (about 95 MB). Wi-Fi is best.</p>
+  </div>
 </div>
 
-<header>
-  <h1>Jim</h1>
-  <div class="pill"><span id="dot" class="dot"></span><span id="conn">connecting…</span></div>
-</header>
-<div id="doing" aria-live="polite"></div>
-<div id="voicebar"></div>
-<div id="campanel" hidden>
-  <div class="camwrap"><video id="camvideo" playsinline muted autoplay></video><div class="cropbox"></div>
-    <pre id="eyedebug" hidden></pre></div>
-  <div id="caminfo">camera off</div>
-  <label class="camopts"><input type="checkbox" id="eyepause"> pause the camera while I talk</label>
+<div id="topbar" class="fs-hide">
+  <button id="pill" type="button" class="glass" aria-label="Jim's status. Open the details.">
+    <span id="pilldot" class="dot" aria-hidden="true"></span><span id="pilltext">Jim · not started</span></button>
+  <button id="stop" type="button" class="danger" hidden>Stop Jim</button>
 </div>
-<div id="log" aria-live="polite"></div>
-<div id="controls">
-  <button id="talk">Hold to talk</button>
-  <div class="row">
-    <input id="typed" placeholder="or type a command" enterkeyhint="send" autocomplete="off">
-    <button id="send">Send</button>
-  </div>
-  <div class="row">
-    <button id="status">/status</button>
-    <button id="stop">/stop</button>
-    <button id="cam">Camera</button>
-    <button id="sound">Voice: on</button>
-  </div>
-</div>
-<div id="debugbar" hidden>
-  <button id="dbgcopy">Copy log</button>
-  <button id="dbgshare">Share log</button>
-  <button id="dbgsend">Send log to jim's debug topic</button>
-  <span id="dbgnote"></span>
-</div>
-<pre id="debug" hidden></pre>
+
+<main id="screens" class="fs-hide">
+  <section id="screen-talk" class="screen" aria-label="Talk" tabindex="-1">
+    <div class="card latest">
+      <div class="eyebrow">Jim says</div>
+      <p id="latest">Tap Start, then hold the green button and talk.</p>
+    </div>
+    <div id="doing" role="status" aria-live="polite"></div>
+    <div id="log" role="log" aria-live="polite" aria-relevant="additions" aria-label="Conversation history"></div>
+    <div id="controls">
+      <button id="talk" type="button" class="primary">Hold to talk to Jim</button>
+      <div class="row">
+        <input id="typed" placeholder="Or type a command" aria-label="Type a command for Jim" enterkeyhint="send" autocomplete="off">
+        <button id="send" type="button">Send</button>
+      </div>
+    </div>
+  </section>
+
+  <section id="screen-build" class="screen" aria-label="Build" tabindex="-1" hidden>
+    <h2 class="screentitle">Build</h2>
+    <p id="noplans" class="card empty">No build plan yet. On the Talk tab, ask Jim something like "plan a robot car".</p>
+    <div id="buildview"></div>
+  </section>
+
+  <section id="screen-camera" class="screen" aria-label="Camera" tabindex="-1" hidden>
+    <h2 class="screentitle">Camera</h2>
+    <div id="campanel" class="off">
+      <div class="camwrap"><video id="camvideo" playsinline muted autoplay></video><div class="cropbox"></div>
+        <div class="camoff">The camera is off</div>
+        <pre id="eyedebug" hidden></pre>
+        <div class="camfsnote" id="camfsnote" aria-live="polite"></div>
+        <button id="camfull" type="button" class="camfullbtn" aria-label="Show the camera full screen">⤢</button></div>
+    </div>
+    <div id="caminfo">Jim uses this camera to see what you hold up. Tap the picture to fill the screen.</div>
+    <button id="cam" type="button" class="primary" aria-pressed="false">Turn the camera on</button>
+    <div class="card">
+      <div class="eyebrow">What Jim last saw</div>
+      <p id="lastseen">Nothing yet. Turn the camera on, then ask Jim "what am I holding?"</p>
+    </div>
+  </section>
+
+  <section id="screen-more" class="screen" aria-label="More" tabindex="-1" hidden>
+    <h2 class="screentitle">More</h2>
+    <section class="card" id="jimcard" aria-labelledby="setJimTitle">
+      <h3 id="setJimTitle">Jim's status</h3>
+      <dl class="statlist">
+        <div><dt>Connection</dt><dd><span id="dot" class="dot" aria-hidden="true"></span><span id="conn" role="status">Not started</span></dd></div>
+        <div><dt>Doing</dt><dd id="doing2">Nothing</dd></div>
+        <div><dt>Voice</dt><dd><span id="voicebar" data-idle="Voice on"></span></dd></div>
+        <div><dt>Camera</dt><dd id="camchip">Camera off</dd></div>
+      </dl>
+      <div class="row"><button id="status" type="button">Ask Jim for status</button>
+        <button id="stopmore" type="button" class="danger">Stop Jim</button></div>
+    </section>
+    <section class="card" aria-labelledby="setVoiceTitle">
+      <h3 id="setVoiceTitle">Jim's voice</h3>
+      <div class="setrow"><span id="soundLabel">Speak Jim's replies out loud</span>
+        <button id="sound" type="button" class="switch" aria-pressed="true" aria-labelledby="soundLabel">On</button></div>
+      <p class="fine">Off skips the 95 MB voice download. Replies are then shown as text only.</p>
+    </section>
+    <section class="card" aria-labelledby="setCamTitle">
+      <h3 id="setCamTitle">Camera key</h3>
+      <p class="fine" id="keynote">Jim's camera requests are locked with this key. You enter it once on this phone.</p>
+      <form id="keyform" autocomplete="off">
+        <label class="field" for="camkey">Camera key (on Jim: <code>cat ~/ArduinoApps/jim/data/cam_key.txt</code>)</label>
+        <div class="row"><input id="camkey" type="text" autocapitalize="off" autocorrect="off" spellcheck="false" enterkeyhint="done">
+          <button type="submit" id="keysave">Save</button></div>
+        <p class="fine" id="keystate" role="status"></p>
+      </form>
+      <label class="check"><input type="checkbox" id="eyepause"> Pause the camera while I talk (try this if talking stops working)</label>
+    </section>
+    <section class="card" aria-labelledby="setArTitle">
+      <h3 id="setArTitle">AR marker</h3>
+      <form id="markerform">
+        <label class="field" for="markermm">Width of the printed marker's black square, in mm (measure it)</label>
+        <div class="row"><input id="markermm" type="number" inputmode="decimal" min="10" max="400" step="any" enterkeyhint="done">
+          <button type="submit">Save</button></div>
+        <p class="fine" id="markerstate" role="status"></p>
+      </form>
+      <a class="btnlink" href="marker.html" target="_blank" rel="noopener">Print the marker</a>
+    </section>
+    <section class="card" aria-labelledby="setDbgTitle">
+      <h3 id="setDbgTitle">Troubleshooting</h3>
+      <label class="check"><input type="checkbox" id="debugtoggle"> Show the debug log</label>
+      <p class="fine">Open the page with ?debug=1 to also see the vision model's scores on the camera.</p>
+      <div id="debugbar" hidden>
+        <button id="dbgcopy" type="button">Copy log</button>
+        <button id="dbgshare" type="button">Share log</button>
+        <button id="dbgsend" type="button">Send log to jim's debug topic</button>
+        <span id="dbgnote" role="status"></span>
+      </div>
+      <pre id="debug" hidden></pre>
+    </section>
+  </section>
+</main>
+
+<div id="toast" class="glass fs-hide" role="status" hidden><span id="toasttext"></span>
+  <button id="toastview" type="button" class="primary">View</button></div>
+
+<nav id="tabbar" class="glass fs-hide" aria-label="Screens">
+  <button id="tab-talk" type="button" class="tab" data-tab="talk" aria-controls="screen-talk" aria-current="page">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16v11H9l-5 4z"/></svg>Talk</button>
+  <button id="tab-build" type="button" class="tab" data-tab="build" aria-controls="screen-build">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 3 7.5v9L12 21l9-4.5v-9zM3 7.5l9 4.5 9-4.5M12 12v9"/></svg>Build<span id="buildbadge" class="badge" aria-hidden="true" hidden></span></button>
+  <button id="tab-camera" type="button" class="tab" data-tab="camera" aria-controls="screen-camera">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 8h4l2-3h6l2 3h4v11H3z"/><circle cx="12" cy="13" r="3.5"/></svg>Camera</button>
+  <button id="tab-more" type="button" class="tab" data-tab="more" aria-controls="screen-more">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h10M18 7h2M4 17h4M12 17h8"/><circle cx="16" cy="7" r="2"/><circle cx="10" cy="17" r="2"/></svg>More</button>
+</nav>
 
 <script src="https://unpkg.com/mqtt@5.10.1/dist/mqtt.min.js"></script>
 <script type="module" src="eye.js?v=3"></script>
@@ -221,9 +531,16 @@
 import { Flow, Speaker, DEFAULT_PHRASES } from "./flow.js";
 import { loadVoice } from "./tts.js";
 import { errorText } from "./ort.js";
-import { prepare as prepareSTL, shareableFile } from "./stl.js?v=3";
-import { ARView, canShow as canShowAR, loadLibs as loadARLibs } from "./ar.js?v=4";
-import { openPreview } from "./preview.js?v=3";
+import { prepare as prepareSTL, shareableFile, buildPart } from "./stl.js?v=3";
+import { ARView, canShow as canShowAR, loadLibs as loadARLibs, loadThree, shellsGeometry } from "./ar.js?v=5";
+import { openPreview } from "./preview.js?v=5";
+import { extent } from "./assembly.js?v=3";
+import { stepLook } from "./build.js?v=1";
+import { BuildTab } from "./buildtab.js?v=1";
+import { createThumbs } from "./thumbs.js?v=1";
+import { FullView } from "./fullscreen.js?v=1";
+import { MARKER_MM } from "./arpose.js?v=2";
+import { Screens } from "./screens.js?v=2";
 import { demoKind, demoPlan } from "./demo.js?v=2";
 
 // ---- settings -----------------------------------------------------------------------
@@ -266,7 +583,15 @@ function add(kind, text, meta) {
   if (meta) { const m = document.createElement("span"); m.className = "meta"; m.textContent = meta; d.appendChild(m); }
   $("log").insertBefore(d, memoEl());               // keep the live voice memo at the bottom
   scrollLog();
+  if (kind === "jim") {
+    $("latest").textContent = text;                 // big and readable at the top of Talk
+    if (Date.now() - lookAt < LOOK_REPLY_MS) { $("lastseen").textContent = text; lookAt = 0; }
+  }
 }
+// jim's camera requests are encrypted; the page only knows one arrived. jim's next reply
+// within this time is its answer about what the camera saw (shown on the Camera screen).
+const LOOK_REPLY_MS = 30000;
+let lookAt = 0;
 const scrollLog = () => { $("log").scrollTop = $("log").scrollHeight; };
 const memoEl = () => (press && press.memo && press.memo.isConnected ? press.memo : null);
 
@@ -397,9 +722,11 @@ let greeted = false;
 function setVoiceOn(on) {
   voiceOn = on;
   try { localStorage.setItem("jimVoice", on ? "on" : "off"); } catch {}
-  $("sound").textContent = on ? "Voice: on" : "Voice: off";
+  $("sound").textContent = on ? "On" : "Off";
+  $("sound").setAttribute?.("aria-pressed", String(on));
   if (!on) speaker.setEnabled(false);
   else if (ctx) startVoice();
+  render();
 }
 
 // ---- the conversation (flow.js) -------------------------------------------------------------
@@ -419,7 +746,7 @@ const flow = new Flow({
 function userCommand(text) {
   text = (text || "").trim();
   if (text && (!client || !client.connected)) {
-    add("sys", "Not connected to the broker yet.");
+    add("sys", DEMO ? "Demo mode: commands aren't sent to Jim." : "Not connected to Jim yet. Check the status at the top.");
     flow.say("offline");
     return;
   }
@@ -438,33 +765,58 @@ function render() {
     if (speaker.speaking) s = s ? s + " · speaking" : "jim is speaking…";
   }
   if ($("doing").textContent !== s) $("doing").textContent = s;
-  const label = listening ? "Listening… release to send" : "Hold to talk";
+  // the voice chip when nothing is loading (#voicebar:empty shows data-idle)
+  const idle = !voiceOn ? "Voice off" : voice ? "Voice on" : voiceLoading ? "Voice loading…" : "Voice not loaded";
+  if ($("voicebar").dataset.idle !== idle) $("voicebar").dataset.idle = idle;
+  const label = listening ? "Listening… let go to send" : "Hold to talk to Jim";
   if (talk.textContent !== label) talk.textContent = label;
   talk.classList.toggle("listening", listening);
+  renderPill(s);
+}
+// The glass pill at the top of every screen: "Jim online · idle". Tapping it opens More,
+// where the details are. Stop Jim sits next to it while Jim is busy (one tap, any screen).
+function renderPill(doing) {
+  const conn = $("conn").textContent;
+  const short = { "Jim is online": "Jim online", "Jim is offline": "Jim offline", "Connected · waiting for Jim": "Waiting for Jim",
+                  "Demo · not connected to Jim": "Demo", "Not started": "Jim" }[conn] || conn;
+  const vb = $("voicebar").textContent;
+  const what = doing ? doing.replace(/…/g, "").replace(/^jim is /i, "").replace(/^Jim is /, "").toLowerCase()
+             : /loading jim's voice \d/.test(vb) ? vb.replace(/^loading jim's voice /, "voice ") : "idle";
+  const t = `${short} · ${what}`;
+  if ($("pilltext").textContent !== t) $("pilltext").textContent = t;
+  const dc = $("dot").className;
+  if ($("pilldot").className !== dc) $("pilldot").className = dc;
+  const d2 = doing || "Nothing";
+  if ($("doing2").textContent !== d2) $("doing2").textContent = d2;
+  const ph = flow.phase();
+  const busy = !listening && (finishing || ph.phase !== "idle" || speaker.speaking);
+  if ($("stop").hidden === busy) $("stop").hidden = !busy;
 }
 setInterval(render, 500);
 
 // ---- MQTT -------------------------------------------------------------------------------
 function connect() {
   if (typeof mqtt === "undefined") throw new Error("the MQTT library didn't load");
+  $("conn").textContent = "Connecting…";
   client = mqtt.connect(BROKER, { clientId: "jim-remote-" + Math.random().toString(16).slice(2, 10),
                                   clean: true, reconnectPeriod: 3000, connectTimeout: 10000 });
   client.on("connect", () => {
-    $("conn").textContent = "broker connected"; $("dot").className = "dot on";
+    $("conn").textContent = "Connected · waiting for Jim"; $("dot").className = "dot";
     client.subscribe([T.reply, T.status, T.log, T.online, T.plan, T.eyeReq]);
     dbg("mqtt connected");
   });
-  client.on("reconnect", () => { $("conn").textContent = "reconnecting…"; $("dot").className = "dot"; });
-  client.on("close", () => { $("conn").textContent = "offline"; $("dot").className = "dot off"; });
+  client.on("reconnect", () => { $("conn").textContent = "Reconnecting…"; $("dot").className = "dot"; });
+  client.on("close", () => { $("conn").textContent = "No connection"; $("dot").className = "dot off"; });
   client.on("message", (topic, payload, packet) => {
     if (topic === T.eyeReq) {                  // jim wants the camera: binary, encrypted
       if (packet.retain || !window.jimEye) return;
+      if (camOn) lookAt = Date.now();
       jimEye.handle(new Uint8Array(payload), topic, (t, bytes) => client.publish(t, bytes, { qos: 1 }));
       return;
     }
     const text = payload.toString();
     if (topic === T.online) {
-      $("conn").textContent = text === "online" ? "jim online" : "jim offline";
+      $("conn").textContent = text === "online" ? "Jim is online" : "Jim is offline";
       $("dot").className = "dot " + (text === "online" ? "on" : "off");
       return;
     }
@@ -499,98 +851,26 @@ function arView() {
   window.jimAR = arv;
   return arv;
 }
+// The Build tab (buildtab.js): the current plan's parts and steps. A plan with a goal seen
+// before is an update: the tab re-renders in place and tags what's new. Pictures come from
+// one shared offscreen renderer (thumbs.js), drawn only when they scroll into view.
+const thumbs = createThumbs({ loadThree, shellsGeometry, buildPart, extent, stepLook, log: dbg });
+const buildTab = new BuildTab({ root: $("buildview"), storage: (() => { try { return localStorage; } catch { return null; } })(),
+  thumbs, openPreview, openAR: p => arView().open(p), canShowAR, prepareSTL, shareableFile, log: dbg,
+  taught: () => { try { return (window.jimEye && jimEye.state().known) || []; } catch { return []; } } });
+window.__build = buildTab;      // for the debug console
 function showPlan(p, opts = {}) {
   if (!p || typeof p !== "object") return;
-  const d = document.createElement("div");
-  d.className = "msg jim plan";
-  const el = (tag, text, parent = d) => { const e = document.createElement(tag); if (text != null) e.textContent = text; parent.appendChild(e); return e; };
-  if (opts.demo) el("span", "Demo plan").className = "demobadge";
-  const list = (title, items, ordered) => {
-    if (!Array.isArray(items) || !items.length) return;
-    el("p", title).style.fontWeight = "600";
-    const l = el(ordered ? "ol" : "ul");
-    for (const it of items) el("li", typeof it === "string" ? it : JSON.stringify(it), l);
-  };
-  el("h3", "Build plan: " + (p.goal || ""));
-  if (p.summary) el("p", p.summary);
-  list("You have", p.have);
-  list("You need", p.need);
-  if (Array.isArray(p.wiring)) list("Wiring", p.wiring.map(w => `${w.from} → ${w.to}${w.note ? ` (${w.note})` : ""}`));
-  list("Steps", p.steps, true);
-  if (Array.isArray(p.stl) && p.stl.length) {
-    el("p", "Parts to print").style.fontWeight = "600";
-    const l = el("ul");
-    for (const s of p.stl) {
-      if (!s || typeof s !== "object") continue;
-      const li = el("li", null, l);
-      el("b", String(s.name || s.file || "part").replace(/_/g, " "), li);
-      if (s.why) li.appendChild(document.createTextNode(" - " + s.why));
-      // the STL is made here, sized from the plan's params (stl.js); built shortly after
-      // the plan shows, so the tap on Share has the file ready (iOS needs share() right
-      // inside the tap, with no slow work first)
-      const info = el("div", "making the file...", li);
-      info.className = "stlinfo";
-      const row = el("div", null, li);
-      row.className = "stlrow";
-      const standard = typeof s.file === "string" && /^cad\/[\w.-]+\.stl$/.test(s.file) ? s.file : null;
-      let prep = null;
-      const ready = () => prep || (prep = prepareSTL(s));
-      setTimeout(() => {
-        const r = ready();
-        if (!r.ok) {
-          dbg(`stl ${s.name}: ${r.error}`);
-          info.textContent = standard ? "standard size only:" : "couldn't make this part";
-          if (standard) { const a = el("a", "download", row); a.href = standard; a.download = ""; }
-          return;
-        }
-        info.textContent = `${r.label} · ${r.kb} KB`;
-        // this one part in 3D (preview.js; three.js loads on this tap, freed on close)
-        const pv = el("button", "Preview", row);
-        pv.onclick = () => openPreview({ name: s.name, params: s.params, title: String(s.name).replace(/_/g, " "), log: dbg })
-          .catch(e => dbg("preview: " + (e && e.message || e)));
-        if (shareableFile(r, navigator, File)) {
-          const b = el("button", "Share / Save", row);
-          b.onclick = async () => {
-            const f = shareableFile(ready(), navigator, File);      // synchronous: the tap still counts
-            if (!f) return;
-            b.disabled = true;
-            try { await navigator.share({ files: [f], title: f.name }); }
-            catch (e) { if (e && e.name !== "AbortError") dbg(`share stl: ${e.name}: ${e.message}`); }
-            finally { b.disabled = false; }
-          };
-        }
-        const dl = el("button", "Download", row);
-        dl.onclick = () => {
-          const r2 = ready();
-          // octet-stream so Safari saves it instead of trying to preview it
-          const url = URL.createObjectURL(new Blob([r2.bytes], { type: "application/octet-stream" }));
-          const a = document.createElement("a");
-          a.href = url; a.download = r2.filename;
-          document.body.appendChild(a); a.click(); a.remove();
-          setTimeout(() => URL.revokeObjectURL(url), 30000);   // revoking sooner breaks iOS downloads
-          dbg(`stl saved ${r2.filename} (${r2.kb} KB)`);
-        };
-        if (standard) {
-          const a = el("a", "standard size", row);
-          a.href = standard; a.download = "";
-        }
-      }, 0);
-    }
-  }
-  // see the whole robot, printed parts and all, in the camera feed (ar.js)
-  if (canShowAR(p)) {
-    const b = el("button", "See it in AR");
-    b.className = "arbutton";
-    b.onclick = () => arView().open(p);
-    loadARLibs().catch(e => dbg("ar libs: " + e.message));          // warm up, so the tap opens fast
-  }
-  if (p.code && p.code.text) {
-    const det = el("details");
-    el("summary", `Code: ${p.code.filename || p.code.language || ""}`, det);
-    el("pre", p.code.text, det);
-  }
-  $("log").insertBefore(d, memoEl());
-  scrollLog();
+  const r = buildTab.add(p, { demo: !!opts.demo });
+  if (r.kind === "none" || r.kind === "same") return;
+  $("noplans").hidden = true;
+  if (screens.tab === "build") warmAR();
+  add("sys", r.kind === "new" ? "Jim sent a build plan. It's on the Build tab." : "Jim updated the build plan. It's on the Build tab.");
+  screens.notifyPlan(r.kind === "update" ? "Build plan updated" : "");   // elsewhere: a badge + toast, no jump
+}
+// three.js and the marker detector load once the Build tab shows a plan, so AR opens fast
+function warmAR() {
+  if (buildTab.store.current && canShowAR(buildTab.store.current.plan)) loadARLibs().catch(e => dbg("ar libs: " + e.message));
 }
 
 // ---- voice in: hold to talk -----------------------------------------------------------------
@@ -734,12 +1014,13 @@ function showMemo(p) {
   scrollLog();
   const t0 = Date.now();
   const bars = m.querySelectorAll(".bars span"), clock = m.querySelector(".clock");
+  const still = !!(window.matchMedia && matchMedia("(prefers-reduced-motion: reduce)").matches);   // no wobble
   const tick = () => {
     if (!p.memo) return;
     p.level = Math.max(0.12, p.level * 0.9);                      // decays between words
     bars.forEach((b, i) => {
-      const wobble = 0.55 + 0.45 * Math.sin(Date.now() / 120 + i * 0.9);
-      b.style.height = Math.round(4 + 24 * Math.min(1, p.level * wobble * (0.6 + Math.random() * 0.4))) + "px";
+      const wobble = still ? 0.8 : 0.55 + 0.45 * Math.sin(Date.now() / 120 + i * 0.9);
+      b.style.height = Math.round(4 + 24 * Math.min(1, p.level * wobble * (still ? 0.8 : 0.6 + Math.random() * 0.4))) + "px";
     });
     const s = Math.floor((Date.now() - t0) / 1000);
     clock.textContent = `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
@@ -778,14 +1059,15 @@ const EYE_ON_STORE = "jimEyeOn";       // "1": Camera was on last time, turn it 
 const EYE_PAUSE_STORE = "jimEyePause"; // "1": stop the camera while the mic listens
 let camOn = false;
 
+// No key yet: the More screen opens at the key field, and its Save button turns the
+// camera on (that tap is the user gesture getUserMedia needs).
+let camAfterKey = false;
 function camKey() {
-  let key = null;
-  try { key = localStorage.getItem(CAM_KEY_STORE); } catch {}
-  if (!key) {
-    key = (prompt("Camera key (on jim: cat ~/ArduinoApps/jim/data/cam_key.txt)") || "").trim();
-    if (key) { try { localStorage.setItem(CAM_KEY_STORE, key); } catch {} }
-  }
-  return key || null;
+  const key = storedCamKey();
+  if (key) return key;
+  camAfterKey = true;
+  openSettings("camkey", "Enter the camera key, then tap Save to turn the camera on.");
+  return null;
 }
 function storedCamKey() { try { return localStorage.getItem(CAM_KEY_STORE); } catch { return null; } }
 
@@ -806,18 +1088,36 @@ $("eyepause").onchange = () => {
 };
 
 // The box takes the video's shape, and the dashed square is its centre square.
+// Full screen: the box is the whole screen and the video is letterboxed in it
+// (object-fit: contain), so the square is placed in pixels over the video's centre.
 function camLayout() {
   const v = $("camvideo"), w = v.videoWidth, h = v.videoHeight;
   if (!w || !h) return;
   const wrap = document.querySelector(".camwrap"), box = document.querySelector(".cropbox");
   wrap.style.aspectRatio = `${w} / ${h}`;
-  wrap.style.width = `min(100%, calc(32vh * ${w} / ${h}))`;
+  wrap.style.width = `min(100%, calc(30vh * ${w} / ${h}))`;
+  if (wrap.classList.contains("fs") && !wrap.classList.contains("ar")) {
+    const r = wrap.getBoundingClientRect();
+    const side = Math.min(w, h) * Math.min(r.width / w, r.height / h);
+    Object.assign(box.style, { left: (r.width - side) / 2 + "px", top: (r.height - side) / 2 + "px",
+                               width: side + "px", height: side + "px", right: "auto", bottom: "auto" });
+    return;
+  }
   const x = w > h ? (1 - h / w) / 2 * 100 : 0, y = h > w ? (1 - w / h) / 2 * 100 : 0;
-  Object.assign(box.style, { left: x + "%", right: x + "%", top: y + "%", bottom: y + "%" });
+  Object.assign(box.style, { left: x + "%", right: x + "%", top: y + "%", bottom: y + "%", width: "", height: "" });
 }
+// Tap the camera view (or its ⤢ button) to fill the screen; ✕ Close or Esc to come back.
+// The AR view uses the same box and has its own full screen (ar.js), so taps there are its own.
+const camFull = new FullView({ el: document.querySelector(".camwrap"), label: "camera view", onResize: camLayout });
+document.querySelector(".camwrap").addEventListener("click", e => {
+  if (e.currentTarget.classList.contains("ar") || camFull.active || !camOn) return;
+  camFull.enter();
+});
+$("camfull").onclick = e => { e.stopPropagation(); if (camOn && !camFull.active) camFull.enter(); };
 $("camvideo").addEventListener("loadedmetadata", camLayout);
 $("camvideo").addEventListener("resize", camLayout);
 
+const CAM_HINT = "Jim uses this camera to see what you hold up. Tap the picture to fill the screen.";
 // camSet(on, {ar}): ar = the AR view turning the camera on/off for itself: no camera key
 // needed, no vision model, and not remembered for the next Start.
 function camSet(on, { ar = false } = {}) {
@@ -839,27 +1139,100 @@ function camSet(on, { ar = false } = {}) {
     withEye(eye => eye.stop());
   }
   if (!ar) { try { localStorage.setItem(EYE_ON_STORE, camOn ? "1" : "0"); } catch {} }
-  $("campanel").hidden = !camOn;
-  $("cam").textContent = camOn ? "Camera ✓" : "Camera";
+  $("campanel").classList.toggle("off", !camOn);
+  if (!camOn) $("caminfo").textContent = CAM_HINT;
+  if (!camOn && camFull.active) camFull.exit("api");
+  $("cam").textContent = camOn ? "Turn the camera off" : "Turn the camera on";
+  $("cam").classList.toggle("primary", !camOn);
+  $("cam").setAttribute("aria-pressed", String(camOn));
+  camChip();
   scrollLog();
 }
 $("cam").onclick = () => camSet(!camOn);
 
-// Tap the status line to type the camera key again (e.g. after jim got a new one).
-// The prompt opens blank on purpose: the screen may be on a projector.
-$("caminfo").onclick = () => {
-  const key = (prompt("Camera key (on jim: cat ~/ArduinoApps/jim/data/cam_key.txt)") || "").trim();
-  if (!key) return;
-  try { localStorage.setItem(CAM_KEY_STORE, key); } catch {}
-  withEye(eye => eye.setKey(key));
-};
+// Tap the status line ("wrong camera key? tap to change") to type the key again: More.
+$("caminfo").onclick = () => { if (camOn) openSettings("camkey"); };
+
+// The camera chip in the status strip, in plain words.
+let eyeState = null;
+function camChip() {
+  const s = eyeState, c = $("camchip");
+  let t = "Camera off";
+  if (s && s.camera === "error") t = "Camera blocked";
+  else if (camOn && s) {
+    if (s.paused) t = "Camera paused";
+    else if (s.model === "loading") t = `Camera on · model ${Math.round(s.mb)} MB`;
+    else if (s.model === "failed") t = "Camera on · model failed";
+    else if (s.camera !== "live") t = "Camera starting…";
+    else t = s.model === "ready" ? "Camera ready" : "Camera on";
+  } else if (camOn) t = "Camera starting…";
+  if (c.textContent !== t) c.textContent = t;
+  c.classList.toggle("on", camOn);
+}
 
 if (DEBUG) $("eyedebug").hidden = false;
 withEye(eye => {
   eye.setModelGate(() => voiceSettled);  // the vision model loads after jim's voice (memory)
   eye.setKey(storedCamKey());          // so jim hears "camera is off" rather than nothing
-  eye.onState(s => { if (camOn || s.camera === "error") $("caminfo").textContent = s.text; });
+  eye.onState(s => {
+    eyeState = s;
+    if (camOn || s.camera === "error") { $("caminfo").textContent = s.text; $("camfsnote").textContent = s.text; }
+    camChip();
+  });
 });
+
+// ---- More screen: Jim's status + everything set once ---------------------------------------
+// Voice, camera key, marker size and debug live here, out of the way of the talk button.
+function markerMm() {
+  let n = NaN;
+  try { n = Number(localStorage.getItem("jimMarkerMm")); } catch {}
+  return Number.isFinite(n) && n >= 10 && n <= 400 ? n : MARKER_MM;      // the same rule as ar.js markerMm()
+}
+function refreshSettings(note) {
+  $("sound").textContent = voiceOn ? "On" : "Off";
+  $("sound").setAttribute("aria-pressed", String(voiceOn));
+  $("eyepause").checked = eyePause;
+  $("debugtoggle").checked = !!window.__jimDebugShow;
+  $("markermm").value = String(markerMm());
+  $("markerstate").textContent = "";
+  $("camkey").value = "";
+  $("camkey").placeholder = storedCamKey() ? "A key is saved (type a new one to change it)" : "Paste the camera key";
+  $("keystate").textContent = note || (storedCamKey() ? "A key is saved on this phone." : "No key saved yet.");
+  $("keystate").classList.toggle("saved", false);
+}
+function openSettings(focusId, note) {
+  screens.show("more");          // (its onChange refreshes the form; the note goes in after)
+  refreshSettings(note);
+  if (focusId) { try { $(focusId).scrollIntoView({ block: "center" }); $(focusId).focus({ preventScroll: true }); } catch {} }
+}
+$("keyform").addEventListener("submit", e => {
+  e.preventDefault();
+  const key = $("camkey").value.trim();
+  if (!key) { $("keystate").textContent = "Type or paste the key first."; return; }
+  try { localStorage.setItem(CAM_KEY_STORE, key); } catch {}
+  withEye(eye => eye.setKey(key));
+  $("camkey").value = "";
+  $("keystate").textContent = "Saved. Jim's camera requests can be read now.";
+  $("keystate").classList.add("saved");
+  if (camAfterKey && !camOn) {          // the Camera button sent us here: turn it on, inside this tap
+    camAfterKey = false;
+    screens.show("camera");
+    camSet(true);
+  }
+});
+$("markerform").addEventListener("submit", e => {
+  e.preventDefault();
+  const n = Number($("markermm").value);
+  if (!(Number.isFinite(n) && n >= 10 && n <= 400)) { $("markerstate").textContent = "Enter a width between 10 and 400 mm."; return; }
+  try { localStorage.setItem("jimMarkerMm", String(n)); } catch {}
+  $("markerstate").textContent = `Saved: ${n} mm. The AR view uses it next time it opens.`;
+});
+function showDebug(on) {
+  window.__jimDebugShow = on;
+  $("debug").hidden = !on; $("debugbar").hidden = !on;
+  if (on) { $("debug").textContent = window.__jimDebug.join("\n") + "\n"; $("debug").scrollTop = $("debug").scrollHeight; }
+}
+$("debugtoggle").onchange = () => showDebug($("debugtoggle").checked);
 
 // ---- buttons ------------------------------------------------------------------------------
 const talk = $("talk");
@@ -879,13 +1252,14 @@ document.addEventListener("visibilitychange", () => { if (document.hidden && lis
 $("send").onclick = () => { wakeAudio(); speaker.stop(); userCommand($("typed").value); $("typed").value = ""; };
 $("typed").addEventListener("keydown", e => { if (e.key === "Enter") $("send").onclick(); });
 $("status").onclick = () => userCommand("/status");
-$("stop").onclick = () => { speaker.stop(); userCommand("/stop"); };
-$("sound").textContent = voiceOn ? "Voice: on" : "Voice: off";
+$("stop").onclick = $("stopmore").onclick = () => { speaker.stop(); userCommand("/stop"); render(); };
+$("sound").textContent = voiceOn ? "On" : "Off";
+$("sound").setAttribute("aria-pressed", String(voiceOn));
 $("sound").onclick = () => setVoiceOn(!voiceOn);
-if (DEBUG) {
-  $("debug").hidden = false; $("debugbar").hidden = false;
-  $("debug").textContent = window.__jimDebug.join("\n") + "\n";     // what happened before this script ran
-}
+// Keyboard: hold Space or Enter on the focused talk button, like holding a finger on it.
+talk.addEventListener("keydown", e => { if ((e.key === " " || e.key === "Enter") && !e.repeat) { e.preventDefault(); startListening(); } });
+talk.addEventListener("keyup", e => { if (e.key === " " || e.key === "Enter") { e.preventDefault(); stopListening(); } });
+if (DEBUG) showDebug(true);     // what happened before this script ran, too
 
 // ---- debug export ---------------------------------------------------------------------------
 // One text report: the phone, the page's state, then every captured line.
@@ -955,9 +1329,27 @@ const swReady = ("serviceWorker" in navigator && location.protocol !== "file:")
 fetch("phrases.json").then(r => r.json()).then(p => { phrases = Object.assign({}, DEFAULT_PHRASES, p); flow.o.phrases = phrases; })
   .catch(() => {});
 
+// ---- screens + tab bar (screens.js) ---------------------------------------------------------
+// One screen at a time. The last tab is remembered for this browser session; demo mode
+// opens on Build, where the sample plan is.
+const screens = new Screens({ onChange: name => {
+  if (name !== "more") camAfterKey = false;        // the key form was opened by Camera: not any more
+  if (name === "more") refreshSettings();
+  if (name === "camera") requestAnimationFrame(camLayout);
+  if (name === "build") warmAR();
+} });
+screens.bind();
+screens.show(DEMO ? "build" : screens.restore("talk"));
+$("pill").onclick = () => { screens.show("more", { focus: true }); $("screen-more").scrollTop = 0; };
+window.__screens = screens;     // for the debug console
+
+if (DEMO) $("startnote").textContent = `Demo mode: shows a sample ${DEMO} build plan. Nothing is sent to Jim.`;
+try { $("startBtn").focus(); } catch {}
+
 // iOS only lets a page play sound and use the mic after a tap, so everything starts here.
 $("startBtn").onclick = async () => {
   $("start").remove();
+  if (screens.tab === "talk") { try { talk.focus({ preventScroll: true }); } catch {} }
   const AC = window.AudioContext || window.webkitAudioContext;
   ctx = new AC();
   ctx.resume();
@@ -966,21 +1358,22 @@ $("startBtn").onclick = async () => {
   audioMode("playback");
   if (voiceOn) expectVoice();       // before the camera: a model load waits for this voice
   if (DEMO) {                       // no broker at all: nothing can be published
-    $("conn").textContent = "demo: not connected to jim"; $("dot").className = "dot";
+    $("conn").textContent = "Demo · not connected to Jim"; $("dot").className = "dot";
   } else {
     // a failed MQTT script load must not stop the rest (the voice, and voiceSettled,
     // which the camera's model waits for)
-    try { connect(); } catch (e) { dbg("connect failed: " + errorText(e)); $("conn").textContent = "broker: couldn't start (reload)"; $("dot").className = "dot off"; }
+    try { connect(); } catch (e) { dbg("connect failed: " + errorText(e)); $("conn").textContent = "Couldn't connect (reload)"; $("dot").className = "dot off"; }
   }
   let eyeWasOn = false;
   try { eyeWasOn = localStorage.getItem(EYE_ON_STORE) === "1"; } catch {}
   if (eyeWasOn && storedCamKey()) camSet(true);
   add("jim", phrases.greeting);
   if (DEMO) {
-    add("sys", `Demo mode: a sample ${DEMO} plan, the same shape jim sends. Commands aren't sent anywhere.`);
+    add("sys", `Demo mode: a sample ${DEMO} plan, the same shape Jim sends. Commands aren't sent anywhere.`);
+    screens.show("build");
     showPlan(demoPlan(DEMO), { demo: true });
   }
-  if (!voiceOn) { voicebar("Voice is off: replies are text only."); return; }
+  if (!voiceOn) { render(); return; }      // the voice chip says "Voice off"
   // Give the service worker a moment to take over, so this first download gets cached.
   await Promise.race([swReady, new Promise(r => setTimeout(r, 3000))]);
   if (navigator.serviceWorker && !navigator.serviceWorker.controller)

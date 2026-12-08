@@ -6,7 +6,8 @@
 // three.js is loaded only on the tap (ar.js loadThree, the same copy the AR view uses),
 // and closing the panel frees the WebGL context and the geometry (iPhone memory).
 import { buildPart, describe } from "./stl.js?v=3";
-import { loadThree, shellsGeometry } from "./ar.js?v=4";
+import { loadThree, shellsGeometry } from "./ar.js?v=5";
+import { FullView } from "./fullscreen.js?v=1";
 
 const FOV = 35;
 
@@ -26,15 +27,34 @@ export function clampZoom(z) { return Math.max(0.4, Math.min(4, z)); }
 
 let current = null;               // one preview at a time
 
+// one assembly.js piece as a mesh (a printed part's shells, or a box / cylinder)
+function pieceMesh(THREE, it, look) {
+  let geo;
+  if (it.kind === "part") geo = shellsGeometry(THREE, it.shells);
+  else if (it.kind === "box") geo = new THREE.BoxGeometry(...it.size);
+  else { geo = new THREE.CylinderGeometry(it.size[0] / 2, it.size[0] / 2, it.size[2], 32); geo.rotateX(Math.PI / 2); }
+  const mesh = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ color: look.color, emissive: look.emissive || 0, roughness: 0.6,
+    metalness: 0.05, transparent: look.opacity < 1, opacity: look.opacity }));
+  mesh.matrixAutoUpdate = false;
+  mesh.matrix.fromArray(it.matrix);
+  return mesh;
+}
+
 export function closePreview() { if (current) current.close(); }
 
 // -> a promise that settles once the part is on screen (or the panel says why not)
-export async function openPreview({ name, params, title, log = () => {} } = {}) {
+// pieces: instead of one part, assembly.js pieces (a build step: the robot so far), with
+// look(piece) -> {color, emissive, opacity}, frame = extent(pieces) and a caption.
+// fullscreen: open straight into full screen (call from the tap).
+export async function openPreview({ name, params, title, pieces = null, look = null, frame = null, caption = "", fullscreen = false,
+                                    log = () => {} } = {}) {
   closePreview();
   const box = document.createElement("div");
   box.className = "pvwrap";
-  box.innerHTML = `<div class="pvpanel" role="dialog" aria-label="part preview">
-      <div class="pvtop"><b class="pvtitle"></b><button class="pvclose" aria-label="close preview">✕</button></div>
+  box.innerHTML = `<div class="pvpanel" role="dialog" aria-modal="true" aria-label="part preview">
+      <div class="pvtop"><b class="pvtitle"></b>
+        <button type="button" class="pvfull" aria-label="Show the preview full screen">⤢ Full screen</button>
+        <button type="button" class="pvclose" aria-label="Close the preview">✕</button></div>
       <div class="pvstage"><canvas class="pvcanvas"></canvas><div class="pvmsg">Loading the 3D view...</div></div>
       <div class="pvsize"></div>
       <div class="pvhint">Drag to turn · pinch or scroll to zoom · double tap to reset</div>
@@ -42,13 +62,22 @@ export async function openPreview({ name, params, title, log = () => {} } = {}) 
   document.body.appendChild(box);
   const $ = (s) => box.querySelector(s);
   $(".pvtitle").textContent = title || String(name || "part").replace(/_/g, " ");
-  try { $(".pvsize").textContent = describe(name, params); } catch { /* size line only */ }
+  if (pieces) $(".pvsize").textContent = caption;
+  else { try { $(".pvsize").textContent = describe(name, params); } catch { /* size line only */ } }
   const canvas = $(".pvcanvas"), msg = $(".pvmsg"), stage = $(".pvstage");
+  const opener = document.activeElement;       // focus goes back here on close
+  // full screen, the same way as the camera and AR views (fullscreen.js). Esc leaves full
+  // screen first, a second Esc closes the preview.
+  const full = new FullView({ el: $(".pvpanel"), label: "part preview", closeText: "Exit full screen", escape: false,
+    onEnter: () => { $(".pvfull").hidden = true; }, onExit: () => { $(".pvfull").hidden = false; },
+    onResize: () => st.size?.() });
+  $(".pvfull").onclick = () => full.enter();
 
   const st = { closed: false, renderer: null, scene: null, geo: null, mats: [], ro: null, raf: 0 };
   const close = () => {
     if (st.closed) return;
     st.closed = true;
+    full.exit("close");
     cancelAnimationFrame(st.raf);
     st.ro?.disconnect();
     removeEventListener("keydown", onKey);
@@ -58,17 +87,22 @@ export async function openPreview({ name, params, title, log = () => {} } = {}) 
     st.renderer = st.scene = st.geo = null;
     box.remove();
     if (current === handle) current = null;
+    try { if (opener && opener.isConnected) opener.focus({ preventScroll: true }); } catch { /* gone */ }
   };
-  const onKey = (e) => { if (e.key === "Escape") close(); };
+  const onKey = (e) => { if (e.key === "Escape") { if (full.active) full.exit("esc"); else close(); } };
   addEventListener("keydown", onKey);
   $(".pvclose").onclick = close;
   box.addEventListener("click", (e) => { if (e.target === box) close(); });   // tap outside the panel
-  const handle = { close, get closed() { return st.closed; } };
+  const handle = { close, full, get closed() { return st.closed; } };
   current = handle;
+  try { $(".pvclose").focus({ preventScroll: true }); } catch { /* old browsers */ }
+  if (fullscreen) full.enter();                  // still inside the tap
 
-  let part;
-  try { part = buildPart(name, params); }
-  catch (e) { msg.textContent = `Couldn't make this part: ${e.message}`; log(`preview ${name}: ${e.message}`); return handle; }
+  let part = null;
+  if (!pieces) {
+    try { part = buildPart(name, params); }
+    catch (e) { msg.textContent = `Couldn't make this part: ${e.message}`; log(`preview ${name}: ${e.message}`); return handle; }
+  }
 
   let THREE;
   try { THREE = await loadThree(); }
@@ -85,17 +119,28 @@ export async function openPreview({ name, params, title, log = () => {} } = {}) 
   const light = new THREE.DirectionalLight(0xffffff, 2.2);    // the one light, over the camera's shoulder
   camera.add(light); light.position.set(1, 2, 0); scene.add(camera);
 
-  const geo = st.geo = shellsGeometry(THREE, part.shells);
-  geo.computeBoundingBox(); geo.computeBoundingSphere();
-  const c = geo.boundingBox.getCenter(new THREE.Vector3());
-  geo.translate(-c.x, -c.y, -c.z);                            // turn about its own middle
-  const mat = new THREE.MeshStandardMaterial({ color: 0xff8a1f, roughness: 0.6, metalness: 0.05 });
-  const mesh = new THREE.Mesh(geo, mat);
-  mesh.add(new THREE.LineSegments(new THREE.EdgesGeometry(geo, 35), new THREE.LineBasicMaterial({ color: 0x7a3a00 })));
   const pivot = new THREE.Group();
-  pivot.add(mesh);
   scene.add(pivot);
-  const dist = fitDistance(geo.boundingSphere.radius);
+  let dist;
+  if (pieces) {
+    // a build step: every piece placed so far, about the middle of the whole
+    const inner = new THREE.Group();
+    for (const it of pieces) inner.add(pieceMesh(THREE, it, look ? look(it) : { color: it.color, emissive: 0, opacity: 1 }));
+    const lo = frame ? frame.lo : [0, 0, 0], hi = frame ? frame.hi : [100, 100, 100];
+    inner.position.set(-(lo[0] + hi[0]) / 2, -(lo[1] + hi[1]) / 2, -(lo[2] + hi[2]) / 2);
+    pivot.add(inner);
+    dist = fitDistance(Math.hypot(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]) / 2);
+  } else {
+    const geo = st.geo = shellsGeometry(THREE, part.shells);
+    geo.computeBoundingBox(); geo.computeBoundingSphere();
+    const c = geo.boundingBox.getCenter(new THREE.Vector3());
+    geo.translate(-c.x, -c.y, -c.z);                            // turn about its own middle
+    const mat = new THREE.MeshStandardMaterial({ color: 0xff8a1f, roughness: 0.6, metalness: 0.05 });
+    const mesh = new THREE.Mesh(geo, mat);
+    mesh.add(new THREE.LineSegments(new THREE.EdgesGeometry(geo, 35), new THREE.LineBasicMaterial({ color: 0x7a3a00 })));
+    pivot.add(mesh);
+    dist = fitDistance(geo.boundingSphere.radius);
+  }
   msg.remove();
 
   const home = { yaw: -0.6, pitch: 0.55, zoom: 1 };
@@ -115,6 +160,7 @@ export async function openPreview({ name, params, title, log = () => {} } = {}) 
     camera.aspect = w / h; camera.updateProjectionMatrix();
     redraw();
   };
+  st.size = size;
   if (typeof ResizeObserver === "function") { st.ro = new ResizeObserver(size); st.ro.observe(stage); }
   size();
 
@@ -161,6 +207,6 @@ export async function openPreview({ name, params, title, log = () => {} } = {}) 
     redraw();
   }, { passive: false });
   canvas.addEventListener("webglcontextlost", (e) => { e.preventDefault(); if (!st.closed) stage.textContent = "3D view lost; close and open it again."; });
-  log(`preview ${name}: ${Math.round(geo.attributes.position.count / 3)} triangles`);
+  log(pieces ? `preview: ${pieces.length} pieces` : `preview ${name}: ${Math.round(st.geo.attributes.position.count / 3)} triangles`);
   return handle;
 }

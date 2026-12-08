@@ -15,16 +15,78 @@ so the phone talks to jim over the network instead. There are two ways:
 jim's brain is the same for both: a command from the page or the Shortcut goes
 through the same queue, planner and skills as one typed into MQTT.
 
+## Using the page
+
+Open the page and tap **Start**. The first time, the phone downloads Jim's voice
+once (about 95 MB), so use Wi-Fi and open it a few minutes early.
+
+The page has four screens. Switch between them with the tab bar floating at the
+bottom. Only one screen shows at a time, and the page remembers the last one
+until you close the tab.
+
+- **Talk:** Jim's latest reply in large text, a short history under it, the big
+  green **Hold to talk to Jim** button, and a box to type a command instead.
+- **Build:** the current build, from top to bottom:
+  - the goal and a short summary (a "Build plan" picker appears when Jim has sent
+    more than one; the newest is the current build), and a big **See it in AR**
+    button;
+  - a progress line ("5 of 8 ready") and the **Parts** list: parts to print, each
+    with a small 3D picture at its exact size and a **Print** button (Preview in
+    3D, Share / Save, Download STL), then parts to get (motors, wheels, battery,
+    bolts like "M3 screws × 4") with how many. Tap the circle on a row to mark it
+    "have"; the page remembers this per plan. Parts Jim says you have, and parts
+    the camera was taught, start out ticked;
+  - the **Steps**: short numbered steps, each with a picture of the robot after
+    that step (the new piece in orange). Tap a picture to turn it in 3D, full
+    screen. **Start building** shows one step at a time with Back and Next.
+
+  When Jim sends the same plan again with changes, the tab updates in place and
+  marks the changes "New" or "New size". When a plan arrives while you're on
+  another screen, the Build tab gets a red number and a small "New build plan ·
+  View" message appears. The page doesn't switch screens by itself.
+- **Camera:** the live camera picture, a button to turn the camera on or off, and
+  what Jim last said about what it saw. Tap the picture (or ⤢) to fill the
+  screen; **✕ Close** or Esc comes back.
+- **More:** Jim's status in detail (connection, what it's doing, voice, camera),
+  **Ask Jim for status**, **Stop Jim**, the voice switch, the camera key,
+  "Pause the camera while I talk", the AR marker size and a link to print the
+  marker, and "Show the debug log".
+
+The pill at the top of every screen sums things up, for example "Jim online ·
+idle" or "Jim online · thinking 7s". Tap it to open the details on More. While
+Jim is busy, a red **Stop Jim** button appears next to it on every screen.
+
+**See it in AR** opens the camera full screen and draws the robot on the printed
+marker at real size. The overlay says "Marker found" or "Point at the marker",
+lists the parts with their colors, and names a part when you tap it. Drag to
+turn, pinch to zoom, double tap to reset. **✕ Close** or Esc ends AR. The 3D part
+preview has its own **Full screen** button.
+
+The first time you turn the camera on, the page opens More at the camera key.
+Tap Save and the camera starts.
+
+For a demo without the board, open the page with `?demo=car` or `?demo=arm` (add
+`&debug=1` for the log). It opens on Build with the sample plan, and the page
+never connects to the broker.
+
+On iPhone, Safari can't put a web page into true full screen, so "full screen"
+here fills the browser window and hides the rest of the page. On a laptop or an
+Android phone the page also asks the browser for real full screen. The see-through
+"glass" look turns solid when the phone's Reduce Transparency setting is on, and
+screen changes don't animate when Reduce Motion is on.
+
 ## The phone is jim's camera
 
 jim has no camera of its own any more. When you ask "what am I holding?", jim
 asks the page, and the page looks through the phone's back camera:
 
-1. Tap **Camera**. The first time, the page asks for the camera key (on jim:
-   `cat ~/ArduinoApps/jim/data/cam_key.txt`) and Safari asks for the camera.
-   The panel shows the video with a dashed square: the model only sees what's
-   inside it. The status line under it says what's happening ("loading model
-   12/23 MB", "ready", ...). Tap the status line to type the key again.
+1. On the Camera screen, tap **Turn the camera on**. The first time, the
+   More screen asks for the camera key (on jim:
+   `cat ~/ArduinoApps/jim/data/cam_key.txt`); Save turns the camera on and
+   Safari asks for the camera. The panel shows the video with a dashed
+   square: the model only sees what's inside it. The status line under it says
+   what's happening ("loading model 12/23 MB", "ready", ...). Change the key on
+   the More screen (tapping the status line opens it too).
 2. jim publishes an encrypted request on `ME193/q/will/eye/req` ("look",
    "teach", "forget", "list" or "cancel"). [site/eye.js](site/eye.js) runs
    MobileCLIP-S0's image encoder in Safari (transformers.js 4.3.2 from
@@ -64,8 +126,8 @@ one frame took about 0.3 s on a desktop's single WebAssembly thread; expect
 0.6 to 1.2 s on a phone.
 
 **Pause the camera while I talk.** iOS may not like the camera and speech
-recognition running at once (unproven). If talking breaks, tick this box
-under the video (or open the page with `?pause=1`): the camera stops while
+recognition running at once (unproven). If talking breaks, turn this on in
+More (or open the page with `?pause=1`): the camera stops while
 you hold the talk button and starts again when you let go.
 
 **Debug:** `?debug=1` shows the live top-3 scores and milliseconds per frame
@@ -108,7 +170,12 @@ bench's `text_mobileclip_s0.npy` (cosine ≥ 0.999).
 | `eye/web_s0.json` | image embeddings of 297 web photos of the parts (S0 fp16, int8; optional: without it the page works by name) |
 | `clips/` | Will's old voice clips; no longer used (see below) |
 | `demo.js` | two sample build plans (real `make_plan()` output) for `?demo=car` / `?demo=arm` |
-| `preview.js` | the per-part 3D preview (Preview button on a plan's printed part) |
+| `preview.js` | the per-part 3D preview (Preview in 3D button on a plan's printed part) |
+| `build.js` | the Build tab's data: parts list and steps worked out from a plan, have/need ticks, plan updates |
+| `buildtab.js` | the Build tab itself: parts, progress, steps, the Print sheet, Start building |
+| `thumbs.js` | the Build tab's pictures: one shared 3D renderer, drawn when they scroll into view, cached |
+| `screens.js` | the four screens and the tab bar, the Build tab's new-plan badge and the toast |
+| `fullscreen.js` | full screen for the camera view, the AR view and the 3D preview (a CSS mode, plus the Fullscreen API where the browser has one) |
 
 ## Demo without the board, part preview, AR (Dec 7)
 
@@ -177,7 +244,7 @@ two people).
 - `?voice=low` uses `en_US-lessac-low` (16 kHz). It's the same download size
   and only a little faster here; try it if the phone lags.
 - If the voice can't load, a warning says so and replies are text only.
-  **Voice: on/off** turns speech off (and skips the download).
+  **More › Jim's voice** turns speech off (and skips the download).
 
 Will's Chatterbox clips (`clips/`, made by [render_phrases.py](render_phrases.py))
 are still on disk but the page doesn't use them.

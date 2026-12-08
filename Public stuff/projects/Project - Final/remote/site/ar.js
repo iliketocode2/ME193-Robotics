@@ -13,6 +13,7 @@
 import { assemble, extent, chain, T as Tm, Rz } from "./assembly.js?v=3";
 import * as P from "./arpose.js?v=2";
 import { describe } from "./stl.js?v=3";
+import { FullView } from "./fullscreen.js?v=1";
 
 const THREE_URL = "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.min.js";
 const ARUCO = ["svd.js", "posit1.js", "cv.js", "aruco.js"];
@@ -65,6 +66,19 @@ export function shellsGeometry(three, shells) {
   geo.setAttribute("position", new three.BufferAttribute(flattenShells(shells), 3));
   geo.computeVertexNormals();
   return geo;
+}
+
+// The AR view's legend: one row per kind of part ("left wheel" and "right wheel" -> "wheel"),
+// printed parts first, colors as CSS hex.
+export function legendItems(items) {
+  const seen = new Map();
+  for (const it of items || []) {
+    if (!it || !it.label) continue;
+    const label = String(it.label).replace(/^(left|right|front|back|rear)\s+/i, "");
+    const key = `${label}|${it.printed ? 1 : 0}`;
+    if (!seen.has(key)) seen.set(key, { label, printed: !!it.printed, color: "#" + (Number(it.color) >>> 0).toString(16).padStart(6, "0").slice(-6) });
+  }
+  return [...seen.values()].sort((a, b) => Number(b.printed) - Number(a.printed));
 }
 
 // Keep the screen on (AR is hands-busy: you hold the phone over the table). The lock is
@@ -150,6 +164,11 @@ export class ARView {
     this.unhid = [];
     for (let e = this.wrap.parentElement; e; e = e.parentElement) if (e.hidden) { e.hidden = false; this.unhid.push(e); }
     this.buildUI(plan);
+    // the AR view always fills the screen (CSS; the real Fullscreen API too where there is
+    // one, asked for in this tap). Leaving full screen (✕, Esc, the browser's exit) closes AR.
+    this.full = new FullView({ el: this.wrap, closeButton: this.closeBtn, label: "AR view", escape: true,
+      onResize: () => this.layout(), onExit: () => this.close() });
+    this.full.enter();
     this.status("Loading the 3D view...");
     loadLibs().then(async () => {
       const g = gyroAsk ? await gyroAsk : "granted";
@@ -183,26 +202,34 @@ export class ARView {
     this.ui = document.createElement("div");
     this.ui.className = "arui";
     this.wrap.appendChild(this.ui);
+    // A small overlay: title + close, the marker status, a hint, the tapped part's name,
+    // and a legend of the parts. The marker size and the printable marker are in the
+    // page's Settings sheet.
     const top = el("div", "artop");
     el("div", "artitle", plan.goal ? `Build: ${plan.goal}` : "Build plan", top);
-    const x = el("button", "arclose", "✕", top);
-    x.setAttribute("aria-label", "close AR");
-    x.onclick = () => this.close();
+    const x = el("button", "arclose", "✕ Close", top);
+    x.type = "button";
+    x.setAttribute("aria-label", "Close the AR view");
+    this.closeBtn = x;                       // FullView wires it (close = leave full screen = close AR)
     this.statusEl = el("div", "arstatus");
-    this.labelEl = el("div", "arlabel");
+    this.statusEl.setAttribute("role", "status");
+    el("div", "arhint", "Tap a part for its name · drag to turn · pinch to zoom");
+    const foot = el("div", "arfoot");          // pinned to the bottom: the tapped part, then the legend
+    this.labelEl = el("div", "arlabel", null, foot);
+    this.labelEl.setAttribute("aria-live", "polite");
     this.labelEl.hidden = true;
-    const bar = el("div", "arbar");
-    const marker = el("a", "arbtn", "Print marker", bar);
-    marker.href = "marker.html"; marker.target = "_blank"; marker.rel = "noopener";
-    const size = el("button", "arbtn", "", bar);
-    const showSize = () => { size.textContent = `Marker ${this.markerMm()} mm`; };
-    showSize();
-    size.onclick = () => {
-      const v = prompt("Width of the marker's black square, in mm (measure it):", String(this.markerMm()));
-      const n = Number(v);
-      if (v != null && Number.isFinite(n) && n >= 10 && n <= 400) { localStorage.setItem("jimMarkerMm", String(n)); this.posit = null; showSize(); }
-    };
-    const reset = el("button", "arbtn", "Reset view", bar);
+    const bottom = el("div", "arbottom", null, foot);
+    const legend = el("ul", "arlegend", null, bottom);
+    legend.setAttribute("aria-label", "Parts in this view");
+    for (const it of legendItems(this.items)) {
+      const li = el("li", null, null, legend);
+      const sw = el("span", "arswatch", null, li);
+      sw.style.background = it.color;
+      if (!it.printed) sw.classList.add("bought");
+      li.appendChild(document.createTextNode(`${it.label}${it.printed ? " (print)" : ""}`));
+    }
+    const reset = el("button", "arbtn", "Reset view", bottom);
+    reset.type = "button";
     reset.onclick = () => this.resetView();
     this.canvas = document.createElement("canvas");
     this.canvas.className = "arcanvas";
@@ -215,7 +242,11 @@ export class ARView {
     return Number.isFinite(n) && n >= 10 && n <= 400 ? n : P.MARKER_MM;
   }
 
-  status(text) { if (this.statusEl && this.statusEl.textContent !== text) this.statusEl.textContent = text; }
+  status(text, kind = "") {
+    if (!this.statusEl) return;
+    if (this.statusEl.textContent !== text) this.statusEl.textContent = text;
+    if (this.statusEl.dataset && this.statusEl.dataset.kind !== kind) this.statusEl.dataset.kind = kind;   // CSS colors "found" green
+  }
 
   // ── scene ───────────────────────────────────────────────────────────────
   buildScene() {
@@ -359,18 +390,18 @@ export class ARView {
     if (fresh) {
       this.camera.quaternion.identity();
       this.anchor.matrix.fromArray(this.pose);
-      this.status(`Marker found: real size${this.zoom !== 1 ? ` (zoom ${this.zoom.toFixed(1)}x)` : ""}. Tap a part.`);
+      this.status(`Marker found · real size${this.zoom !== 1 ? ` (zoom ${this.zoom.toFixed(1)}x)` : ""}`, "found");
     } else if (q) {
       if (!this.worldAnchor) this.worldAnchor = this.previewInWorld(q);
       this.camera.quaternion.copy(q);
       this.anchor.matrix.copy(this.worldAnchor);
-      this.status(this.cameraNote() + (this.pose ? "Marker out of view: holding the robot with the gyro." :
-        "Preview: point at the jim marker to place the robot. Drag to turn, pinch to zoom."));
+      this.status(this.cameraNote() + (this.pose ? "Marker out of view · the gyro holds the robot" :
+        "Point at the marker to place the robot at real size"), "search");
     } else {
       this.camera.quaternion.identity();
       this.anchor.matrix.fromArray(this.pose || this.previewInCamera());
-      this.status(this.cameraNote() + (this.pose ? "Marker out of view." :
-        "Preview: point at the jim marker to place the robot. Drag to turn, pinch to zoom."));
+      this.status(this.cameraNote() + (this.pose ? "Marker out of view" :
+        "Point at the marker to place the robot at real size"), "search");
     }
     this.anchor.matrixWorldNeedsUpdate = true;
     this.animate(now);
@@ -413,7 +444,7 @@ export class ARView {
     const c = this.ui;
     let pts = new Map(), start = null, lastTap = 0;
     c.addEventListener("pointerdown", (e) => {
-      if (e.target.closest("button, a")) return;
+      if (e.target.closest("button, a, .arlegend")) return;
       pts.set(e.pointerId, { x: e.clientX, y: e.clientY });
       c.setPointerCapture?.(e.pointerId);
       start = { pts: new Map(pts), turn: this.turn, zoom: this.zoom, t: performance.now(), moved: false };
@@ -483,6 +514,7 @@ export class ARView {
   close() {
     if (!this.open_) return;
     this.open_ = false;
+    if (this.full) { const f = this.full; this.full = null; f.exit("close"); }   // its onExit calls close() again: a no-op now
     this.wakeLock.stop();
     cancelAnimationFrame(this.raf);
     if (this.onOrient) window.removeEventListener("deviceorientation", this.onOrient);

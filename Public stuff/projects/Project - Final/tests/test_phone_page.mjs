@@ -7,6 +7,12 @@
 //    for the page's gate (jim's voice) and is held while AR is open; getUserMedia is
 //    called synchronously inside start() (iOS tap rule)
 //  * index.html: the inline module parses (node --check) and never publishes in demo mode
+//  * fullscreen.js (Dec 8): the CSS full-screen mode, Esc/close/native exits, focus, resize;
+//    the AR overlay (legend, hint, close); index.html's stable IDs
+//  * screens.js (Dec 8, second pass): one screen at a time, tab bar, Build badge + toast,
+//    session restore; the status pill and Stop Jim; the glass fallbacks
+//  * build.js / thumbs.js / buildtab.js (third pass): steps and inventory from a plan, have/need,
+//    plan updates with New tags, one shared thumbnail renderer, lazy pictures, placeholders
 //   node tests/test_phone_page.mjs
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -531,7 +537,7 @@ await ok("index.html: demo mode skips connect() and the debug send, and badges t
   assert.match(html, /if \(DEMO\) \{[^}]*\} else \{[^}]*try \{ connect\(\); \}/);
   assert.match(html, /\$\("dbgsend"\)\.onclick = \(\) => \{\s*if \(DEMO\)[^\n]*return; \}/);
   assert.match(html, /showPlan\(demoPlan\(DEMO\), \{ demo: true \}\)/);
-  assert.match(html, /if \(opts\.demo\) el\("span", "Demo plan"\)/);
+  assert.match(html, /buildTab\.add\(p, \{ demo: !!opts\.demo \}\)/);
   // the only publishes: flow's cmd (needs a connected client), eye answers (needs a client message) and the debug send
   const pubs = html.match(/\.publish\(/g) || [];
   assert.equal(pubs.length, 3, `${pubs.length} publish calls: check each is unreachable in demo mode`);
@@ -548,10 +554,666 @@ await ok("index.html: the camera no longer waits for the voice; only the model d
   assert.ok(start.indexOf("expectVoice()") < start.indexOf("camSet(true)"));
 });
 await ok("index.html: versioned imports agree (one copy of each module)", () => {
-  const files = ["index.html", "ar.js", "preview.js", "assembly.js", "marker.html"].map((f) => fs.readFileSync(join(SITE, f), "utf8"));
+  const files = ["index.html", "ar.js", "preview.js", "assembly.js", "marker.html", "fullscreen.js", "screens.js", "build.js", "buildtab.js", "thumbs.js"].map((f) => fs.readFileSync(join(SITE, f), "utf8"));
   const vers = {};
-  for (const src of files) for (const m of src.matchAll(/\.\/(stl|ar|assembly|arpose|preview|demo)\.js\?v=(\d+)/g)) (vers[m[1]] ||= new Set()).add(m[2]);
+  for (const src of files) for (const m of src.matchAll(/\.\/(stl|ar|assembly|arpose|preview|demo|fullscreen|screens|build|buildtab|thumbs)\.js\?v=(\d+)/g)) (vers[m[1]] ||= new Set()).add(m[2]);
   for (const [k, s] of Object.entries(vers)) assert.equal(s.size, 1, `${k}.js imported as ?v=${[...s].join(" and ?v=")}`);
+});
+
+// ── Dec 8 redesign: full screen (fullscreen.js), the AR overlay, Settings ──────
+// A fake DOM just big enough for FullView and ARView.open()/close().
+const FS = await imp("fullscreen.js");
+class FakeEl {
+  constructor(tag, doc) {
+    this.tagName = String(tag).toUpperCase(); this.doc = doc; this.children = []; this.parentElement = null;
+    this.attrs = {}; this.style = {}; this.dataset = {}; this.hidden = false; this.disabled = false; this.textContent = "";
+    this.listeners = {}; this.isConnected = true;
+    const cls = new Set();
+    this.classList = { add: (...c) => c.forEach((x) => cls.add(x)), remove: (...c) => c.forEach((x) => cls.delete(x)),
+      contains: (c) => cls.has(c), toggle: (c, on) => { if (on ?? !cls.has(c)) cls.add(c); else cls.delete(c); }, get size() { return cls.size; } };
+  }
+  set className(v) { String(v).split(/\s+/).filter(Boolean).forEach((c) => this.classList.add(c)); }
+  setAttribute(k, v) { this.attrs[k] = String(v); }
+  getAttribute(k) { return k in this.attrs ? this.attrs[k] : null; }
+  removeAttribute(k) { delete this.attrs[k]; }
+  appendChild(c) { c.remove?.(); c.parentElement = this; this.children.push(c); c.isConnected = true; return c; }
+  insertBefore(c, ref) { c.parentElement = this; const i = this.children.indexOf(ref); this.children.splice(i < 0 ? this.children.length : i, 0, c); return c; }
+  remove() { if (this.parentElement) { const k = this.parentElement.children; k.splice(k.indexOf(this), 1); } this.parentElement = null; this.isConnected = false; }
+  contains(x) { for (let e = x; e; e = e.parentElement) if (e === this) return true; return false; }
+  all() { return this.children.flatMap((c) => [c, ...(c.all ? c.all() : [])]); }
+  querySelectorAll() { return this.all().filter((e) => e.tagName === "BUTTON" || e.tagName === "A" || e.tagName === "INPUT"); }
+  focus() { this.doc.activeElement = this; }
+  addEventListener(t, f) { (this.listeners[t] ||= []).push(f); }
+  removeEventListener(t, f) { this.listeners[t] = (this.listeners[t] || []).filter((x) => x !== f); }
+  getBoundingClientRect() { return { left: 0, top: 0, width: this.w || 390, height: this.h || 844 }; }
+  closest() { return null; }
+}
+function fakeDom({ native = false } = {}) {
+  const doc = { listeners: {}, activeElement: null, fullscreenElement: null, exits: 0 };
+  doc.createElement = (t) => new FakeEl(t, doc);
+  doc.createTextNode = (t) => ({ textContent: t, remove() {} });
+  doc.body = new FakeEl("body", doc); doc.head = new FakeEl("head", doc);
+  doc.addEventListener = (t, f) => { (doc.listeners[t] ||= []).push(f); };
+  doc.removeEventListener = (t, f) => { doc.listeners[t] = (doc.listeners[t] || []).filter((x) => x !== f); };
+  doc.fire = (t, e = {}) => { for (const f of [...(doc.listeners[t] || [])]) f({ type: t, preventDefault() { e.prevented = true; }, ...e }); return e; };
+  doc.count = (t) => (doc.listeners[t] || []).length;
+  doc.visibilityState = "visible";
+  const el = new FakeEl("div", doc);
+  doc.body.appendChild(el);
+  if (native) {
+    el.requests = 0;
+    el.requestFullscreen = function () { this.requests++; doc.fullscreenElement = this; return Promise.resolve(); };
+    doc.exitFullscreen = function () { doc.exits++; doc.fullscreenElement = null; return Promise.resolve(); };
+  }
+  const win = { listeners: {}, addEventListener(t, f) { (this.listeners[t] ||= []).push(f); },
+    removeEventListener(t, f) { this.listeners[t] = (this.listeners[t] || []).filter((x) => x !== f); },
+    fire(t) { for (const f of [...(this.listeners[t] || [])]) f({ type: t }); },
+    requestAnimationFrame: (f) => { f(); return 1; } };
+  return { doc, el, win };
+}
+
+await ok("fullscreen: enter adds the classes, a focused close button, and resizes; Esc leaves and puts focus back", () => {
+  const { doc, el, win } = fakeDom();
+  const opener = new FakeEl("button", doc); doc.body.appendChild(opener); opener.focus();
+  const sizes = [], exits = [];
+  const f = new FS.FullView({ el, doc, win, label: "camera view", onResize: (on) => sizes.push(on), onExit: (r) => exits.push(r) });
+  assert.equal(f.enter(), true);
+  assert.ok(f.active && el.classList.contains("fs") && doc.body.classList.contains("fs-open"));
+  assert.equal(el.getAttribute("role"), "dialog"); assert.equal(el.getAttribute("aria-modal"), "true");
+  const btn = el.children.find((c) => c.classList.contains("fsclose"));
+  assert.ok(btn, "a close button is made"); assert.equal(doc.activeElement, btn, "focus moves to it");
+  assert.match(btn.getAttribute("aria-label"), /Close camera view/);
+  assert.deepEqual(sizes, [true], "renderer/crop resized after entering");
+  assert.equal(f.enter(), false, "entering twice does nothing");
+  win.fire("resize");
+  assert.deepEqual(sizes, [true, true], "a window resize while full screen resizes again");
+  const e = doc.fire("keydown", { key: "Escape" });
+  assert.ok(e.prevented);
+  assert.ok(!f.active && !el.classList.contains("fs") && !doc.body.classList.contains("fs-open"));
+  assert.equal(el.getAttribute("role"), null);
+  assert.ok(!btn.isConnected, "the made button is removed");
+  assert.equal(doc.activeElement, opener, "focus goes back to what had it");
+  assert.deepEqual(exits, ["esc"]); assert.deepEqual(sizes, [true, true, false]);
+  assert.equal(doc.count("keydown") + doc.count("fullscreenchange") + (win.listeners.resize || []).length, 0, "no listeners left");
+  win.fire("resize"); doc.fire("keydown", { key: "Escape" });
+  assert.deepEqual(exits, ["esc"]); assert.equal(sizes.length, 3);
+});
+await ok("fullscreen: the close button leaves (and doesn't let the tap reach the view behind)", () => {
+  const { doc, el, win } = fakeDom();
+  const exits = [];
+  const f = new FS.FullView({ el, doc, win, onExit: (r) => exits.push(r) });
+  f.enter();
+  let stopped = false;
+  f.closeTarget().onclick({ stopPropagation() { stopped = true; } });
+  assert.ok(!f.active && stopped); assert.deepEqual(exits, ["close"]);
+  assert.equal(f.toggle(), true); assert.ok(f.active);
+  assert.equal(f.toggle(), true); assert.ok(!f.active); assert.deepEqual(exits, ["close", "api"]);
+});
+await ok("fullscreen: an owner's own close button is wired and unwired, not removed", () => {
+  const { doc, el, win } = fakeDom();
+  const mine = new FakeEl("button", doc); el.appendChild(mine);
+  const f = new FS.FullView({ el, doc, win, closeButton: mine });
+  f.enter();
+  assert.equal(doc.activeElement, mine); assert.equal(typeof mine.onclick, "function");
+  assert.ok(!el.children.some((c) => c.classList.contains("fsclose")), "no second button");
+  mine.onclick({}); assert.ok(!f.active && mine.isConnected && mine.onclick === null);
+});
+await ok("fullscreen: escape: false leaves Esc to the owner (the preview: Esc exits full screen, then closes)", () => {
+  const { doc, el, win } = fakeDom();
+  const f = new FS.FullView({ el, doc, win, escape: false });
+  f.enter(); doc.fire("keydown", { key: "Escape" });
+  assert.ok(f.active);
+  f.exit();
+});
+await ok("fullscreen: the real Fullscreen API is asked for in the tap; the browser's exit leaves; our exit calls it once", () => {
+  const { doc, el, win } = fakeDom({ native: true });
+  const exits = [];
+  const f = new FS.FullView({ el, doc, win, onExit: (r) => exits.push(r) });
+  f.enter();
+  assert.equal(el.requests, 1, "requestFullscreen called synchronously inside enter()");
+  doc.fire("fullscreenchange");                       // the browser says: now full screen
+  assert.ok(f.active);
+  doc.fullscreenElement = null; doc.fire("fullscreenchange");   // Esc / swipe in the browser
+  assert.ok(!f.active); assert.deepEqual(exits, ["native"]);
+  assert.equal(doc.exits, 0, "the browser already left: no exitFullscreen()");
+  f.enter(); f.exit("close");
+  assert.equal(doc.exits, 1); assert.deepEqual(exits, ["native", "close"]);
+  assert.equal(new FS.FullView({ el, doc, win, native: false }).enter() && el.requests, 2, "native: false never asks");
+});
+await ok("fullscreen: no element Fullscreen API (iPhone) or a refusal -> the CSS mode alone", async () => {
+  const { doc, el } = fakeDom();
+  assert.equal(FS.nativeFullscreen(el, doc), null, "iPhone: no el.requestFullscreen");
+  const n = fakeDom({ native: true });
+  n.doc.fullscreenEnabled = false;
+  assert.equal(FS.nativeFullscreen(n.el, n.doc), null, "fullscreenEnabled false");
+  const r = fakeDom({ native: true });
+  r.el.requestFullscreen = () => Promise.reject(new Error("not allowed"));
+  const f = new FS.FullView({ el: r.el, doc: r.doc, win: r.win });
+  f.enter(); await tick();
+  assert.ok(f.active && r.el.classList.contains("fs"), "still full screen by CSS");
+  const w = fakeDom({ native: true });            // iPad Safari: webkit-prefixed only
+  w.el.webkitRequestFullscreen = w.el.requestFullscreen; delete w.el.requestFullscreen;
+  w.doc.webkitExitFullscreen = w.doc.exitFullscreen; delete w.doc.exitFullscreen;
+  assert.ok(FS.nativeFullscreen(w.el, w.doc));
+});
+await ok("fullscreen: Tab stays inside the full-screen view", () => {
+  const { doc, el, win } = fakeDom();
+  const a = new FakeEl("button", doc), b = new FakeEl("button", doc);
+  el.appendChild(a); el.appendChild(b);
+  const f = new FS.FullView({ el, doc, win });
+  f.enter();                                       // made close button is last
+  const last = f.closeTarget();
+  last.focus(); const e1 = doc.fire("keydown", { key: "Tab" });
+  assert.ok(e1.prevented); assert.equal(doc.activeElement, a);
+  const e2 = doc.fire("keydown", { key: "Tab", shiftKey: true });
+  assert.ok(e2.prevented); assert.equal(doc.activeElement, last);
+  b.focus(); const e3 = doc.fire("keydown", { key: "Tab" });
+  assert.ok(!e3.prevented, "in the middle: the browser moves focus");
+  f.exit();
+});
+
+await ok("AR legend: one row per kind of part, printed first, CSS colors", () => {
+  const items = A.assemble(D.demoPlan("car"));
+  const lg = AR.legendItems(items);
+  assert.ok(lg.length >= 3 && lg.length < items.length, `${lg.length} rows for ${items.length} pieces`);
+  assert.ok(lg[0].printed, "printed parts first");
+  assert.equal(lg.filter((r) => /wheel/.test(r.label)).length, 1, "left/right wheel -> one 'wheel' row");
+  for (const r of lg) assert.match(r.color, /^#[0-9a-f]{6}$/);
+  assert.deepEqual(AR.legendItems([null, {}, { label: "x", color: 0xff8a1f, printed: true }]), [{ label: "x", printed: true, color: "#ff8a1f" }]);
+});
+
+await ok("AR view: opens full screen with the overlay; Esc and ✕ close it; resizing resizes the renderer", () => {
+  const { doc, win } = fakeDom();
+  const saved = { document: globalThis.document, window: globalThis.window, caf: globalThis.cancelAnimationFrame };
+  const wrap = new FakeEl("div", doc); doc.body.appendChild(wrap);
+  Object.assign(win, { devicePixelRatio: 2 });
+  globalThis.document = doc; globalThis.window = win; globalThis.cancelAnimationFrame = () => {};
+  try {
+    const calls = [];
+    const v = { videoWidth: 640, videoHeight: 480, readyState: 4 };
+    const arv = new AR.ARView({ wrap, video: v, ensureCamera: () => { calls.push("camera"); return "started"; },
+      releaseCamera: () => calls.push("release"), onOpen: () => calls.push("open"), onClose: () => calls.push("close") });
+    const opener = new FakeEl("button", doc); doc.body.appendChild(opener); opener.focus();
+    assert.equal(arv.open(D.demoPlan("car")), true);
+    assert.deepEqual(calls, ["open", "camera"]);
+    assert.ok(wrap.classList.contains("ar") && wrap.classList.contains("fs") && doc.body.classList.contains("fs-open"));
+    const all = wrap.all();
+    const has = (c) => all.find((e) => e.classList && e.classList.contains(c));
+    for (const c of ["arclose", "arstatus", "arhint", "arlegend", "arlabel"]) assert.ok(has(c), c);
+    assert.equal(doc.activeElement, arv.closeBtn, "focus on ✕ Close");
+    assert.match(has("arhint").textContent, /Tap a part for its name/);
+    assert.ok(has("arlegend").children.length >= 3, "legend rows");
+    assert.ok(!all.some((e) => e.tagName === "A"), "no Print marker link in the overlay (it's in Settings)");
+    // the renderer follows the screen: a fake renderer + camera, then a resize
+    const sizes = [];
+    Object.assign(arv, { renderer: { setSize: (w, h) => sizes.push([w, h]) }, detectCanvas: {},
+      camera: { updateProjectionMatrix() {} } });
+    wrap.w = 390; wrap.h = 844;
+    win.fire("resize");
+    assert.equal(sizes.length, 1, "layout() ran on resize");
+    const k = Math.max(390 / 640, 844 / 480);
+    assert.deepEqual(sizes[0], [Math.round(640 * k), Math.round(480 * k)], "cover-sized, like the video");
+    arv.renderer = null;
+    doc.fire("keydown", { key: "Escape" });
+    assert.ok(!arv.open_, "Esc closed AR");
+    assert.ok(!wrap.classList.contains("ar") && !wrap.classList.contains("fs") && !doc.body.classList.contains("fs-open"));
+    assert.deepEqual(calls, ["open", "camera", "release", "close"], "the camera it started is released, once");
+    assert.equal(doc.activeElement, opener, "focus back on the See it in AR button");
+    assert.equal(doc.count("keydown"), 0);
+    // again, closed with ✕ this time
+    arv.open(D.demoPlan("arm"));
+    arv.closeBtn.onclick({ stopPropagation() {} });
+    assert.ok(!arv.open_ && !wrap.classList.contains("fs"));
+    assert.deepEqual(calls.slice(-2), ["release", "close"]);
+    assert.ok(!wrap.all().some((e) => e.classList && e.classList.contains("arui")), "overlay removed");
+  } finally {
+    globalThis.document = saved.document; globalThis.window = saved.window; globalThis.cancelAnimationFrame = saved.caf;
+  }
+});
+
+await ok("ar.js / preview.js / index.html: full screen is wired the way the tests above assume", () => {
+  const ar = fs.readFileSync(join(SITE, "ar.js"), "utf8");
+  const open = ar.slice(ar.indexOf("  open(plan) {"), ar.indexOf("  cameraNote() {"));
+  assert.ok(open.indexOf("this.ensureCamera()") < open.indexOf("this.full.enter()"), "camera first, then full screen, in the tap");
+  assert.match(open, /onResize: \(\) => this\.layout\(\), onExit: \(\) => this\.close\(\)/);
+  const pv = fs.readFileSync(join(SITE, "preview.js"), "utf8");
+  assert.match(pv, /class="pvfull"/);
+  assert.match(pv, /if \(full\.active\) full\.exit\("esc"\); else close\(\);/);
+  assert.match(pv, /full\.exit\("close"\)/, "closing the preview leaves full screen first");
+  assert.match(html, /new FullView\(\{ el: document\.querySelector\("\.camwrap"\), label: "camera view", onResize: camLayout \}\)/);
+  assert.match(html, /if \(!camOn && camFull\.active\) camFull\.exit\("api"\);/, "camera off -> out of full screen");
+  assert.match(html, /classList\.contains\("ar"\) \|\| camFull\.active/, "a tap in the AR view isn't a camera full-screen tap");
+  assert.match(html, /\.camwrap\.fs \{[^}]*touch-action: none/, "no page pinch-zoom in full screen");
+  assert.match(html, /100dvh/); assert.match(html, /safe-area-inset-top/);
+  assert.match(html, /prefers-reduced-motion: reduce/);
+});
+
+await ok("index.html: stable IDs, a tab bar, no prompt(), real buttons with 44 px targets", () => {
+  for (const id of ["startBtn", "talk", "typed", "send", "status", "stop", "cam", "sound", "campanel", "camvideo", "caminfo",
+    "eyepause", "log", "doing", "voicebar", "conn", "dot", "debug", "debugbar", "dbgcopy", "dbgshare", "dbgsend",
+    "camkey", "markermm", "debugtoggle", "camfull", "camchip", "startnote", "pill", "pilltext", "stopmore", "tabbar",
+    "tab-talk", "tab-build", "tab-camera", "tab-more", "screen-talk", "screen-build", "screen-camera", "screen-more",
+    "buildbadge", "toast", "toastview", "buildview", "noplans", "latest", "lastseen", "doing2"]) {
+    assert.equal((html.match(new RegExp(`id="${id}"`, "g")) || []).length, 1, `#${id} exactly once`);
+  }
+  assert.match(html, /<nav id="tabbar" class="glass fs-hide" aria-label="Screens">/);
+  assert.ok(!/\bprompt\(/.test(html), "no prompt() left in the page");
+  assert.ok(!/\bprompt\(/.test(fs.readFileSync(join(SITE, "ar.js"), "utf8")), "nor in the AR view");
+  const buttons = html.match(/<button\b[^>]*>/g);
+  for (const b of buttons) assert.match(b, /type="(button|submit)"/, b);
+  assert.match(html, /button \{[^}]*min-height: 44px/);
+  assert.match(html, /aria-live="polite"/);
+  assert.match(html, /:focus-visible/);
+});
+
+// ── Dec 8, second pass: four screens + tab bar (screens.js), the pill, Stop, glass ──────
+const SC = await imp("screens.js");
+function fakeScreensDom() {
+  const doc = { activeElement: null, byId: {} };
+  const mk = (id, tag = "div") => { const e = new FakeEl(tag, doc); e.id = id; doc.byId[id] = e; return e; };
+  for (const t of SC.TABS) { mk(`screen-${t}`, "section"); mk(`tab-${t}`, "button"); }
+  for (const id of ["tabbar", "buildbadge", "toast", "toasttext"]) mk(id);
+  mk("toastview", "button");
+  doc.byId.toast.hidden = true; doc.byId.buildbadge.hidden = true;
+  doc.getElementById = (id) => doc.byId[id] || null;
+  const store = new Map();
+  const storage = { getItem: (k) => (store.has(k) ? store.get(k) : null), setItem: (k, v) => store.set(k, String(v)) };
+  const timers = [];
+  const setTimer = (f, ms) => { timers.push({ f, ms, live: true }); return timers.length; };
+  const clearTimer = (id) => { if (timers[id - 1]) timers[id - 1].live = false; };
+  return { doc, storage, store, timers, setTimer, clearTimer };
+}
+const visible = (doc) => SC.TABS.filter((t) => !doc.byId[`screen-${t}`].hidden);
+const current = (doc) => SC.TABS.filter((t) => doc.byId[`tab-${t}`].getAttribute("aria-current") === "page");
+
+await ok("tabs: exactly one screen visible, aria-current on its tab, remembered for the session", () => {
+  const f = fakeScreensDom(), changes = [];
+  const s = new SC.Screens({ doc: f.doc, storage: f.storage, setTimer: f.setTimer, clearTimer: f.clearTimer, onChange: (n) => changes.push(n) }).bind();
+  assert.equal(s.restore("talk"), "talk", "nothing stored yet");
+  s.show("talk");
+  for (const t of SC.TABS) {
+    f.doc.byId[`tab-${t}`].onclick();                  // a tap on the tab bar
+    assert.deepEqual(visible(f.doc), [t]); assert.deepEqual(current(f.doc), [t]);
+    assert.equal(f.store.get("jimTab"), t);
+  }
+  assert.deepEqual(changes, ["talk", "build", "camera", "more"], "onChange once per real change");
+  // a reload in the same session opens where you were
+  const s2 = new SC.Screens({ doc: f.doc, storage: f.storage });
+  assert.equal(s2.restore("talk"), "more");
+  f.store.set("jimTab", "junk"); assert.equal(s2.restore("talk"), "talk", "junk -> fallback");
+  assert.equal(new SC.Screens({ doc: f.doc, storage: null }).restore("build"), "build", "no sessionStorage -> fallback");
+  assert.equal(s.show("nope"), "talk", "unknown tab -> Talk");
+});
+await ok("tabs: arrow keys move between tabs and focus them (keyboard)", () => {
+  const f = fakeScreensDom();
+  const s = new SC.Screens({ doc: f.doc, storage: f.storage }).bind();
+  s.show("talk");
+  const key = (k) => { let p = false; for (const h of f.doc.byId.tabbar.listeners.keydown) h({ key: k, preventDefault() { p = true; } }); return p; };
+  assert.ok(key("ArrowRight")); assert.deepEqual(visible(f.doc), ["build"]); assert.equal(f.doc.activeElement, f.doc.byId["tab-build"]);
+  key("ArrowLeft"); key("ArrowLeft"); assert.deepEqual(visible(f.doc), ["more"], "wraps around");
+  key("Home"); assert.deepEqual(visible(f.doc), ["talk"]);
+  key("End"); assert.deepEqual(visible(f.doc), ["more"]);
+  assert.ok(!key("a"), "other keys untouched");
+});
+await ok("new plan on another tab: badge on Build + a toast with View; no jump; View opens Build and clears both", () => {
+  const f = fakeScreensDom();
+  const s = new SC.Screens({ doc: f.doc, storage: f.storage, setTimer: f.setTimer, clearTimer: f.clearTimer }).bind();
+  s.show("talk");
+  assert.equal(s.notifyPlan(), true);
+  assert.deepEqual(visible(f.doc), ["talk"], "still on Talk: not yanked away");
+  assert.equal(f.doc.byId.buildbadge.hidden, false); assert.equal(f.doc.byId.buildbadge.textContent, "1");
+  assert.equal(f.doc.byId["tab-build"].getAttribute("aria-label"), "Build, 1 new plan");
+  assert.equal(f.doc.byId.toast.hidden, false); assert.equal(f.doc.byId.toasttext.textContent, "New build plan");
+  assert.equal(f.doc.byId.toastview.textContent, "View");
+  s.notifyPlan();
+  assert.equal(f.doc.byId.buildbadge.textContent, "2"); assert.equal(f.doc.byId.toasttext.textContent, "2 new build plans");
+  f.doc.byId.toastview.onclick();
+  assert.deepEqual(visible(f.doc), ["build"]); assert.equal(f.doc.activeElement, f.doc.byId["screen-build"], "focus moves to the Build screen");
+  assert.ok(f.doc.byId.buildbadge.hidden && f.doc.byId.toast.hidden);
+  assert.equal(f.doc.byId["tab-build"].getAttribute("aria-label"), null);
+  assert.equal(s.notifyPlan(), false, "already on Build: no badge, no toast");
+  assert.ok(f.doc.byId.buildbadge.hidden && f.doc.byId.toast.hidden);
+});
+await ok("toast: hides itself after a few seconds; opening Build by its tab also clears it", () => {
+  const f = fakeScreensDom();
+  const s = new SC.Screens({ doc: f.doc, storage: f.storage, setTimer: f.setTimer, clearTimer: f.clearTimer, toastMs: 6000 }).bind();
+  s.show("camera"); s.notifyPlan();
+  const t = f.timers.filter((x) => x.live).pop();
+  assert.equal(t.ms, 6000);
+  t.f(); assert.ok(f.doc.byId.toast.hidden, "auto-hidden");
+  assert.equal(f.doc.byId.buildbadge.hidden, false, "the badge stays until Build is opened");
+  s.notifyPlan(); f.doc.byId["tab-build"].onclick();
+  assert.ok(f.doc.byId.toast.hidden && f.doc.byId.buildbadge.hidden);
+});
+
+await ok("index.html: four screens, a tab bar outside them, demo opens Build, plans go to Build", () => {
+  for (const t of SC.TABS) {
+    assert.match(html, new RegExp(`<section id="screen-${t}" class="screen"`));
+    assert.match(html, new RegExp(`<button id="tab-${t}" type="button" class="tab" data-tab="${t}"`));
+  }
+  assert.equal((html.match(/<section id="screen-[a-z]+" class="screen"[^>]*\bhidden>/g) || []).length, 3, "three screens start hidden");
+  assert.ok(html.indexOf('<nav id="tabbar"') > html.indexOf("</main>"), "tab bar isn't inside a screen");
+  assert.match(html, /import \{ Screens \} from "\.\/screens\.js\?v=\d+"/);
+  assert.match(html, /screens\.show\(DEMO \? "build" : screens\.restore\("talk"\)\)/);
+  const start = html.slice(html.indexOf("$(\"startBtn\").onclick"));
+  assert.match(start, /if \(DEMO\) \{[\s\S]*screens\.show\("build"\);\s*showPlan\(demoPlan\(DEMO\), \{ demo: true \}\)/);
+  const sp = html.slice(html.indexOf("function showPlan("), html.indexOf("// ---- voice in"));
+  assert.match(sp, /screens\.notifyPlan\(/);
+  assert.ok(!sp.includes("screens.show("), "a new plan never switches the tab by itself");
+});
+await ok("Stop Jim: in the top bar (outside every screen) whenever Jim is busy, and on More", () => {
+  const top = html.slice(html.indexOf('<div id="topbar"'), html.indexOf('<main id="screens"'));
+  assert.match(top, /<button id="stop" type="button" class="danger" hidden>Stop Jim<\/button>/);
+  assert.match(top, /<button id="pill"/);
+  assert.match(html, /<button id="stopmore" type="button" class="danger">Stop Jim<\/button>/);
+  assert.match(html, /\$\("stop"\)\.onclick = \$\("stopmore"\)\.onclick = \(\) => \{ speaker\.stop\(\); userCommand\("\/stop"\);/);
+  // the real renderPill(), with fakes: which states show Stop
+  const src = html.slice(html.indexOf("function renderPill("), html.indexOf("setInterval(render, 500);"));
+  const els = {};
+  const $ = (id) => (els[id] ||= { textContent: "", className: "dot", hidden: true });
+  const run = (st) => {
+    els.conn = { textContent: st.conn || "Jim is online" }; els.voicebar = { textContent: st.vb || "" };
+    const f = new Function("$", "flow", "listening", "finishing", "speaker", src + "\n;return renderPill;");
+    f($, { phase: () => ({ phase: st.phase || "idle" }) }, !!st.listening, !!st.finishing, { speaking: !!st.speaking })(st.doing || "");
+    return { stop: !els.stop.hidden, pill: els.pilltext.textContent };
+  };
+  assert.deepEqual(run({}), { stop: false, pill: "Jim online · idle" });
+  assert.deepEqual(run({ phase: "thinking", doing: "jim is thinking… 7s" }), { stop: true, pill: "Jim online · thinking 7s" });
+  assert.equal(run({ phase: "sending", doing: "Sending…" }).stop, true);
+  assert.equal(run({ speaking: true, doing: "jim is speaking…" }).stop, true);
+  assert.equal(run({ finishing: true, doing: "Sending…" }).stop, true);
+  assert.equal(run({ listening: true, doing: "Listening…" }).stop, false, "not while you hold the talk button");
+  assert.equal(run({ vb: "loading jim's voice 40/95 MB" }).pill, "Jim online · voice 40/95 MB");
+  assert.equal(run({ conn: "Demo · not connected to Jim" }).pill, "Demo · idle");
+});
+await ok("index.html: glass with fallbacks (no blur support, reduced transparency, reduced motion)", () => {
+  assert.match(html, /-webkit-backdrop-filter: var\(--blur\); backdrop-filter: var\(--blur\)/);
+  assert.match(html, /@supports not \(\(backdrop-filter: blur\(1px\)\) or \(-webkit-backdrop-filter: blur\(1px\)\)\)/);
+  assert.match(html, /@media \(prefers-reduced-transparency: reduce\)/);
+  assert.match(html, /@media \(prefers-reduced-motion: reduce\)/);
+  assert.match(html, /@media \(prefers-color-scheme: dark\)/);
+  assert.match(html, /body\.fs-open \.fs \{ visibility: visible; \}/, "the full-screen box shows though its screen is hidden");
+  // no blur on the video box itself: only the small controls over it
+  const cam = html.match(/\.camwrap \{[^}]*\}/)[0];
+  assert.ok(!cam.includes("backdrop-filter"));
+  assert.ok(!/\.screen \{[^}]*backdrop-filter/.test(html) && !/\.card \{[^}]*backdrop-filter/.test(html), "cards and screens aren't blurred");
+});
+
+// ── Dec 8, third pass: the Build tab (build.js, thumbs.js, buildtab.js) ─────────────────
+const B = await imp("build.js");
+const TH = await imp("thumbs.js");
+const BT = await imp("buildtab.js");
+const wc = (s) => s.trim().split(/\s+/).length;
+
+await ok("steps: each demo plan -> short ordered steps, each picture = the pieces so far, the new ones highlighted", () => {
+  for (const kind of ["car", "arm"]) {
+    const plan = D.demoPlan(kind);
+    const { items, steps } = B.deriveSteps(plan);
+    assert.ok(steps.length >= 4, `${kind}: ${steps.length} steps`);
+    steps.forEach((s, i) => {
+      assert.equal(s.n, i + 1);
+      assert.ok(wc(s.text) <= 15, `${kind} step ${s.n} is ${wc(s.text)} words: ${s.text}`);
+      assert.match(s.text, /^[A-Z].*[.!?]$/, s.text);
+      assert.equal(s.alt, `Step ${s.n}: ${s.text.replace(/\.$/, "")}`);
+    });
+    const build = steps.filter((s) => s.kind === "build");
+    let before = [];
+    for (const s of build) {
+      assert.ok(s.added.length > 0 && s.added.every((i) => s.show.includes(i)), "the new pieces are in the picture");
+      assert.ok(before.every((i) => s.show.includes(i)), "pieces stay once placed");
+      assert.equal(s.show.length, before.length + s.added.length);
+      before = s.show;
+    }
+    assert.deepEqual([...before].sort((a, b) => a - b), items.map((_, i) => i), "every piece gets placed");
+    assert.ok(items[build[0].added[0]].printed, "the first step starts from a printed part");
+    assert.ok(steps.some((s) => s.kind === "wire" && s.wiring.length === plan.wiring.length));
+    assert.ok(steps.some((s) => s.kind === "code" && s.code.filename));
+  }
+  const car = B.deriveSteps(D.demoPlan("car")).steps.map((s) => s.text);
+  assert.ok(car.indexOf("Pin the 2 printed motor mounts onto the plate.") > car.indexOf("Lay the printed chassis plate flat, holes up."));
+  assert.ok(car.indexOf("Push a wheel onto each motor shaft.") > car.indexOf("Bolt a TT motor to each mount with M3 bolts."));
+  assert.ok(car.includes("Lift the wheels off the table for the first run."), "a tip from jim's steps, cut to one clause");
+  // a plan without printed parts: jim's own steps, shortened, no pictures
+  const imu = B.deriveSteps({ goal: "read the IMU", steps: ["Wire the MPU-6050 to jim as in the table (or use the Qwiic port).", "Run the script; keep it still while it starts, then turn it."] });
+  assert.deepEqual(imu.steps.map((s) => [s.text, s.show]), [["Wire the MPU-6050 to jim as in the table.", null], ["Run the script.", null]]);
+  assert.deepEqual(B.deriveSteps(null).steps, []);
+  assert.equal(B.concise("one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen for"),
+               "one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen.", "15 words, no dangling 'for'");
+});
+
+await ok("inventory: printed parts with size and count, bought parts with quantities, bolts and jim; have/need", () => {
+  const inv = B.deriveInventory(D.demoPlan("car"));
+  const by = Object.fromEntries(inv.items.map((i) => [i.name, i]));
+  assert.equal(inv.key, B.planKey(D.demoPlan("car")));
+  assert.equal(by["Chassis plate"].kind, "printed"); assert.equal(by["Chassis plate"].qty, 1);
+  assert.match(by["Chassis plate"].size, /80 x 48 x 3.2 mm/);
+  assert.equal(by["TT motor mount"].qty, 2, "two mounts in the assembly");
+  assert.equal(by["TT gear motors"].qty, 2); assert.equal(by["TT gear motors"].defaultHave, true, "jim's 'have' list");
+  assert.equal(by["Wheels"].qty, 2); assert.equal(by["Wheels"].note, "for the motor shafts"); assert.equal(by["Wheels"].defaultHave, false);
+  assert.equal(by["M3 screws"].qty, 4, "2 bolts per TT motor"); assert.equal(by["M3 screws"].glyph, "bolt");
+  assert.equal(by["Arduino UNO Q (jim)"].defaultHave, true);
+  assert.equal(inv.items.filter((i) => i.kind === "printed").length, 2);
+  assert.deepEqual(B.parseItem("a caster or skid for the front"), { qty: 1, name: "Caster or skid", note: "for the front" });
+  assert.deepEqual(B.parseItem("4xAA battery pack"), { qty: 1, name: "4xAA battery pack", note: "" });
+  const bolts = B.deriveInventory({ goal: "x", stl: [{ name: "tt_motor_mount", params: {} }], steps: ["Bolt it on with M3 x 30 bolts and nuts."] });
+  assert.ok(bolts.items.some((i) => i.name === "M3 × 30 bolts and nuts"), JSON.stringify(bolts.items.map((i) => i.name)));
+  const arm = B.deriveInventory(D.demoPlan("arm"));
+  assert.deepEqual(arm.items.map((i) => i.name), ["Servo mount", "Servo arm (LEGO horn adapter)", "SG90 servo", "Jumper wires"]);
+});
+await ok("inventory: parts the camera was taught count as 'have'; your ticks are kept per plan", () => {
+  const inv = B.deriveInventory(D.demoPlan("car"), { taught: ["wheel", "hc-sr04"] });
+  const wheels = inv.items.find((i) => i.name === "Wheels");
+  assert.equal(wheels.defaultHave, true); assert.equal(wheels.taught, "wheel");
+  assert.equal(B.taughtMatch("Caster or skid", ["wheel"]), null);
+  assert.equal(B.taughtMatch("SG90 servo", ["SG90 servos"]), "SG90 servos");
+  const mem = new Map(), storage = { getItem: (k) => mem.get(k) ?? null, setItem: (k, v) => mem.set(k, v) };
+  let st = B.haveState(inv, B.loadHave(storage, inv.key));
+  const before = B.progress(inv, st);
+  assert.equal(before.text, `${before.ready} of ${inv.items.length} ready`);
+  B.saveHave(storage, inv.key, { "print:chassis_plate": true, "buy:tt-gear-motors": false });
+  st = B.haveState(inv, B.loadHave(storage, inv.key));
+  assert.equal(st["print:chassis_plate"], true); assert.equal(st["buy:tt-gear-motors"], false, "your untick beats jim's 'have'");
+  assert.equal(B.progress(inv, st).ready, before.ready);       // +1 plate, -1 motors
+  assert.ok([...mem.keys()][0].startsWith("jimHave:"));
+  assert.deepEqual(B.loadHave({ getItem: () => "{bad" }, "k"), {}, "junk in storage -> nothing ticked");
+});
+await ok("plans: newest is current; the same goal again with changes is an update that marks new and resized parts", () => {
+  const s = new B.PlanStore();
+  const car = D.demoPlan("car");
+  assert.equal(s.add(car).kind, "new");
+  assert.equal(s.add(JSON.parse(JSON.stringify(car))).kind, "same");
+  const car2 = JSON.parse(JSON.stringify(car));
+  car2.stl[0].params.nx = 12;                                 // jim made the plate bigger
+  car2.have.push("2 wheels for the motor shafts".replace("2 wheels", "an ultrasonic sensor"));
+  const r = s.add(car2);
+  assert.equal(r.kind, "update"); assert.equal(r.entry.version, 2);
+  assert.equal(r.entry.marks["print:chassis_plate"], "resized");
+  assert.equal(r.entry.marks["buy:ultrasonic-sensor"], "new");
+  assert.equal(r.entry.marks["print:tt_motor_mount"], undefined, "unchanged parts aren't tagged");
+  assert.equal(s.add(D.demoPlan("arm")).kind, "new");
+  assert.equal(s.current.key, B.planKey(D.demoPlan("arm")));
+  assert.equal(s.entries.length, 2);
+  s.select(B.planKey(car)); assert.equal(s.current.plan, car2);
+  assert.notEqual(B.planSig(car), B.planSig(car2), "a size change changes the pictures' cache key");
+});
+
+// a fake three.js that counts WebGL contexts
+function fakeThree({ fail = false } = {}) {
+  const made = { attempts: 0, contexts: 0, disposed: 0, renders: 0, loads: 0 };
+  class Obj { constructor() { this.children = []; this.position = { set() {} }; this.up = { set() {} }; this.matrix = { fromArray() {} }; }
+    add(o) { this.children.push(o); } traverse(f) { f(this); for (const c of this.children) (c.traverse ? c.traverse(f) : f(c)); } lookAt() {} updateProjectionMatrix() {} }
+  class Geo { dispose() { made.disposed++; } rotateX() {} }
+  const T = { WebGLRenderer: class { constructor() { made.attempts++; if (fail) throw new Error("no WebGL"); made.contexts++; }
+      setPixelRatio() {} setClearColor() {} setSize() {} render() { made.renders++; } },
+    Scene: Obj, Group: Obj, PerspectiveCamera: Obj, HemisphereLight: Obj, DirectionalLight: Obj,
+    Mesh: class extends Obj { constructor(g, m) { super(); this.geometry = g; this.material = m; } },
+    MeshStandardMaterial: class { dispose() {} }, BoxGeometry: Geo, CylinderGeometry: Geo };
+  const urls = { n: 0, revoked: [], createObjectURL() { return `blob:${++this.n}`; }, revokeObjectURL(u) { this.revoked.push(u); } };
+  const thumbs = (IO) => TH.createThumbs({ loadThree: async () => { made.loads++; return T; }, shellsGeometry: () => new Geo(),
+    buildPart: STL.buildPart, extent: A.extent, stepLook: B.stepLook, IO, urls,
+    makeCanvas: () => ({ toBlob(cb) { cb({ size: 1 }); }, addEventListener() {} }) });
+  return { T, made, urls, thumbs };
+}
+await ok("thumbnails: one shared WebGL context for every picture; cached by part+params and plan+step; geometry disposed", async () => {
+  const f = fakeThree(), t = f.thumbs(undefined);
+  const car = D.demoPlan("car"), arm = D.demoPlan("arm");
+  const jobs = [];
+  for (const plan of [car, arm]) {
+    for (const s of plan.stl) jobs.push(t.part(s.name, s.params, B.stableParams));
+    const { items, steps } = B.deriveSteps(plan);
+    for (const st of steps) if (st.show) jobs.push(t.step(B.planSig(plan), st, items));
+  }
+  const urls = await Promise.all(jobs);
+  assert.ok(urls.every((u) => /^blob:/.test(u)), "every picture drawn");
+  assert.equal(f.made.attempts, 1); assert.equal(f.made.contexts, 1, "never more than one WebGL context");
+  assert.equal(t.stats.contexts, 1);
+  const n = f.made.renders;
+  assert.equal(n, urls.length);
+  assert.ok(f.made.disposed >= n, "geometries disposed after each picture");
+  const again = await t.part(car.stl[0].name, { ...car.stl[0].params }, B.stableParams);
+  assert.equal(f.made.renders, n, "same part + params: from the cache"); assert.equal(again, urls[0]);
+  await t.part(car.stl[0].name, { ...car.stl[0].params, nx: 12 }, B.stableParams);
+  assert.equal(f.made.renders, n + 1, "new size: a new picture");
+  assert.equal(TH.partKey("chassis_plate", { ny: 6, nx: 10 }, B.stableParams), TH.partKey("chassis_plate", { nx: 10, ny: 6 }, B.stableParams), "param order doesn't matter");
+  const keep = new Set(t.keys().slice(0, 3));
+  t.prune(keep); await tick();
+  assert.equal(t.keys().length, 3); assert.equal(f.urls.revoked.length, urls.length + 1 - 3, "the rest are revoked");
+});
+await ok("thumbnails: no WebGL -> placeholders (null), and no second try at a context", async () => {
+  const f = fakeThree({ fail: true }), t = f.thumbs(undefined);
+  const car = D.demoPlan("car");
+  const a = await t.part(car.stl[0].name, car.stl[0].params, B.stableParams);
+  const b = await t.part(car.stl[1].name, car.stl[1].params, B.stableParams);
+  assert.equal(a, null); assert.equal(b, null); assert.ok(t.failed);
+  assert.equal(f.made.attempts, 1, "tried once"); assert.equal(f.made.contexts, 0);
+});
+await ok("thumbnails: lazy -- nothing loads or renders until the picture scrolls into view", async () => {
+  const f = fakeThree();
+  let ioCb = null; const observed = new Set();
+  class IO { constructor(cb) { ioCb = cb; } observe(el) { observed.add(el); } unobserve(el) { observed.delete(el); } }
+  const t = f.thumbs(IO);
+  const car = D.demoPlan("car"), img = {}, img2 = {}, got = [];
+  t.observe(img, () => t.part(car.stl[0].name, car.stl[0].params, B.stableParams), (u) => got.push(u));
+  t.observe(img2, () => t.part(car.stl[1].name, car.stl[1].params, B.stableParams), (u) => got.push(u));
+  await tick();
+  assert.equal(f.made.loads, 0, "three.js not even loaded yet"); assert.equal(f.made.renders, 0);
+  ioCb([{ target: img, isIntersecting: false }]); await tick();
+  assert.equal(f.made.renders, 0);
+  ioCb([{ target: img, isIntersecting: true }]); for (let i = 0; i < 5; i++) await tick();
+  assert.equal(f.made.renders, 1); assert.deepEqual(got, ["blob:1"]); assert.ok(!observed.has(img));
+  t.forget(img2); assert.ok(!observed.has(img2), "a removed picture stops being watched");
+});
+
+// the Build tab with the fake DOM
+function buildTabHarness({ canAR = true } = {}) {
+  const { doc } = fakeDom();
+  FakeEl.prototype.replaceChildren = function (...k) { for (const c of [...this.children]) c.remove(); k.forEach((c) => this.appendChild(c)); };
+  FakeEl.prototype.replaceWith = function (n) { const p = this.parentElement; if (!p) return; const i = p.children.indexOf(this); p.children[i] = n; n.parentElement = p; this.parentElement = null; };
+  const root = new FakeEl("div", doc); doc.body.appendChild(root);
+  const mem = new Map(), storage = { getItem: (k) => mem.get(k) ?? null, setItem: (k, v) => mem.set(k, v) };
+  const calls = { observe: 0, previews: [], ar: [] };
+  const thumbs = { observe(img, job, done) { calls.observe++; (calls.jobs ||= []).push({ img, job, done }); }, forget() {}, prune(keep) { calls.kept = keep; } };
+  const tab = new BT.BuildTab({ root, doc, storage, thumbs, canShowAR: () => canAR,
+    openPreview: (o) => { calls.previews.push(o); return Promise.resolve(); }, openAR: (p) => calls.ar.push(p), taught: () => [] });
+  const find = (pred, from = root) => from.all().filter((e) => e.classList && pred(e));
+  const byCls = (c, from) => find((e) => e.classList.contains(c), from);
+  return { doc, root, tab, calls, mem, byCls, find };
+}
+await ok("Build tab: parts list, progress, See it in AR, steps with pictures (lazy), tap to tick 'have'", () => {
+  const h = buildTabHarness();
+  assert.equal(h.tab.add(D.demoPlan("car"), { demo: true }).kind, "new");
+  const rows = h.byCls("irow");
+  const inv = B.deriveInventory(D.demoPlan("car"));
+  assert.equal(rows.length, inv.items.length);
+  assert.deepEqual(h.byCls("igroup").map((e) => e.textContent), ["To print", "To get"]);
+  assert.equal(h.byCls("demobadge")[0].textContent, "Demo plan");
+  const ar = h.byCls("arbutton")[0]; ar.onclick(); assert.equal(h.calls.ar.length, 1);
+  assert.equal(h.byCls("iprint").length, 2, "a Print action on each printed part");
+  const prog = h.byCls("bprogtext")[0];
+  const steps = B.deriveSteps(D.demoPlan("car")).steps;
+  assert.equal(h.byCls("stepcard").length, steps.length);
+  assert.equal(h.calls.observe, 2 + steps.filter((s) => s.show).length, "pictures are only queued, drawn when seen");
+  const img = h.byCls("stepimg")[0].children[0];
+  assert.equal(img.alt, steps[0].alt);
+  // a missing picture becomes a placeholder with words
+  const job = h.calls.jobs.find((j) => j.img === img); job.done(null);
+  assert.equal(h.byCls("stepimg")[0].children[0].classList.contains("ph"), true);
+  // tick "have" on the chassis plate: progress and storage follow
+  const plateRow = rows.find((r) => r.all().some((e) => e.textContent === "Chassis plate"));
+  const chk = h.byCls("icheck", plateRow)[0];
+  const before = prog.textContent;
+  assert.equal(chk.getAttribute("aria-pressed"), "false");
+  chk.onclick();
+  assert.equal(chk.getAttribute("aria-pressed"), "true"); assert.match(chk.getAttribute("aria-label"), /have it/);
+  assert.notEqual(prog.textContent, before);
+  assert.equal(JSON.parse([...h.mem.values()][0])["print:chassis_plate"], true);
+  // tap a step picture: the full-screen 3D view at that step
+  h.byCls("stepimg")[2].onclick();
+  const pv = h.calls.previews[0];
+  assert.equal(pv.fullscreen, true); assert.equal(pv.pieces.length, steps[2].show.length); assert.match(pv.title, /^Step 3$/);
+  assert.equal(pv.look(pv.pieces[pv.pieces.length - 1]).color, 0xff8a1f, "the newly added piece is highlighted");
+});
+await ok("Build tab: a changed plan re-renders in place with New tags; a second plan adds a picker; ticks survive", () => {
+  const h = buildTabHarness();
+  h.tab.add(D.demoPlan("car"));
+  h.byCls("icheck", h.byCls("irow")[0])[0].onclick();                 // tick the plate
+  assert.equal(h.byCls("tag").length, 0, "nothing tagged on a first plan");
+  const car2 = D.demoPlan("car"); car2.stl[0].params.nx = 12; car2.need.push("an ultrasonic sensor");
+  assert.equal(h.tab.add(car2).kind, "update");
+  const tags = h.byCls("tag").map((t) => t.textContent).sort();
+  assert.deepEqual(tags, ["New", "New size"]);
+  assert.equal(h.byCls("icheck", h.byCls("irow")[0])[0].getAttribute("aria-pressed"), "true", "ticks kept through the update");
+  assert.equal(h.find((e) => e.tagName === "SELECT").length, 0, "one plan: no picker");
+  h.tab.add(D.demoPlan("arm"));
+  const sel = h.find((e) => e.tagName === "SELECT")[0];
+  assert.ok(sel, "two plans: a picker");
+  assert.equal(sel.children.length, 2); assert.equal(sel.value, B.planKey(D.demoPlan("arm")), "the newest is current");
+  assert.equal(h.byCls("bgoal")[0].textContent, "Make a servo arm that waves hello");
+  sel.value = B.planKey(car2); sel.onchange();
+  assert.match(h.byCls("bgoal")[0].textContent, /robot car/);
+  assert.equal(h.byCls("arbutton").length, 1, "one See it in AR button");
+  assert.ok(h.calls.kept && h.calls.kept.size > 0, "old pictures pruned to what the stored plans use");
+});
+await ok("Build tab: Start building shows one step at a time with Back / Next and dots", () => {
+  const h = buildTabHarness();
+  h.tab.add(D.demoPlan("arm"));
+  h.byCls("startbuild")[0].onclick();
+  const box = h.doc.body.children.find((c) => c.classList && c.classList.contains("stepper"));
+  assert.ok(box && box.classList.contains("fs"), "full screen");
+  const n = B.deriveSteps(D.demoPlan("arm")).steps.length;
+  const count = h.byCls("stepcount", box)[0], dots = h.byCls("dots", box)[0];
+  const [back, next] = h.byCls("steppernav", box)[0].children;
+  assert.equal(count.textContent, `Step 1 of ${n}`); assert.equal(back.disabled, true);
+  assert.equal(dots.children.length, n); assert.ok(dots.children[0].classList.contains("on"));
+  next.onclick(); assert.equal(count.textContent, `Step 2 of ${n}`); assert.ok(dots.children[1].classList.contains("on"));
+  back.onclick(); assert.equal(count.textContent, `Step 1 of ${n}`);
+  for (let i = 1; i < n; i++) next.onclick();
+  assert.equal(next.textContent, "Done");
+  next.onclick();
+  assert.ok(!h.doc.body.children.includes(box), "Done closes it");
+});
+await ok("Build tab: the Print sheet has Preview in 3D, and Download / Share when the file is ready", () => {
+  const h = buildTabHarness();
+  h.tab.prepareSTL = (s) => STL.prepare(s);
+  h.tab.add(D.demoPlan("car"));
+  h.byCls("iprint")[0].onclick();
+  const dlg = h.doc.body.children.find((c) => c.tagName === "DIALOG");
+  assert.ok(dlg && dlg.getAttribute("open") === "", "opened (no showModal in the fake)");
+  const labels = h.byCls("sheetacts", dlg)[0].children.map((b) => b.textContent);
+  assert.deepEqual(labels, ["Preview in 3D", "Download STL"], "Share only where the browser can share files");
+  h.byCls("sheetacts", dlg)[0].children[0].onclick();
+  assert.equal(h.calls.previews[0].name, "chassis_plate");
+});
+await ok("index.html: plans go to the Build tab module; three.js warms only on the Build tab", () => {
+  const sp = html.slice(html.indexOf("function showPlan("), html.indexOf("// ---- voice in"));
+  assert.match(sp, /buildTab\.add\(p, \{ demo: !!opts\.demo \}\)/);
+  assert.match(sp, /screens\.notifyPlan\(r\.kind === "update" \? "Build plan updated" : ""\)/);
+  assert.ok(!sp.includes("screens.show("), "a new plan never switches the tab by itself");
+  assert.ok(!/loadARLibs\(\)/.test(sp.slice(0, sp.indexOf("function warmAR"))), "no three.js load when a plan arrives off the Build tab");
+  assert.match(html, /if \(name === "build"\) warmAR\(\);/);
+  assert.match(html, /createThumbs\(\{ loadThree, shellsGeometry, buildPart, extent, stepLook, log: dbg \}\)/);
+  const bt = fs.readFileSync(join(SITE, "buildtab.js"), "utf8");
+  assert.match(bt, /if \(e\.demo\) this\.el\("span", "demobadge", "Demo plan", head\)/);
 });
 
 console.log(`${passed} passed, ${failed} failed`);
