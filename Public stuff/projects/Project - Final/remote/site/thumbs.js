@@ -7,13 +7,17 @@
 //  * Pictures render one at a time, only when their <img> scrolls into view
 //    (IntersectionObserver), so three.js loads only when the Build tab shows a plan.
 //  * Every scene's geometries and materials are disposed right after drawing.
+//  * Pieces are drawn by ar.js itemObject, the same as the AR view: jim's board, the motor
+//    driver and the power bank are procedural models (models/index.js) at the low level of
+//    detail; a part with no room on the robot (fit: false) is see-through with a dashed outline.
 // Everything browser-specific is passed in, so tests can run it with fakes.
+import { itemObject, disposeTree } from "./ar.js?v=7";
 
 export function partKey(name, params, stableParams) { return `part:${name}:${stableParams(params)}`; }
 export function stepKey(sig, step) { return `step:${sig}:${step.n}:${(step.show || []).join(",")}:${(step.added || []).join(",")}`; }
 
 export function createThumbs({ loadThree, shellsGeometry, buildPart, extent, stepLook,
-                               makeCanvas = () => document.createElement("canvas"),
+                               makeCanvas = () => document.createElement("canvas"), buildModel = undefined,
                                IO = globalThis.IntersectionObserver, urls = globalThis.URL, log = () => {} } = {}) {
   const cache = new Map();          // key -> Promise<url | null>
   const stats = { contexts: 0, renders: 0 };
@@ -37,16 +41,8 @@ export function createThumbs({ loadThree, shellsGeometry, buildPart, extent, ste
   }
 
   function meshFor(THREE, it, look) {
-    let geo;
-    if (it.kind === "part") geo = shellsGeometry(THREE, it.shells);
-    else if (it.kind === "box") geo = new THREE.BoxGeometry(...it.size);
-    else { geo = new THREE.CylinderGeometry(it.size[0] / 2, it.size[0] / 2, it.size[2], 24); geo.rotateX(Math.PI / 2); }
-    const mat = new THREE.MeshStandardMaterial({ color: look.color, emissive: look.emissive || 0, roughness: 0.6, metalness: 0.05,
-                                                 transparent: look.opacity < 1, opacity: look.opacity });
-    const mesh = new THREE.Mesh(geo, mat);
-    mesh.matrixAutoUpdate = false;
-    mesh.matrix.fromArray(it.matrix);
-    return mesh;
+    return itemObject(THREE, it, { lod: "low", look, edges: false, segments: 24, shells: shellsGeometry,
+      ...(buildModel ? { build: buildModel } : {}), log: (m) => log(`thumbs: ${m}`) });
   }
 
   // draw pieces (assembly.js items, or one part) from a fixed 3/4 view -> blob URL | null
@@ -80,7 +76,7 @@ export function createThumbs({ loadThree, shellsGeometry, buildPart, extent, ste
       log(`thumbs: ${e && e.message}`);
       return null;
     } finally {
-      scene.traverse?.((o) => { o.geometry?.dispose?.(); o.material?.dispose?.(); });
+      disposeTree(scene);
     }
   }
 

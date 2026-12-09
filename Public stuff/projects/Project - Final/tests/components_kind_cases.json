@@ -1,0 +1,325 @@
+{
+ "about": "Part names and the kind each must map to, in both Python (build_plans.part_kind / components.match_kind) and JS (parts.js kindOf). Used by tests/test_components.py and tests/test_components.mjs.",
+ "cases": [
+  [
+   "servo motor",
+   "servo"
+  ],
+  [
+   "sg90",
+   "servo"
+  ],
+  [
+   "MG996R servo",
+   "servo"
+  ],
+  [
+   "DC motor",
+   "dc_motor"
+  ],
+  [
+   "my 12V dc motor",
+   "dc_motor"
+  ],
+  [
+   "TT motor",
+   "dc_motor"
+  ],
+  [
+   "yellow gear motor",
+   "dc_motor"
+  ],
+  [
+   "LEGO motor",
+   "lego_motor"
+  ],
+  [
+   "lego motor",
+   "lego_motor"
+  ],
+  [
+   "LEGO Education Single Motor",
+   "lego_motor"
+  ],
+  [
+   "LEGO Double Motor",
+   "lego_double"
+  ],
+  [
+   "LEGO hub",
+   "lego_hub"
+  ],
+  [
+   "LEGO wheel",
+   "lego_wheel"
+  ],
+  [
+   "LEGO Technic piece",
+   "lego_piece"
+  ],
+  [
+   "LEGO brick",
+   "lego_piece"
+  ],
+  [
+   "motor driver",
+   "motor_driver"
+  ],
+  [
+   "L298N",
+   "motor_driver"
+  ],
+  [
+   "TB6612FNG breakout",
+   "motor_driver"
+  ],
+  [
+   "stepper motor",
+   "stepper"
+  ],
+  [
+   "A4988 stepper driver",
+   "stepper_driver"
+  ],
+  [
+   "battery holder",
+   "battery"
+  ],
+  [
+   "4xAA battery pack",
+   "battery"
+  ],
+  [
+   "LiPo battery",
+   "lipo"
+  ],
+  [
+   "breadboard",
+   "breadboard"
+  ],
+  [
+   "jumper wires",
+   "jumpers"
+  ],
+  [
+   "IMU board",
+   "imu"
+  ],
+  [
+   "MPU6050",
+   "imu"
+  ],
+  [
+   "USB-C cable",
+   null
+  ],
+  [
+   "Arduino board",
+   null
+  ],
+  [
+   "webcam",
+   null
+  ],
+  [
+   "",
+   null
+  ],
+  [
+   "2 TT motors",
+   "dc_motor"
+  ],
+  [
+   "two servos",
+   "servo"
+  ],
+  [
+   "servo x3",
+   "servo"
+  ],
+  [
+   "LEGO wheels",
+   "lego_wheel"
+  ],
+  [
+   "6 V motor",
+   "dc_motor"
+  ],
+  [
+   "a servo",
+   "servo"
+  ],
+  [
+   "TB6612 board",
+   "motor_driver"
+  ],
+  [
+   "dupont wires",
+   "jumpers"
+  ],
+  [
+   "MPU6050 thing",
+   "imu"
+  ],
+  [
+   "maker drive",
+   "motor_driver"
+  ],
+  [
+   "MX1508 module",
+   "motor_driver"
+  ],
+  [
+   "12V dc motor",
+   "dc_motor"
+  ],
+  [
+   "H bridge dc motor",
+   "motor_driver"
+  ],
+  [
+   "PMSTK maker Drive motor driver",
+   "motor_driver"
+  ],
+  [
+   "voltage divider",
+   null
+  ],
+  [
+   "H bridge board",
+   "motor_driver"
+  ],
+  [
+   "pair of wheels",
+   "wheel"
+  ],
+  [
+   "caster wheel",
+   "wheel"
+  ],
+  [
+   "ball caster",
+   "caster"
+  ],
+  [
+   "9V battery",
+   "battery"
+  ],
+  [
+   "18650 cell",
+   "lipo"
+  ],
+  [
+   "li-ion pack",
+   "lipo"
+  ],
+  [
+   "NEMA 17",
+   "stepper"
+  ],
+  [
+   "28BYJ-48 stepper",
+   "stepper"
+  ],
+  [
+   "ULN2003 board",
+   "stepper_driver"
+  ],
+  [
+   "DRV8833",
+   "motor_driver"
+  ],
+  [
+   "L293D chip",
+   "motor_driver"
+  ],
+  [
+   "mg90s",
+   "servo"
+  ],
+  [
+   "HC-SR04",
+   "ultrasonic"
+  ],
+  [
+   "Anker power bank",
+   "power_bank"
+  ],
+  [
+   "Arduino UNO Q",
+   "unoq"
+  ],
+  [
+   "jim",
+   "unoq"
+  ],
+  [
+   "USB battery",
+   "power_bank"
+  ],
+  [
+   "ultrasonic sensor",
+   "ultrasonic"
+  ],
+  [
+   "GY-521",
+   null
+  ],
+  [
+   "BNO055 IMU",
+   "imu"
+  ],
+  [
+   "N20 gear motor",
+   "dc_motor"
+  ],
+  [
+   "Pololu ball caster",
+   "caster"
+  ],
+  [
+   "Keystone 2477 4xAA holder",
+   "battery"
+  ],
+  [
+   "2S LiPo 7.4V",
+   "lipo"
+  ],
+  [
+   "Cytron Maker Drive",
+   "motor_driver"
+  ],
+  [
+   "SparkFun TB6612FNG",
+   "motor_driver"
+  ],
+  [
+   "Adafruit TB6612",
+   "motor_driver"
+  ],
+  [
+   "Pololu DRV8833 carrier",
+   "motor_driver"
+  ],
+  [
+   "M3 x 30 bolt",
+   null
+  ],
+  [
+   "M3 nut",
+   null
+  ],
+  [
+   "Technic axle",
+   "lego_piece"
+  ],
+  [
+   "Powered Up motor",
+   "lego_motor"
+  ],
+  [
+   "flux capacitor",
+   null
+  ]
+ ]
+}

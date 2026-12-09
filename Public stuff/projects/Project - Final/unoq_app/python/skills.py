@@ -624,15 +624,27 @@ class Executor:
             if "chassis_plate" in stl:
                 got = stl["chassis_plate"]
                 done.append(f"{_an(got['nx'])} {got['nx']} by {got['ny']} hole plate")
-                (lo_x, lo_y), (hi_x, hi_y) = b.plate_limits()
+                # the limits for this kind of build (a car's plate carries more than an arm's base)
+                kind = b.plate_kind(goal) if hasattr(b, "plate_kind") else "car"
+                try:
+                    (lo_x, lo_y), (hi_x, hi_y) = b.plate_limits(kind)
+                except TypeError:            # an older planner without per-kind limits
+                    (lo_x, lo_y), (hi_x, hi_y) = b.plate_limits()
                 want = (asked["nx"], asked["ny"])
                 if (got["nx"], got["ny"]) != want:
-                    if got["nx"] == lo_x and got["ny"] == lo_y:
-                        notes.append(f"{lo_x} by {lo_y} is the smallest plate I make")
-                    elif got["nx"] == hi_x and got["ny"] == hi_y:
-                        notes.append(f"{hi_x} by {hi_y} is the largest plate I make")
+                    # judged on what was ASKED, so "20 by 12" isn't called too small
+                    small = want[0] < lo_x or want[1] < lo_y
+                    big = want[0] > hi_x or want[1] > hi_y
+                    one = (lo_x, lo_y) == (hi_x, hi_y)
+                    span = (f"{title}'s plate is always {lo_x} by {lo_y}" if one
+                            else f"plates for {title} go from {lo_x} by {lo_y} to {hi_x} by {hi_y} holes")
+                    if small and not big:
+                        notes.append(f"{want[0]} by {want[1]} is smaller than I make for {title}; "
+                                     + (f"its plate is always {lo_x} by {lo_y}" if one else f"the smallest is {lo_x} by {lo_y}"))
+                    elif big and not small:
+                        notes.append(f"{want[0]} by {want[1]} is bigger than I make; the largest is {hi_x} by {hi_y}")
                     else:
-                        notes.append(f"plates go from {lo_x} by {lo_y} to {hi_x} by {hi_y} holes")
+                        notes.append(span)
             else:
                 notes.append(f"{title} has no chassis plate, so I'll use {asked['nx']} by {asked['ny']} "
                              "the next time you ask for a robot car")

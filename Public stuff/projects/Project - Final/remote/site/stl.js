@@ -13,10 +13,14 @@
 // every feature edge; each hole sits alone in its own grid cell. Slabs that
 // overlap are separate closed shells, which slicers merge.
 
+// Physical numbers come from data/components.json (via the generated components.js).
+import COMPONENTS from "./components.js?v=b60b632e3b";
+
 const SEG = 16;            // segments per hole circle (multiple of 8)
 const EPS = 1e-6;
-export const LEGO_PITCH = 8.0;   // Technic hole spacing
-export const LEGO_HOLE = 4.8;    // Technic pin hole (default hole_d)
+const CP = COMPONENTS.components;
+export const LEGO_PITCH = CP.lego_technic.pitch;   // Technic hole spacing (8.0)
+export const LEGO_HOLE = CP.lego_technic.hole;     // Technic pin hole (4.8); every hole_d default equals it (sync_components.py checks)
 
 // ── slab mesher (make_stl.py: slab) ─────────────────────────────────────────
 
@@ -240,25 +244,24 @@ export function toBinarySTL(shells, name) {
 
 // ── parameters ──────────────────────────────────────────────────────────────
 // Bounds are the range every value was tested over (tests/test_stl.mjs sweeps
-// them); jim's build_plans.py keeps an identical copy (PART_LIMITS).
-
-const HOLE_D = { type: "float", min: 4.6, max: 5.2, step: 0.1, def: LEGO_HOLE };
+// them). They live in components.json "printed", which jim's build_plans.py
+// reads too (PART_LIMITS), so the two can't drift apart.
 
 // SG90-class servo bodies (mm): body, tab screw span, screw size, screw rows.
 // SG90/MG90S tabs take the servo's M2 self-tappers in 2 mm pilots; the MG996R's
 // four tabs take M3 bolts with nuts through 3.4 mm clearance holes.
-export const SERVOS = {
-  sg90: { label: "SG90", body_l: 22.5, body_w: 12.2, span: 27.5, screw_d: 2.0, cell: 3.0, rows: [0] },
-  mg90s: { label: "MG90S", body_l: 22.8, body_w: 12.2, span: 27.8, screw_d: 2.0, cell: 3.0, rows: [0] },
-  mg996r: { label: "MG996R", body_l: 40.7, body_w: 19.7, span: 49.5, screw_d: 3.4, cell: 4.0, rows: [-5, 5] },
+// The slab numbers per servo live in components.json (components.<id>.slab), in the
+// order of sg90_mount's servo enum.
+// Frozen all the way down: they are the shared component data, so nobody may edit them.
+const deepFreeze = (o) => {
+  if (o && typeof o === "object" && !Object.isFrozen(o)) { Object.freeze(o); for (const v of Object.values(o)) deepFreeze(v); }
+  return o;
 };
+export const SERVOS = deepFreeze(Object.fromEntries(
+  COMPONENTS.printed.sg90_mount.limits.servo.values.map((id) => [id, CP[id].slab])));
 
-export const LIMITS = {
-  chassis_plate: { nx: { type: "int", min: 4, max: 14, def: 12 }, ny: { type: "int", min: 3, max: 10, def: 8 }, hole_d: HOLE_D },
-  sg90_mount: { servo: { type: "enum", values: Object.keys(SERVOS), def: "sg90" }, hole_d: HOLE_D },
-  tt_motor_mount: { slot_dy: { type: "float", min: 7.0, max: 9.5, step: 0.25, def: 8.75 }, hole_d: HOLE_D },
-  lego_servo_horn_adapter: { arm_pitches: { type: "int", min: 2, max: 6, def: 2 }, hole_d: HOLE_D },
-};
+export const LIMITS = deepFreeze(Object.fromEntries(
+  Object.entries(COMPONENTS.printed).map(([name, p]) => [name, p.limits])));
 
 // params -> every key present, in range, on its step; junk -> defaults
 export function clampParams(name, p) {
@@ -320,8 +323,10 @@ export const TT_AXIS_H = 16.5;   // motor shaft height above the mount's undersi
 function ttMotorMount({ slot_dy, hole_d }) {
   const L = 40, baseW = 16, t = 3, wallH = 30;
   const base = slab(L, baseW, t, [0, 1, 2].map((k) => [12 + LEGO_PITCH * k, baseW / 2 + 2, hole_d, 6.4]));
-  const shaftX = 11.2, axisH = TT_AXIS_H;
-  const slotX = 29, slotW = 3.4, slotL = 6;
+  // legacy TT numbers (shaft 11.2, slots 29 from the gearbox end); Stage 2 switches to the
+  // corrected tt_motor.shaft / holes in components.json
+  const shaftX = CP.tt_motor.legacy.shaft_x, axisH = TT_AXIS_H;
+  const slotX = CP.tt_motor.legacy.slot_x, slotW = 3.4, slotL = 6;
   const slots = [-1, 1].map((s) => [slotX - slotL / 2, axisH + s * slot_dy - slotW / 2, slotX + slotL / 2, axisH + s * slot_dy + slotW / 2]);
   const wall = move(rotX90(slab(L, wallH, t, [[shaftX, axisH, 7.0]], slots)), 0, t);
   return { shells: [base, wall], want: [L, baseW, wallH] };
@@ -351,11 +356,107 @@ function hornAdapter({ arm_pitches: k, hole_d }) {
   return { shells: [left, middle, right], want: [L, W, t] };
 }
 
+// ── jim's tray (UNO Q) and the deck posts it stands on ──────────────────────
+// A 9 x 7 Technic-grid plate with four square standoffs on the UNO Q hole pattern.
+// The board is centered, USB-C (its x = 0 edge) on the open -x edge, Qwiic on the
+// open +x edge, nothing above it. Pin holes that would sit under a standoff, a nut
+// slot, or the board's two 5 mm underside bars are left solid: a Technic pin
+// poking up through the tray would reach z ~7.8, and the bars come down to 8.2.
+// "tap": M3 self-tapping screws into 2.6 mm pilots (D5), 6.5 mm square standoffs.
+// "nut": 3.4 mm clearance holes in 7.6 mm standoffs, and under each one a side-load
+// nut slot 5.8 wide (the nut's flats, so it can't turn; the slab mesher makes no
+// hexagons) that runs from 3.3 mm past the hole (6.6 clears the nut's 6.35 corners)
+// out through the nearest tray edge. Every standoff is 3.9-4.3 mm from an edge, so a
+// closed pocket would leave a sub-1.2 mm wall there; the slot has no wall on that
+// side, and its standoff reaches the edge too, so the slot's roof is solid. The nut
+// slides in from the side (or from below) and the bolt pulls it up against the roof.
+// make_stl.py mirrors every number.
+const UQ = CP.unoq;
+const TRAY_NX = 9, TRAY_NY = 7, TRAY_T = 3.2, STAND_H = 10;
+const STAND = { tap: [6.5, 2.6], nut: [7.6, 3.4] };   // square side, hole d
+const POCKET = [6.6, 5.8];                            // along the slot (past the hole), across it
+const PIN_KEEP = 5.2 / 2 + 0.5;    // biggest pin hole radius + 0.5 mm wall
+
+function trayLayout() {
+  const w = TRAY_NX * LEGO_PITCH, h = TRAY_NY * LEGO_PITCH;
+  const ox = (w - UQ.envelope[0]) / 2, oy = (h - UQ.envelope[1]) / 2;
+  const stands = UQ.holes.map(([x, y]) => [x + ox, y + oy]);
+  const bars = UQ.keepout.filter((k) => k.id.startsWith("bottom_bar")).map(({ box: b }) => [b[0] + ox, b[1] + oy, b[3] + ox, b[4] + oy]);
+  // the nearest tray edge per standoff: 0 -x, 1 +x, 2 -y, 3 +y
+  const edges = stands.map(([x, y]) => { const d = [x, w - x, y, h - y]; return d.indexOf(Math.min(...d)); });
+  const stretch = (r, e) => { const o = r.slice(); if (e === 0) o[0] = 0; else if (e === 1) o[2] = w; else if (e === 2) o[1] = 0; else o[3] = h; return o; };
+  const [along, across] = POCKET;
+  const pockets = stands.map(([x, y], n) => stretch(edges[n] < 2 ? [x - along / 2, y - across / 2, x + along / 2, y + across / 2]
+    : [x - across / 2, y - along / 2, x + across / 2, y + along / 2], edges[n]));
+  const pads = pockets.map(([x0, y0, x1, y1]) => [Math.floor(x0 / LEGO_PITCH) * LEGO_PITCH, Math.floor(y0 / LEGO_PITCH) * LEGO_PITCH,
+    Math.ceil(x1 / LEGO_PITCH) * LEGO_PITCH, Math.ceil(y1 / LEGO_PITCH) * LEGO_PITCH]);
+  const big = STAND.nut[0] / 2;
+  const nutStands = stands.map(([x, y], n) => stretch([x - big, y - big, x + big, y + big], edges[n]));
+  const near = (r, x, y) => Math.hypot(Math.max(r[0] - x, 0, x - r[2]), Math.max(r[1] - y, 0, y - r[3])) < PIN_KEEP;
+  const grid = [];   // the same holes are kept for both fasteners
+  for (let i = 0; i < TRAY_NX; i++) {
+    for (let j = 0; j < TRAY_NY; j++) {
+      const x = LEGO_PITCH * (i + 0.5), y = LEGO_PITCH * (j + 0.5);
+      if (nutStands.some((r) => near(r, x, y)) || bars.some((r) => near(r, x, y))) continue;
+      if (pads.some(([x0, y0, x1, y1]) => x0 < x && x < x1 && y0 < y && y < y1)) continue;
+      grid.push([i, j]);
+    }
+  }
+  return { w, h, ox, oy, stands, bars, edges, pockets, pads, nutStands, grid };
+}
+
+// Where things are on the tray, for layout.js and the tests (tray frame, mm).
+export const TRAY = deepFreeze((() => {
+  const L = trayLayout();
+  const r = (a) => a.map(round6);
+  return { size: [L.w, L.h, TRAY_T], board_at: r([L.ox, L.oy, TRAY_T + STAND_H]), standoffs: L.stands.map(r), standoff_h: STAND_H,
+           stand: STAND, pocket: POCKET, nut_slots: L.pockets.map(r), nut_standoffs: L.nutStands.map(r), slot_edges: L.edges,
+           bars: L.bars.map(r), grid: L.grid };
+})());
+
+function unoqTray({ fastener, hole_d }) {
+  const L = trayLayout();
+  const holes = L.grid.map(([i, j]) => [LEGO_PITCH * (i + 0.5), LEGO_PITCH * (j + 0.5), hole_d, LEGO_PITCH]);
+  const shells = [];
+  if (fastener === "nut") {
+    shells.push(slab(L.w, L.h, TRAY_T, holes, L.pads));
+    // each pad overlaps the base by 0.5 mm inside the tray (like the other parts' slabs),
+    // so no edge is shared between two shells; the pin holes start >= 1.4 mm further out
+    L.pads.forEach(([a0, b0, a1, b1], n) => {
+      const x0 = Math.max(a0 - 0.5, 0), y0 = Math.max(b0 - 0.5, 0), x1 = Math.min(a1 + 0.5, L.w), y1 = Math.min(b1 + 0.5, L.h);
+      const [px0, py0, px1, py1] = L.pockets[n];
+      shells.push(move(slab(x1 - x0, y1 - y0, TRAY_T, [], [[px0 - x0, py0 - y0, px1 - x0, py1 - y0]]), x0, y0));
+    });
+    const d = STAND.nut[1];
+    L.nutStands.forEach(([x0, y0, x1, y1], n) => {
+      const [x, y] = L.stands[n];
+      shells.push(move(slab(x1 - x0, y1 - y0, STAND_H, [[x - x0, y - y0, d, 6.4]]), x0, y0, TRAY_T));
+    });
+  } else {
+    shells.push(slab(L.w, L.h, TRAY_T, holes));
+    const [side, d] = STAND.tap;
+    for (const [x, y] of L.stands) shells.push(move(slab(side, side, STAND_H, [[side / 2, side / 2, d, side]]), x - side / 2, y - side / 2, TRAY_T));
+  }
+  return { shells, want: [L.w, L.h, TRAY_T + STAND_H] };
+}
+
+// A 7.8 mm square column, 8 mm per pitch, with a Technic pin bore straight through:
+// one pin goes into the plate, one into the tray. 7.8 keeps >= 1.2 mm of wall outside
+// the bore's 16-gon corners even at hole_d 5.2 (3.9 - 2.6 / cos 11.25 deg = 1.25) and
+// still fits one 8 mm grid cell, so a beam pinned in the next hole clears it.
+export const POST_SIDE = 7.8;
+function deckPost({ pitches, hole_d }) {
+  const s = POST_SIDE, H = LEGO_PITCH * pitches;
+  return { shells: [slab(s, s, H, [[s / 2, s / 2, hole_d, s]])], want: [s, s, H] };
+}
+
 const BUILDERS = {
   chassis_plate: chassisPlate,
   sg90_mount: servoMount,
   tt_motor_mount: ttMotorMount,
   lego_servo_horn_adapter: hornAdapter,
+  unoq_tray: unoqTray,
+  deck_post: deckPost,
 };
 
 export function buildPart(name, params) {
@@ -373,6 +474,8 @@ export function partFilename(name, params) {
     sg90_mount: `servo_mount_${p.servo}`,
     tt_motor_mount: `tt_motor_mount_${fmt(2 * p.slot_dy)}mm`,
     lego_servo_horn_adapter: `horn_arm_${p.arm_pitches}p`,
+    unoq_tray: `unoq_tray_${p.fastener}`,
+    deck_post: `deck_post_${fmt(LEGO_PITCH * p.pitches)}mm`,
   }[name];
   return `${base}${hole}.stl`.replace(/[^\w.-]/g, "_");
 }
@@ -387,6 +490,9 @@ export function describe(name, params) {
     sg90_mount: () => `for an ${SERVOS[p.servo].label}, ${size}`,
     tt_motor_mount: () => `motor bolt holes ${fmt(2 * p.slot_dy)} mm apart, ${size}`,
     lego_servo_horn_adapter: () => `${fmt(16 * p.arm_pitches + 8)} mm arm, ${size}`,
+    unoq_tray: () => (p.fastener === "nut" ? "for jim (UNO Q), M3 bolts with nuts in pockets underneath, "
+      : "for jim (UNO Q), M3 self-tapping screws into 2.6 mm pilots, ") + size,
+    deck_post: () => `${fmt(LEGO_PITCH * p.pitches)} mm tall, ${size}`,
   }[name];
   return text() + hole;
 }

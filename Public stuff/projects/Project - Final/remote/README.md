@@ -27,18 +27,40 @@ until you close the tab.
 - **Talk:** Jim's latest reply in large text, a short history under it, the big
   green **Hold to talk to Jim** button, and a box to type a command instead.
 - **Build:** the current build, from top to bottom:
-  - the goal and a short summary (a "Build plan" picker appears when Jim has sent
-    more than one; the newest is the current build), and a big **See it in AR**
-    button;
-  - a progress line ("5 of 8 ready") and the **Parts** list: parts to print, each
-    with a small 3D picture at its exact size and a **Print** button (Preview in
-    3D, Share / Save, Download STL), then parts to get (motors, wheels, battery,
-    bolts like "M3 screws × 4") with how many. Tap the circle on a row to mark it
-    "have"; the page remembers this per plan. Parts Jim says you have, and parts
-    the camera was taught, start out ticked;
+  - the goal, a line with a small board icon that reads "Built around jim — the
+    Arduino UNO Q running the language model", and a short summary (a "Build
+    plan" picker appears when Jim has sent more than one; the newest is the
+    current build), then a big **See it in AR** button;
+  - a progress line ("5 of 8 ready") and the **Parts** list. Jim itself (the
+    Arduino UNO Q) is always the first row, under "The brain". Then the parts to
+    print, each with a small 3D picture at its exact size and a **Print** button
+    (Preview in 3D, Share / Save, Download STL): the chassis plate, the motor
+    mounts, jim's tray and the deck posts that hold it. Then the parts to get
+    (motors, the motor driver, the battery, the USB-C power bank that runs jim,
+    wheels, and bolts like "M3 × 30 bolts and nuts × 4") with how many. Tap the
+    circle on a row to mark it "have"; the page remembers this per plan. Parts
+    Jim says you have, and parts the camera was taught, start out ticked;
+  - **Measure before printing:** the part sizes come from datasheets and
+    drawings, not from your own parts. A row whose part hasn't been measured yet
+    has a small gray **Measure before printing** chip. Tap it to see what to
+    check with calipers (for a TT motor: the bolt hole spacing, the hole distance
+    from the shaft, and so on). The chip above the list opens the whole list for
+    the build. A printed part gets the chip of the part it holds, so jim's tray
+    shows the UNO Q's list;
+  - a part with no room on the robot (a plate that's too small, say) says "No
+    room on the robot", why, and what would help: Jim's suggestion (for example
+    a smaller motor driver), or a plate size that fits everything. In AR
+    and the step pictures it stands beside the robot, see-through with a red
+    dashed outline;
+  - "Not used in this build" lists parts you have that this plan doesn't need,
+    and "I don't recognize" lists names Jim couldn't match to a part;
   - the **Steps**: short numbered steps, each with a picture of the robot after
-    that step (the new piece in orange). Tap a picture to turn it in 3D, full
-    screen. **Start building** shows one step at a time with Back and Next.
+    that step (the new piece in orange). On a car, jim's steps come after the
+    motors: pin the deck posts into the plate, pin jim's tray onto them, screw
+    jim onto the tray with USB-C toward the back, then plug in the power bank.
+    The wiring step lists the power connections first, and rows that go to jim
+    carry a small board icon. Tap a picture to turn it in 3D, full screen.
+    **Start building** shows one step at a time with Back and Next.
 
   When Jim sends the same plan again with changes, the tab updates in place and
   marks the changes "New" or "New size". When a plan arrives while you're on

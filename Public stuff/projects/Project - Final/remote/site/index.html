@@ -231,6 +231,27 @@
     box-shadow: none; font-size: 20px; font-weight: 700; color: var(--accent-ink); }
   .icheck[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); }
   .ph { font-size: 11px; color: var(--muted); text-align: center; padding: 4px; }
+  /* jim (the UNO Q) at the center of the build; measure chips; parts with no room; unused / unknown */
+  .bjim { display: flex; align-items: center; gap: 8px; margin: 0 0 6px; font-size: 14px; font-weight: 600; color: var(--accent-text); }
+  .bjim svg { width: 20px; height: 20px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+  .irow.brain .ithumb { background: color-mix(in srgb, var(--accent) 16%, transparent); }
+  .irow.brain .ithumb svg { stroke: var(--accent-text); }
+  .irow.brain .isub { color: var(--accent-text); }
+  .mchip { align-self: flex-start; min-height: 32px; margin-top: 4px; padding: 0 10px; border-radius: 999px; border: 1px solid var(--line);
+    background: rgba(127,127,127,.10); box-shadow: none; color: var(--muted); font-size: 12px; font-weight: 600; text-transform: none; letter-spacing: 0; }
+  .mchip.all { margin: 0 4px; min-height: 36px; font-size: 13px; }
+  .irow.misfit .ithumb { outline: 1.5px dashed #c0453a; outline-offset: -2px; }
+  .ifit { font-size: 13px; font-weight: 600; color: #b03a2e; }
+  .ifitwhy { font-size: 12px; color: var(--muted); }
+  .iextra { background: var(--card); border: 1px solid var(--rim); border-radius: 20px; padding: 10px 16px; }
+  .iextra h4 { margin: 0; font-size: 13px; font-weight: 700; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); }
+  .iextra ul { margin: 6px 0 0; padding-left: 20px; font-size: 15px; }
+  .measuresheet h4 { margin: 14px 0 2px; font-size: 16px; }
+  .measuresheet ul { margin: 0; padding-left: 20px; font-size: 15px; }
+  .measuresheet li { margin: 3px 0; }
+  .stepmore .wgroup { margin: 6px 0 2px; font-size: 12px; font-weight: 700; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); }
+  .stepmore li.wjim svg { width: 16px; height: 16px; margin-right: 4px; vertical-align: -3px; fill: none; stroke: var(--accent-text); stroke-width: 1.8; }
+  @media (prefers-color-scheme: dark) { .ifit { color: #f08a7e; } .irow.misfit .ithumb { outline-color: #f08a7e; } }
   .steps { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 12px; }
   .stepcard { background: var(--card); border: 1px solid var(--rim); border-radius: 20px; overflow: hidden; }
   .stepimg { display: block; width: 100%; padding: 0; border: none; border-radius: 0; box-shadow: none; aspect-ratio: 4 / 3;
@@ -355,7 +376,7 @@
   .pvpanel { position: relative; width: min(100%, 460px); background: var(--card-solid); color: var(--ink); border-radius: 26px; padding: 12px 14px 14px;
     border: 1px solid var(--rim); box-shadow: var(--shadow); display: flex; flex-direction: column; gap: 6px; }
   .pvtop { display: flex; align-items: center; gap: 8px; }
-  .pvtitle { text-transform: capitalize; flex: 1; }
+  .pvtitle { flex: 1; }
   .pvclose { width: 44px; padding: 0; border-radius: 22px; font-size: 17px; }
   .pvfull { font-size: 14px; border-radius: 22px; }
   .pvstage { position: relative; width: 100%; aspect-ratio: 1 / 1; max-height: 60vh; max-height: 60dvh;
@@ -612,19 +633,19 @@
 import { Flow, Speaker, DEFAULT_PHRASES } from "./flow.js";
 import { loadVoice } from "./tts.js";
 import { errorText } from "./ort.js";
-import { prepare as prepareSTL, shareableFile, buildPart } from "./stl.js?v=3";
-import { ARView, canShow as canShowAR, loadLibs as loadARLibs, loadThree, shellsGeometry } from "./ar.js?v=5";
-import { openPreview } from "./preview.js?v=5";
-import { extent } from "./assembly.js?v=3";
-import { stepLook } from "./build.js?v=1";
-import { BuildTab } from "./buildtab.js?v=1";
-import { createThumbs } from "./thumbs.js?v=1";
+import { prepare as prepareSTL, shareableFile, buildPart } from "./stl.js?v=5";
+import { ARView, canShow as canShowAR, loadLibs as loadARLibs, loadThree, shellsGeometry } from "./ar.js?v=7";
+import { openPreview } from "./preview.js?v=7";
+import { extent } from "./assembly.js?v=6";
+import { stepLook } from "./build.js?v=3";
+import { BuildTab } from "./buildtab.js?v=3";
+import { createThumbs } from "./thumbs.js?v=2";
 import { FullView } from "./fullscreen.js?v=1";
 import { MARKER_MM } from "./arpose.js?v=2";
 import { Screens } from "./screens.js?v=3";
 import { StatsStore, sampleData } from "./stats.js?v=2";
 import { StatsTab } from "./statstab.js?v=2";
-import { demoKind, demoPlan } from "./demo.js?v=2";
+import { demoKind, demoPlan } from "./demo.js?v=3";
 
 // ---- settings -----------------------------------------------------------------------
 // The page is served over HTTPS, so it must use the broker's encrypted websocket port
@@ -909,7 +930,7 @@ function connect() {
     try {
       if (topic === T.reply) flow.onReply(text);
       else if (topic === T.status) flow.onStatus(text);
-      else if (topic === T.log) { let rec; try { rec = JSON.parse(text); } catch { return; } statsLog(rec); flow.onLog(rec); }
+      else if (topic === T.log) { let rec; try { rec = JSON.parse(text); } catch { return; } statsLog(rec); flow.onLog(rec); jimMatrixFromLog(rec); }
       else if (topic === T.plan) { try { showPlan(JSON.parse(text)); } catch (e) { dbg("bad plan: " + e); } }
     } catch (e) { dbg("message handling failed: " + (e && e.stack || e)); }
   });
@@ -933,7 +954,25 @@ function arView() {
     onOpen: () => withEye(eye => eye.holdModel(true)),
     onClose: () => withEye(eye => eye.holdModel(false)) });
   window.jimAR = arv;
+  if (jimMatrix !== undefined) arv.setJimMatrix(jimMatrix);
   return arv;
+}
+// What jim's LED matrix shows, from its /log record: the last show_text / show_icon /
+// clear_display step of a command that ran. The AR view draws it on jim's model
+// (ARView.setJimMatrix takes a word or an icon name). undefined: not known yet ("hi").
+let jimMatrix = undefined;
+function jimMatrixFromLog(rec) {
+  if (!rec || rec.ok === false || !Array.isArray(rec.plan)) return;
+  let shown;
+  for (const st of rec.plan) {
+    if (!st || typeof st !== "object") continue;
+    if (st.skill === "show_text" && typeof st.text === "string") shown = st.text;
+    else if (st.skill === "show_icon" && typeof st.icon === "string") shown = st.icon;
+    else if (st.skill === "clear_display") shown = "";
+  }
+  if (shown === undefined) return;
+  jimMatrix = shown;
+  if (arv) arv.setJimMatrix(shown);
 }
 // The Build tab (buildtab.js): the current plan's parts and steps. A plan with a goal seen
 // before is an update: the tab re-renders in place and tags what's new. Pictures come from

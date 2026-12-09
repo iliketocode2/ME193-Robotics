@@ -38,6 +38,7 @@ const D = await imp("demo.js");
 const P = await imp("arpose.js");
 const AR = await imp("ar.js");
 const PV = await imp("preview.js");
+const PARTS = await imp("parts.js");
 
 // ── demo plans ──────────────────────────────────────────────────────────────
 await ok("demo: ?demo= picks the plan", () => {
@@ -57,11 +58,18 @@ await ok("demo: ?demo= picks the plan", () => {
 for (const kind of ["car", "arm"]) {
   await ok(`demo ${kind}: the shape build_plans.make_plan() publishes`, () => {
     const p = D.demoPlan(kind);
-    assert.deepEqual(Object.keys(p).sort(), ["code", "goal", "have", "need", "steps", "stl", "summary", "wiring"]);
+    assert.deepEqual(Object.keys(p).sort(), ["board", "code", "goal", "have", "measure", "need", "steps", "stl", "summary", "unknown", "unused", "wiring"]);
+    assert.equal(p.board, "unoq");
+    assert.ok(p.have.includes("Arduino UNO Q (jim)"), "jim is always in have");
+    assert.ok(Array.isArray(p.measure) && p.measure.length && p.measure.every((m) => typeof m.id === "string" && typeof m.label === "string" && Array.isArray(m.what)));
+    assert.ok(p.measure.some((m) => m.id === "unoq"), "jim's own numbers are on the measure list");
+    assert.deepEqual(p.unused, []); assert.deepEqual(p.unknown, []);
+    assert.ok(p.wiring.some((w) => /UNO Q USB-C/.test(w.to)), "a row powers jim");
+    for (const n of ["unoq_tray", "deck_post"]) assert.ok(p.stl.some((s) => s.name === n), n);
     assert.ok(typeof p.goal === "string" && p.goal.length > 5);
     assert.ok(typeof p.summary === "string" && p.summary.length > 20 && p.summary.length <= 300);
     for (const k of ["have", "need", "steps"]) assert.ok(Array.isArray(p[k]) && p[k].every((x) => typeof x === "string"), k);
-    assert.ok(p.steps.length >= 3 && p.steps.length <= 8);
+    assert.ok(p.steps.length >= 3 && p.steps.length <= 9);
     assert.ok(Array.isArray(p.wiring) && p.wiring.length >= 3);
     for (const w of p.wiring) assert.ok(typeof w.from === "string" && typeof w.to === "string", JSON.stringify(w));
     assert.ok(p.code && typeof p.code.text === "string" && p.code.text.length > 100 && p.code.filename && p.code.language);
@@ -89,9 +97,16 @@ for (const kind of ["car", "arm"]) {
     if (kind === "car") assert.ok(items.find((i) => i.label === "caster"));
   });
 }
-await ok("demo: the car plan uses the plate size it asked for (10 x 6)", () => {
-  const plate = D.demoPlan("car").stl.find((s) => s.name === "chassis_plate");
-  assert.equal(plate.params.nx, 10); assert.equal(plate.params.ny, 6);
+await ok("demo: the car is 14 x 10 (the smallest DC car plate), the arm a 14 x 8 base with 2-pitch posts", () => {
+  const car = D.demoPlan("car"), arm = D.demoPlan("arm");
+  const plate = car.stl.find((s) => s.name === "chassis_plate");
+  assert.equal(plate.params.nx, 14); assert.equal(plate.params.ny, 10);
+  assert.ok(car.have.includes("Cytron Maker Drive") && car.have.includes("small USB-C power bank"));
+  assert.ok(car.steps.some((s) => /4 M3 x 30 bolts and nuts/.test(s)));
+  const base = arm.stl.find((s) => s.name === "chassis_plate");
+  assert.equal(base.params.nx, 14); assert.equal(base.params.ny, 8);
+  assert.equal(arm.stl.find((s) => s.name === "deck_post").params.pitches, 2);
+  assert.match(fs.readFileSync(join(SITE, "demo.js"), "utf8"), /make_plan\('build a robot car that drives forward',/, "the header records the command");
 });
 
 // ── marker.html ─────────────────────────────────────────────────────────────
@@ -556,10 +571,30 @@ await ok("index.html: the camera no longer waits for the voice; only the model d
   assert.ok(start.indexOf("expectVoice()") < start.indexOf("camSet(true)"));
 });
 await ok("index.html: versioned imports agree (one copy of each module)", () => {
-  const files = ["index.html", "ar.js", "preview.js", "assembly.js", "marker.html", "fullscreen.js", "screens.js", "build.js", "buildtab.js", "thumbs.js", "stats.js", "statstab.js", "charts.js"].map((f) => fs.readFileSync(join(SITE, f), "utf8"));
+  // every page module and models/*.js: a module imported under two ?v= tags loads twice (two copies of its state)
+  const names = [...fs.readdirSync(SITE).filter((f) => /\.(js|html)$/.test(f) && f !== "components.js"),
+                 ...fs.readdirSync(join(SITE, "models")).filter((f) => f.endsWith(".js")).map((f) => `models/${f}`)];
   const vers = {};
-  for (const src of files) for (const m of src.matchAll(/\.\/(stl|ar|assembly|arpose|preview|demo|fullscreen|screens|build|buildtab|thumbs|stats|statstab|charts)\.js\?v=(\d+)/g)) (vers[m[1]] ||= new Set()).add(m[2]);
+  for (const f of names) for (const m of fs.readFileSync(join(SITE, f), "utf8").matchAll(/\.\/([\w/-]+)\.js\?v=(\w+)/g)) (vers[m[1]] ||= new Set()).add(m[2]);
   for (const [k, s] of Object.entries(vers)) assert.equal(s.size, 1, `${k}.js imported as ?v=${[...s].join(" and ?v=")}`);
+  for (const k of ["assembly", "layout", "stl", "parts", "components", "build", "buildtab", "demo", "ar", "preview", "thumbs"]) assert.ok(vers[k], `${k}.js is imported with a ?v= tag`);
+  // the page's own script tags: index.html imports these with the same tags as everyone else
+  const tags = {};
+  for (const m of html.matchAll(/\.\/(\w+)\.js\?v=(\w+)/g)) tags[m[1]] = m[2];
+  for (const k of ["stl", "ar", "preview", "assembly", "build", "buildtab", "thumbs", "demo"]) assert.ok(tags[k] && vers[k].has(tags[k]), k);
+});
+await ok("index.html: jim's /log show_text / show_icon / clear_display steps reach the AR model's LED matrix", () => {
+  assert.match(html, /statsLog\(rec\); flow\.onLog\(rec\); jimMatrixFromLog\(rec\);/);
+  const body = html.slice(html.indexOf("function jimMatrixFromLog("), html.indexOf("function jimMatrixFromLog(") + 900);
+  const f = new Function("arv", `let jimMatrix; ${body.slice(0, body.indexOf("\n}\n") + 2)}; return (rec) => { jimMatrixFromLog(rec); return jimMatrix; };`);
+  const set = [];
+  const run = f({ setJimMatrix: (x) => set.push(x) });
+  assert.equal(run({ ok: true, plan: [{ skill: "show_text", text: "Hi" }, { skill: "show_icon", icon: "heart" }] }), "heart");
+  assert.equal(run({ ok: false, plan: [{ skill: "show_text", text: "no" }] }), "heart", "a failed command changes nothing");
+  assert.equal(run({ ok: true, plan: [{ skill: "move", speed: 1 }] }), "heart");
+  assert.equal(run({ plan: [{ skill: "clear_display" }] }), "");
+  assert.deepEqual(set, ["heart", ""]);
+  assert.match(html, /if \(jimMatrix !== undefined\) arv\.setJimMatrix\(jimMatrix\);/);
 });
 
 // ── Dec 8 redesign: full screen (fullscreen.js), the AR overlay, Settings ──────
@@ -973,7 +1008,24 @@ await ok("steps: each demo plan -> short ordered steps, each picture = the piece
   }
   const car = B.deriveSteps(D.demoPlan("car")).steps.map((s) => s.text);
   assert.ok(car.indexOf("Pin the 2 printed motor mounts onto the plate.") > car.indexOf("Lay the printed chassis plate flat, holes up."));
-  assert.ok(car.indexOf("Push a wheel onto each motor shaft.") > car.indexOf("Bolt a TT motor to each mount with M3 bolts."));
+  const at = (t) => { const i = car.indexOf(t); assert.ok(i >= 0, `missing step: ${t}`); return i; };
+  assert.ok(at("Push a wheel onto each motor shaft.") > at("Bolt a TT motor to each mount with 2 M3 bolts and nuts."));
+  // jim's deck after the drive: posts, the tray on them, jim on the tray, then the power bank
+  const deck = ["Pin the 4 printed deck posts into the plate.", "Pin jim's printed tray onto the deck posts.",
+                "Screw jim, the UNO Q, onto its tray, USB-C toward the back.", "Set the power bank in place and plug it into jim's USB-C."].map(at);
+  assert.deepEqual(deck, [...deck].sort((a, b) => a - b)); assert.ok(deck[0] > at("Push a wheel onto each motor shaft."));
+  assert.ok(!car.includes("Plug the power bank into jim's USB-C."), "jim's own power step isn't repeated as a tip");
+  // the arm: the tray lies flat (no deck), then the servo posts and the mount on them
+  const arm = B.deriveSteps(D.demoPlan("arm")).steps.map((s) => s.text);
+  const ai = (t) => { const i = arm.indexOf(t); assert.ok(i >= 0, `missing arm step: ${t}`); return i; };
+  assert.ok(ai("Pin jim's printed tray flat onto the plate.") < ai("Screw jim onto its tray."));
+  assert.ok(ai("Screw jim onto its tray.") < ai("Pin the 4 printed servo posts into the plate.") && ai("Pin the 4 printed servo posts into the plate.") < ai("Pin the printed servo mount onto its posts."));
+  // label order: "jim's tray" is its own step, never caught by the /^jim\b/ rule
+  const { items: ci, steps: cs } = B.deriveSteps(D.demoPlan("car"));
+  const trayStep = cs.find((s) => s.added.some((i) => ci[i].label === "jim's tray"));
+  assert.deepEqual(trayStep.added.map((i) => ci[i].label), ["jim's tray"]);
+  const jimStep = cs.find((s) => s.added.some((i) => ci[i].componentId === "unoq"));
+  assert.ok(jimStep.n === trayStep.n + 1 && jimStep.added.length === 1);
   assert.ok(car.includes("Lift the wheels off the table for the first run."), "a tip from jim's steps, cut to one clause");
   // a plan without printed parts: jim's own steps, shortened, no pictures
   const imu = B.deriveSteps({ goal: "read the IMU", steps: ["Wire the MPU-6050 to jim as in the table (or use the Qwiic port).", "Run the script; keep it still while it starts, then turn it."] });
@@ -987,20 +1039,90 @@ await ok("inventory: printed parts with size and count, bought parts with quanti
   const inv = B.deriveInventory(D.demoPlan("car"));
   const by = Object.fromEntries(inv.items.map((i) => [i.name, i]));
   assert.equal(inv.key, B.planKey(D.demoPlan("car")));
+  assert.equal(inv.items[0].name, "Arduino UNO Q (jim)", "jim first");
+  assert.equal(inv.items[0].brain, true); assert.equal(inv.items[0].glyph, "board"); assert.equal(inv.items[0].defaultHave, true);
+  assert.match(inv.items[0].note, /brain.*language model/i);
+  assert.equal(inv.items.filter((i) => i.kind === "bought" && /UNO Q/.test(i.name)).length, 1, "jim once, though plan.have lists it too");
   assert.equal(by["Chassis plate"].kind, "printed"); assert.equal(by["Chassis plate"].qty, 1);
-  assert.match(by["Chassis plate"].size, /80 x 48 x 3.2 mm/);
+  assert.match(by["Chassis plate"].size, /112 x 80 x 3.2 mm/, "14 x 10 plate");
   assert.equal(by["TT motor mount"].qty, 2, "two mounts in the assembly");
+  assert.equal(by["jim's tray (UNO Q mount)"].qty, 1); assert.equal(by["Deck post"].qty, 4);
   assert.equal(by["TT gear motors"].qty, 2); assert.equal(by["TT gear motors"].defaultHave, true, "jim's 'have' list");
+  assert.equal(by["Small USB-C power bank"].defaultHave, true); assert.equal(by["Small USB-C power bank"].componentId, "power_bank_5v3a");
   assert.equal(by["Wheels"].qty, 2); assert.equal(by["Wheels"].note, "for the motor shafts"); assert.equal(by["Wheels"].defaultHave, false);
-  assert.equal(by["M3 screws"].qty, 4, "2 bolts per TT motor"); assert.equal(by["M3 screws"].glyph, "bolt");
-  assert.equal(by["Arduino UNO Q (jim)"].defaultHave, true);
-  assert.equal(inv.items.filter((i) => i.kind === "printed").length, 2);
+  assert.equal(by["M3 × 30 bolts and nuts"].qty, 4, "the count from the plan text"); assert.equal(by["M3 × 30 bolts and nuts"].glyph, "bolt");
+  assert.ok(inv.items.every((i) => i.fit === true), "everything fits the demo car");
+  assert.deepEqual(inv.unused, []); assert.deepEqual(inv.unknown, []);
+  assert.equal(inv.items.filter((i) => i.kind === "printed").length, 4);
   assert.deepEqual(B.parseItem("a caster or skid for the front"), { qty: 1, name: "Caster or skid", note: "for the front" });
   assert.deepEqual(B.parseItem("4xAA battery pack"), { qty: 1, name: "4xAA battery pack", note: "" });
-  const bolts = B.deriveInventory({ goal: "x", stl: [{ name: "tt_motor_mount", params: {} }], steps: ["Bolt it on with M3 x 30 bolts and nuts."] });
-  assert.ok(bolts.items.some((i) => i.name === "M3 × 30 bolts and nuts"), JSON.stringify(bolts.items.map((i) => i.name)));
+  const bolts = B.deriveInventory({ goal: "x", stl: [{ name: "tt_motor_mount", params: {} }], steps: ["Bolt it on with 2 M3 x 30 bolts and nuts."] });
+  const b2 = bolts.items.find((i) => i.name === "M3 × 30 bolts and nuts");
+  assert.ok(b2, JSON.stringify(bolts.items.map((i) => i.name))); assert.equal(b2.qty, 2, "a 1-motor plan: 2 bolts");
+  assert.equal(bolts.items[0].name, "Arduino UNO Q (jim)", "an old plan without plan.board still lists jim");
   const arm = B.deriveInventory(D.demoPlan("arm"));
-  assert.deepEqual(arm.items.map((i) => i.name), ["Servo mount", "Servo arm (LEGO horn adapter)", "SG90 servo", "Jumper wires"]);
+  assert.deepEqual(arm.items.map((i) => i.name), ["Arduino UNO Q (jim)", "Chassis plate", "Servo mount", "Servo arm (LEGO horn adapter)",
+    "jim's tray (UNO Q mount)", "Deck post", "SG90 servo", "Jumper wires"], "no rows beyond the planner's lists (it decides jim's power)");
+  assert.equal(B.deriveInventory(null).items.length, 0);
+  // every printed part the components data knows has a name on the page
+  const P = PARTS;
+  for (const name of Object.keys(P.DATA_ROOT.printed)) assert.ok(Object.hasOwn(B.PRINTED_NAMES, name), `PRINTED_NAMES lacks ${name}`);
+});
+await ok("measure before printing: rows carry what to check; printed parts inherit it from what they hold", () => {
+  const plan = D.demoPlan("car");
+  const inv = B.deriveInventory(plan);
+  const by = Object.fromEntries(inv.items.map((i) => [i.name, i]));
+  assert.deepEqual(inv.measure.map((m) => m.id), plan.measure.map((m) => m.id), "the plan's own list");
+  const ids = (n) => by[n].verify.map((v) => v.id);
+  assert.deepEqual(ids("Arduino UNO Q (jim)"), ["unoq"]);
+  assert.deepEqual(ids("jim's tray (UNO Q mount)"), ["unoq"], "the tray depends on jim's hole positions");
+  assert.deepEqual(ids("TT motor mount"), ["tt_motor", "m3_bolt_30", "m3_nut"]);
+  assert.deepEqual(ids("Chassis plate"), ["lego_technic"], "the LEGO pin fit, said once");
+  assert.deepEqual(ids("Deck post"), []);
+  assert.deepEqual(ids("Jumper wires"), [], "nothing to print against a wire");
+  assert.deepEqual(ids("M3 × 30 bolts and nuts"), ["m3_bolt_30", "m3_nut"]);
+  assert.ok(by["TT gear motors"].verify[0].what.includes("bolt hole spacing"));
+  // an older plan without plan.measure: parts.js unverifiedFor fills it in
+  const old = D.demoPlan("car"); delete old.measure;
+  const inv2 = B.deriveInventory(old);
+  assert.ok(inv2.measure.some((m) => m.id === "unoq" && m.what.length), JSON.stringify(inv2.measure.map((m) => m.id)));
+  // a measured part: no chip
+  const done = D.demoPlan("car"); done.measure = done.measure.filter((m) => m.id !== "tt_motor");
+  assert.deepEqual(B.deriveInventory(done).items.find((i) => i.name === "TT gear motors").verify, []);
+});
+await ok("fit: a part with no room on the robot says so, with the reason and what would help", () => {
+  const plan = { goal: "tiny car", have: ["2 TT gear motors", "L298N motor driver", "4xAA battery pack"], board: "unoq",
+    stl: [{ name: "chassis_plate", params: { nx: 8, ny: 6 } }, { name: "tt_motor_mount", params: {} }, { name: "unoq_tray", params: {} },
+          { name: "deck_post", params: {}, why: "print 4: they hold jim's tray above the plate" }], steps: [] };
+  const inv = B.deriveInventory(plan);
+  const off = inv.items.filter((i) => i.fit === false).map((i) => i.name);
+  for (const n of ["Arduino UNO Q (jim)", "jim's tray (UNO Q mount)", "L298N motor driver"]) assert.ok(off.includes(n), `${n} in ${off}`);
+  const jim = inv.items[0];
+  assert.match(jim.misfit, /8 x 6 plate/); assert.ok(!/bigger plate/.test(jim.suggest), "14 x 10 is the largest plate: never ask for a bigger one");
+  assert.match(jim.suggest, /^(Ask jim for a \d+ x \d+ plate|Keep it on the table)/);
+  assert.equal(inv.items.find((i) => i.name === "TT gear motors").fit, true);
+  const steps = B.deriveSteps(plan).steps.map((s) => s.text);
+  assert.ok(steps.includes("Set jim's tray beside the robot: no room on this plate."), steps.join(" | "));
+  assert.ok(steps.includes("Set jim beside the robot: no room on this plate."));
+  // the planner's "use a ... (they don't fit as listed: ...)" need: the part, with the reason kept apart
+  const sug = B.deriveInventory({ goal: "x", need: ["use a Cytron Maker Drive or a TB6612 breakout (they don't fit as listed: the 4 x AA battery holder (Keystone 2477) (58 x 63 mm) is too big)"] });
+  const row = sug.items.find((i) => /Maker Drive/.test(i.name));
+  assert.equal(row.name, "Cytron Maker Drive or a TB6612 breakout"); assert.match(row.why, /^they don't fit as listed/);
+  // no layout fits (L298N + 4 x AA on the largest plate): the planner's suggestion, not a bigger plate
+  const big = { ...plan, need: ["use a Cytron Maker Drive or a TB6612 breakout (they don't fit as listed: the 4 x AA battery holder (Keystone 2477) (58 x 63 mm) is too big)"],
+    stl: [{ name: "chassis_plate", params: { nx: 14, ny: 10 } }, ...plan.stl.slice(1)] };
+  const offs = B.deriveInventory(big).items.filter((i) => i.fit === false);
+  assert.ok(offs.length, "something has no room");
+  for (const i of offs) assert.equal(i.suggest, "Use a Cytron Maker Drive or a TB6612 breakout instead.");
+  // a plan with nothing to print ("what can you build"): jim on the table, no tray step
+  const solo = B.deriveSteps({ goal: "what can you build", board: "unoq", have: ["Arduino UNO Q (jim)"], steps: [] }).steps.map((x) => x.text);
+  assert.deepEqual(solo, ["Set jim, the UNO Q, on the table."]);
+});
+await ok("unused / unknown: the plan's names come back beside the rows, not as rows", () => {
+  const plan = { ...D.demoPlan("car"), unused: ["HC-SR04"], unknown: ["flux capacitor"] };
+  const inv = B.deriveInventory(plan);
+  assert.deepEqual(inv.unused, ["HC-SR04"]); assert.deepEqual(inv.unknown, ["flux capacitor"]);
+  assert.ok(!inv.items.some((i) => /HC-SR04|flux/i.test(i.name)));
 });
 await ok("inventory: parts the camera was taught count as 'have'; your ticks are kept per plan", () => {
   const inv = B.deriveInventory(D.demoPlan("car"), { taught: ["wheel", "hc-sr04"] });
@@ -1070,7 +1192,8 @@ await ok("thumbnails: one shared WebGL context for every picture; cached by part
   assert.equal(f.made.attempts, 1); assert.equal(f.made.contexts, 1, "never more than one WebGL context");
   assert.equal(t.stats.contexts, 1);
   const n = f.made.renders;
-  assert.equal(n, urls.length);
+  const distinct = new Set(urls).size;          // the same part + params in both plans (jim's tray) is drawn once
+  assert.equal(n, distinct); assert.ok(distinct < urls.length);
   assert.ok(f.made.disposed >= n, "geometries disposed after each picture");
   const again = await t.part(car.stl[0].name, { ...car.stl[0].params }, B.stableParams);
   assert.equal(f.made.renders, n, "same part + params: from the cache"); assert.equal(again, urls[0]);
@@ -1079,7 +1202,7 @@ await ok("thumbnails: one shared WebGL context for every picture; cached by part
   assert.equal(TH.partKey("chassis_plate", { ny: 6, nx: 10 }, B.stableParams), TH.partKey("chassis_plate", { nx: 10, ny: 6 }, B.stableParams), "param order doesn't matter");
   const keep = new Set(t.keys().slice(0, 3));
   t.prune(keep); await tick();
-  assert.equal(t.keys().length, 3); assert.equal(f.urls.revoked.length, urls.length + 1 - 3, "the rest are revoked");
+  assert.equal(t.keys().length, 3); assert.equal(f.urls.revoked.length, distinct + 1 - 3, "the rest are revoked");
 });
 await ok("thumbnails: no WebGL -> placeholders (null), and no second try at a context", async () => {
   const f = fakeThree({ fail: true }), t = f.thumbs(undefined);
@@ -1127,14 +1250,15 @@ await ok("Build tab: parts list, progress, See it in AR, steps with pictures (la
   const rows = h.byCls("irow");
   const inv = B.deriveInventory(D.demoPlan("car"));
   assert.equal(rows.length, inv.items.length);
-  assert.deepEqual(h.byCls("igroup").map((e) => e.textContent), ["To print", "To get"]);
+  assert.deepEqual(h.byCls("igroup").map((e) => e.textContent), ["The brain", "To print", "To get"]);
+  assert.ok(rows[0].classList.contains("brain") && rows[0].all().some((e) => e.textContent === "Arduino UNO Q (jim)"), "jim's row first");
   assert.equal(h.byCls("demobadge")[0].textContent, "Demo plan");
   const ar = h.byCls("arbutton")[0]; ar.onclick(); assert.equal(h.calls.ar.length, 1);
-  assert.equal(h.byCls("iprint").length, 2, "a Print action on each printed part");
+  assert.equal(h.byCls("iprint").length, 4, "a Print action on each printed part");
   const prog = h.byCls("bprogtext")[0];
   const steps = B.deriveSteps(D.demoPlan("car")).steps;
   assert.equal(h.byCls("stepcard").length, steps.length);
-  assert.equal(h.calls.observe, 2 + steps.filter((s) => s.show).length, "pictures are only queued, drawn when seen");
+  assert.equal(h.calls.observe, 4 + steps.filter((s) => s.show).length, "pictures are only queued, drawn when seen");
   const img = h.byCls("stepimg")[0].children[0];
   assert.equal(img.alt, steps[0].alt);
   // a missing picture becomes a placeholder with words
@@ -1158,23 +1282,71 @@ await ok("Build tab: parts list, progress, See it in AR, steps with pictures (la
 await ok("Build tab: a changed plan re-renders in place with New tags; a second plan adds a picker; ticks survive", () => {
   const h = buildTabHarness();
   h.tab.add(D.demoPlan("car"));
-  h.byCls("icheck", h.byCls("irow")[0])[0].onclick();                 // tick the plate
+  const plateRow = () => h.byCls("irow").find((r) => r.all().some((e) => e.textContent === "Chassis plate"));
+  h.byCls("icheck", plateRow())[0].onclick();                          // tick the plate
   assert.equal(h.byCls("tag").length, 0, "nothing tagged on a first plan");
   const car2 = D.demoPlan("car"); car2.stl[0].params.nx = 12; car2.need.push("an ultrasonic sensor");
   assert.equal(h.tab.add(car2).kind, "update");
   const tags = h.byCls("tag").map((t) => t.textContent).sort();
   assert.deepEqual(tags, ["New", "New size"]);
-  assert.equal(h.byCls("icheck", h.byCls("irow")[0])[0].getAttribute("aria-pressed"), "true", "ticks kept through the update");
+  assert.equal(h.byCls("icheck", plateRow())[0].getAttribute("aria-pressed"), "true", "ticks kept through the update");
   assert.equal(h.find((e) => e.tagName === "SELECT").length, 0, "one plan: no picker");
   h.tab.add(D.demoPlan("arm"));
   const sel = h.find((e) => e.tagName === "SELECT")[0];
   assert.ok(sel, "two plans: a picker");
   assert.equal(sel.children.length, 2); assert.equal(sel.value, B.planKey(D.demoPlan("arm")), "the newest is current");
-  assert.equal(h.byCls("bgoal")[0].textContent, "Make a servo arm that waves hello");
+  assert.equal(h.byCls("bgoal")[0].textContent, "A servo arm that waves hello");
   sel.value = B.planKey(car2); sel.onchange();
   assert.match(h.byCls("bgoal")[0].textContent, /robot car/);
   assert.equal(h.byCls("arbutton").length, 1, "one See it in AR button");
   assert.ok(h.calls.kept && h.calls.kept.size > 0, "old pictures pruned to what the stored plans use");
+});
+await ok("Build tab: built around jim; measure chips open a calm sheet; no-room rows; unused / unknown; power wiring first", () => {
+  const h = buildTabHarness();
+  h.tab.add(D.demoPlan("car"));
+  const jim = h.byCls("bjim")[0];
+  assert.match(jim.all().map((e) => e.textContent || "").join(" "), /Built around jim.*Arduino UNO Q.*language model/);
+  assert.ok(jim.children.some((c) => c.tagName === "SVG"), "a tiny board icon");
+  // one summary chip, and a chip on each row that has something to measure
+  const all = h.byCls("mchip").filter((c) => c.classList.contains("all"));
+  assert.equal(all.length, 1); assert.match(all[0].textContent, /^Measure before printing · 10 parts$/);
+  const rowChips = h.byCls("mchip").filter((c) => !c.classList.contains("all"));
+  const inv = B.deriveInventory(D.demoPlan("car"));
+  assert.equal(rowChips.length, inv.items.filter((i) => i.verify.length).length);
+  assert.ok(rowChips.every((c) => c.textContent === "Measure before printing" && /Open the list/.test(c.getAttribute("aria-label"))));
+  const motorRow = h.byCls("irow").find((r) => r.all().some((e) => e.textContent === "TT gear motors"));
+  h.byCls("mchip", motorRow)[0].onclick();
+  const dlg = h.doc.body.children.find((c) => c.tagName === "DIALOG" && c.classList.contains("measuresheet"));
+  assert.ok(dlg && dlg.getAttribute("open") === "");
+  const text = dlg.all().map((e) => e.textContent).join(" | ");
+  assert.match(text, /Measure before printing/); assert.match(text, /TT gear motor/); assert.match(text, /Bolt hole spacing/);
+  assert.ok(!/warning|danger|error/i.test(text), "calm wording");
+  assert.match(dlg.getAttribute("aria-label"), /TT gear motors/);
+  h.byCls("sheettop", dlg)[0].children[1].onclick();
+  assert.ok(!h.doc.body.children.includes(dlg), "Done closes it");
+  all[0].onclick();
+  const dlg2 = h.doc.body.children.find((c) => c.tagName === "DIALOG" && c.classList.contains("measuresheet"));
+  assert.equal(h.byCls("mpart", dlg2).length, 10, "the summary chip lists every part");
+  assert.equal(h.byCls("misfit").length, 0); assert.equal(h.byCls("iextra").length, 0, "no unused / unknown section when empty");
+  // wiring: Power first, jim's rows carry the board glyph
+  const wire = h.byCls("stepmore").find((d) => d.all().some((e) => /connections$/.test(e.textContent || "")));
+  assert.deepEqual(h.byCls("wgroup", wire).map((e) => e.textContent), ["Power", "Signals"]);
+  const power = BT.splitWiring(D.demoPlan("car").wiring).power.map((w) => w.from);
+  assert.ok(power.includes("power bank USB-C (5 V, 3 A)") && power.includes("battery +") && power.includes("Maker Drive 5VO"), power.join(", "));
+  assert.ok(h.byCls("wjim", wire).length >= 5 && h.byCls("wjim", wire).every((li) => li.children[0].tagName === "SVG"));
+
+  // a plate with no room, and parts jim won't use or doesn't know
+  const h2 = buildTabHarness();
+  h2.tab.add({ goal: "tiny car", have: ["2 TT gear motors", "L298N motor driver", "4xAA battery pack"], board: "unoq",
+    unused: ["HC-SR04"], unknown: ["flux capacitor"], steps: [],
+    stl: [{ name: "chassis_plate", params: { nx: 8, ny: 6 } }, { name: "tt_motor_mount", params: {} }, { name: "unoq_tray", params: {} }] });
+  const mis = h2.byCls("misfit");
+  assert.ok(mis.length >= 3, `${mis.length} rows with no room`);
+  assert.ok(mis.every((r) => h2.byCls("ifit", r)[0].textContent === "No room on the robot"));
+  assert.match(h2.byCls("ifitwhy", mis[0])[0].textContent, /8 x 6 plate\. (Ask jim for a|Keep it on the table)/);
+  const extra = h2.byCls("iextra").map((b) => b.all().map((e) => e.textContent).join(" | "));
+  assert.equal(extra.length, 2);
+  assert.match(extra[0], /Not used in this build.*HC-SR04/); assert.match(extra[1], /I don't recognize.*flux capacitor/);
 });
 await ok("Build tab: Start building shows one step at a time with Back / Next and dots", () => {
   const h = buildTabHarness();

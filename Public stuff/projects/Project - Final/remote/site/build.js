@@ -1,16 +1,20 @@
 // build.js: the Build tab's data, worked out on the phone from a plan jim sends
 // (ME193/q/<name>/plan: goal, summary, have, need, wiring, code, stl, steps).
-//  * deriveInventory: one row per thing you need: printed parts (from plan.stl, counted
-//    from assembly.js) and bought parts (plan.have / plan.need, bolts named in the steps,
-//    jim itself), with quantities.
+//  * deriveInventory: one row per thing you need: jim (the UNO Q, always first: the brain
+//    that runs the language model), printed parts (from plan.stl, counted from assembly.js)
+//    and bought parts (plan.have / plan.need, bolts named in the steps), with quantities.
+//    Rows carry "Measure before printing" lists (plan.measure, else parts.js unverifiedFor)
+//    and fit: false + why + suggest for a part with no room on the robot; the plan's
+//    unused / unknown names come back beside the rows.
 //  * deriveSteps: short numbered steps, each with the pieces placed so far (assembly.js)
 //    and the newly added ones, for a picture per step.
 //  * PlanStore: the plans seen this session, newest = the current build; a plan with the
 //    same goal replaces the old one and marks what changed ("New", "Resized").
 //  * have/need ticks, kept per plan in localStorage.
 // Pure module, no DOM: tests/test_phone_page.mjs runs it in node.
-import { assemble } from "./assembly.js?v=3";
-import { describe } from "./stl.js?v=3";
+import { assemble, planParts } from "./assembly.js?v=6";
+import { describe } from "./stl.js?v=5";
+import { componentFor, unverifiedFor, DATA_ROOT } from "./parts.js?v=1";
 
 // ── small text helpers ─────────────────────────────────────────────────────
 export const planKey = (plan) => String((plan && plan.goal) || "plan").toLowerCase().replace(/[^a-z0-9]+/g, " ").trim() || "plan";
@@ -84,7 +88,10 @@ export function taughtMatch(name, taught = []) {
 
 // ── inventory ──────────────────────────────────────────────────────────────
 export const PRINTED_NAMES = { chassis_plate: "Chassis plate", tt_motor_mount: "TT motor mount", sg90_mount: "Servo mount",
-                               lego_servo_horn_adapter: "Servo arm (LEGO horn adapter)" };
+                               lego_servo_horn_adapter: "Servo arm (LEGO horn adapter)", unoq_tray: "jim's tray (UNO Q mount)",
+                               deck_post: "Deck post" };
+export const BOARD_NAME = "Arduino UNO Q (jim)";
+export const BOARD_ROLE = "The brain: runs the language model";
 function boltsFrom(plan, items) {
   const text = [...(plan.steps || []), ...(plan.stl || []).map((s) => (s && s.why) || "")].join(" ");
   const m = text.match(/(?:(\d+|two|four|six|eight)\s+)?\b(M\d(?:\.\d)?)(?:\s*(?:x|×)\s*(\d+))?\s+(bolts?|screws?)(\s+and\s+nuts)?/i);
@@ -98,39 +105,122 @@ function boltsFrom(plan, items) {
   return { qty, name: `${m[2].toUpperCase()}${m[3] ? ` × ${m[3]}` : ""} ${kind}${m[5] || /nuts/i.test(text) ? " and nuts" : ""}` };
 }
 
-// -> { key, items: [{ id, kind: "printed"|"bought", name, note, qty, size, why, glyph, params, file, defaultHave, taught }] }
+// What to measure before printing (plan 0.5): the plan's own list ({id, label, what}),
+// or for an older plan without one, parts.js unverifiedFor (same ids, `measure` lists).
+export function measureList(plan) {
+  if (Array.isArray(plan && plan.measure)) {
+    return plan.measure.filter((m) => m && typeof m.id === "string")
+      .map((m) => ({ id: m.id, label: String(m.label || m.id), what: (Array.isArray(m.what) ? m.what : []).map(String) }));
+  }
+  try { return unverifiedFor(plan).map((m) => ({ id: m.id, label: m.label, what: m.measure })); } catch { return []; }
+}
+// the component ids a row depends on (for its chip): bought parts by name, bolts by kind,
+// printed parts by what they're printed against (components.json printed.<name>.for)
+const NO_CHIP = new Set(["jumpers"]);                // nothing to print against a wire's length
+function rowComponents(it, first) {
+  if (it.kind === "printed") {
+    const name = it.id.replace(/^print:/, "");
+    const p = Object.hasOwn(DATA_ROOT.printed, name) ? DATA_ROOT.printed[name] : null;
+    // LEGO pin fit is one test print: say it once, on the first printed part
+    return (p ? p.for : []).filter((id) => id !== "lego_technic" || first);
+  }
+  if (it.glyph === "bolt") return ["m3_bolt_30", "m3_nut"];
+  return it.componentId && !NO_CHIP.has(it.componentId) ? [it.componentId] : [];
+}
+
+// "use a Cytron Maker Drive or a TB6612 breakout (they don't fit as listed: ...)" -> the part,
+// with the long reason kept apart as `why`
+function splitReason(text) {
+  const t = String(text).trim();
+  const k = t.indexOf(" (");
+  if (k > 0 && t.endsWith(")") && t.length - k > 30) return { text: t.slice(0, k), why: t.slice(k + 2, -1) };
+  return { text: t, why: "" };
+}
+
+// the smallest plate in components.json layouts that fits every part of this car, or null
+function biggerPlate(plan) {
+  try {
+    const use = planParts(plan);
+    const fits = Object.values(DATA_ROOT.layouts || {}).filter((l) => l && l.kind === "car" && l.fit !== false && l.motors === "tt"
+      && l.driver === use.driver && l.battery === use.battery && Array.isArray(l.plate));
+    fits.sort((a, b) => a.plate[0] * a.plate[1] - b.plate[0] * b.plate[1]);
+    return fits.length ? fits[0].plate : null;
+  } catch { return null; }
+}
+
+// -> { key, items: [{ id, kind: "printed"|"bought", name, note, qty, size, why, glyph, params, file, defaultHave, taught,
+//                     componentId, brain, verify: [{id, label, what}], fit, misfit, suggest }],
+//      measure: [{id, label, what}], unused: [names], unknown: [names] }
+// jim (the UNO Q) is always the first row: every plan runs on it (plan.board, Stage 1).
 export function deriveInventory(plan, { taught = [] } = {}) {
   const items = [];
-  if (!plan || typeof plan !== "object") return { key: "plan", items };
-  const pieces = assemble(plan);
+  if (!plan || typeof plan !== "object") return { key: "plan", items, measure: [], unused: [], unknown: [] };
+  const detail = {};
+  const pieces = assemble(plan, detail);
+  const layoutWhy = (detail.layout && detail.layout.why) || "";
+  const misfitWhy = (ps) => { const p = ps.find((x) => x.fit === false); return p ? String(p.why || layoutWhy || "") : null; };
+  const bought = new Map();
+  const addBought = (text, have, extra = {}) => {
+    let { text: t, why } = splitReason(text);
+    let note0 = "";
+    if (/^use\s+/i.test(t)) { t = t.replace(/^use\s+/i, ""); note0 = "instead of what you have"; }
+    const it = parseItem(t);
+    const id = `buy:${slug(it.name)}`;
+    if (!it.name || bought.has(id)) return null;
+    let componentId = null;
+    try { componentId = componentFor(it.name) || componentFor(t); } catch { /* unknown name */ }
+    if (componentId === "unoq" && bought.has(`buy:${slug(BOARD_NAME)}`)) return null;   // jim is listed once
+    const tm = taughtMatch(it.name, taught);
+    const row = { id, kind: "bought", name: it.name, note: it.note || note0, qty: it.qty, size: "", why, glyph: glyphFor(it.name),
+                  params: null, file: null, defaultHave: have || !!tm, taught: tm, componentId, ...extra };
+    bought.set(id, row);
+    return row;
+  };
+  // jim first, whatever the plan lists (old plans without plan.board too)
+  addBought(BOARD_NAME, true, { glyph: "board", brain: true, note: BOARD_ROLE, componentId: "unoq" });
   const seen = new Set();
   for (const s of Array.isArray(plan.stl) ? plan.stl : []) {
     if (!s || typeof s.name !== "string" || seen.has(s.name)) continue;
     seen.add(s.name);
     let size = "";
     try { size = describe(s.name, s.params); } catch { /* unknown part: name only */ }
-    const placed = pieces.filter((p) => p.name === s.name).length;
-    const said = Number(((s.why || "").match(/\(print (\d+)\)/) || [])[1]);
-    items.push({ id: `print:${s.name}`, kind: "printed", name: PRINTED_NAMES[s.name] || cap(s.name.replace(/_/g, " ")), note: "", qty: placed || said || 1,
+    const mine = pieces.filter((p) => p.name === s.name);
+    const said = Number(((s.why || "").match(/\(print (\d+)\)|print (\d+):/) || []).slice(1).find(Boolean));
+    items.push({ id: `print:${s.name}`, kind: "printed", name: PRINTED_NAMES[s.name] || cap(s.name.replace(/_/g, " ")), note: "", qty: mine.length || said || 1,
                  size, why: s.why || "", glyph: "printed", params: s.params || {}, file: typeof s.file === "string" ? s.file : null,
-                 defaultHave: false, taught: null });
+                 defaultHave: false, taught: null, componentId: null, misfit: misfitWhy(mine) });
   }
-  const bought = new Map();
-  const addBought = (text, have) => {
-    const it = parseItem(text);
-    const id = `buy:${slug(it.name)}`;
-    if (!it.name || bought.has(id)) return;
-    const t = taughtMatch(it.name, taught);
-    bought.set(id, { id, kind: "bought", name: it.name, note: it.note, qty: it.qty, size: "", why: "", glyph: glyphFor(it.name),
-                     params: null, file: null, defaultHave: have || !!t, taught: t });
-  };
   for (const h of Array.isArray(plan.have) ? plan.have : []) if (typeof h === "string") addBought(h, true);
   for (const n of Array.isArray(plan.need) ? plan.need : []) if (typeof n === "string") addBought(n, false);
   const bolts = boltsFrom(plan, pieces);
-  if (bolts) addBought(`${bolts.qty || ""} ${bolts.name}`.trim(), false);
-  if (pieces.some((p) => /^jim\b/.test(p.label))) addBought("Arduino UNO Q (jim)", true);
-  items.push(...bought.values());
-  return { key: planKey(plan), items };
+  if (bolts) addBought(`${bolts.qty || ""} ${bolts.name}`.trim(), false, { componentId: "m3_bolt_30" });
+  for (const row of bought.values()) row.misfit = row.componentId ? misfitWhy(pieces.filter((p) => p.componentId === row.componentId)) : null;
+  const board = bought.get(`buy:${slug(BOARD_NAME)}`);
+  items.unshift(board);
+  items.push(...[...bought.values()].filter((r) => r !== board));
+  // parts with no room on the robot: why, and what would help
+  // what would help: the planner's own suggestion ("use a Cytron Maker Drive or a TB6612
+  // breakout"), else a bigger plate that fits (components.json layouts), else the table
+  const plate = items.some((i) => i.misfit != null) ? biggerPlate(plan) : null;
+  const use = (Array.isArray(plan.need) ? plan.need : []).map((n) => splitReason(String(n)).text).find((t) => /^use\s+/i.test(t));
+  for (const it of items) {
+    it.fit = it.misfit == null;
+    if (it.fit) { delete it.misfit; continue; }
+    it.suggest = use ? `${cap(use.replace(/[.\s]+$/, ""))} instead.`
+      : plate ? `Ask jim for a ${plate[0]} x ${plate[1]} plate, or keep it on the table beside the robot.`
+      : "Keep it on the table beside the robot.";
+  }
+  // "Measure before printing": each row gets the unverified parts it depends on
+  const measure = measureList(plan);
+  const byId = new Map(measure.map((m) => [m.id, m]));
+  let first = true;
+  for (const it of items) {
+    const ids = rowComponents(it, it.kind === "printed" && first);
+    if (it.kind === "printed") first = false;
+    it.verify = [...new Set(ids)].filter((id) => byId.has(id)).map((id) => byId.get(id));
+  }
+  const names = (k) => (Array.isArray(plan[k]) ? plan[k].filter((x) => typeof x === "string" && x.trim()).map((x) => x.trim()) : []);
+  return { key: planKey(plan), items, measure, unused: names("unused"), unknown: names("unknown") };
 }
 
 // have/need: what you ticked wins; otherwise the plan's (and the camera's) guess
@@ -157,16 +247,26 @@ export function saveHave(storage, key, stored) {
 const RULES = [
   { re: /^chassis plate$/, text: () => "Lay the printed chassis plate flat, holes up." },
   { re: /motor mount$/, text: (n) => (n > 1 ? `Pin the ${n} printed motor mounts onto the plate.` : "Pin the printed motor mount onto the plate.") },
-  { re: /TT motor$/, text: (n) => (n > 1 ? "Bolt a TT motor to each mount with M3 bolts." : "Bolt the TT motor to its mount with M3 bolts.") },
+  { re: /TT motor$/, text: (n) => (n > 1 ? "Bolt a TT motor to each mount with 2 M3 bolts and nuts." : "Bolt the TT motor to its mount with 2 M3 bolts and nuts.") },
   { re: /wheel$/, text: (n) => (n > 1 ? "Push a wheel onto each motor shaft." : "Push the wheel onto the motor shaft.") },
   { re: /^caster$/, text: () => "Fit the caster under the front of the plate." },
-  { re: /battery/, text: () => "Set the battery pack at the back, between the mounts." },
-  { re: /^jim\b/, text: () => "Mount jim, the UNO Q, at the front." },
-  { re: /^servo mount$/, text: () => "Lay the printed servo mount flat." },
+  { re: /battery/i, text: () => "Set the battery pack in its spot between the motor mounts." },
+  { re: /driver|maker drive|l298n|tb6612|drv8833|l293d|mx1508/i, text: () => "Set the motor driver in its spot on the plate." },
+  // jim's deck (cars): posts, the tray on them, jim on the tray. "jim's tray" comes before
+  // /^jim\b/, which would match it too.
+  { re: /deck post$/, text: (n) => `Pin the ${n} printed deck posts into the plate.` },
+  { re: /^jim's tray/, text: (n, c) => (c.deck ? "Pin jim's printed tray onto the deck posts." : "Pin jim's printed tray flat onto the plate.") },
+  { re: /^jim\b/, text: (n, c) => (!c.tray ? "Set jim, the UNO Q, on the table."
+    : c.deck ? "Screw jim, the UNO Q, onto its tray, USB-C toward the back." : "Screw jim onto its tray.") },
+  { re: /servo post$/, text: (n) => `Pin the ${n} printed servo posts into the plate.` },
+  { re: /^servo mount$/, text: (n, c) => (c.servoPosts ? "Pin the printed servo mount onto its posts." : "Lay the printed servo mount flat.") },
   { re: /servo$|^servo shaft$/, text: () => "Drop the servo into the mount's pocket, shaft up." },
   { re: /^servo arm$/, text: () => "Press the printed arm onto the servo's shaft." },
+  { re: /power bank/i, text: () => "Set the power bank in place and plug it into jim's USB-C." },
 ];
-const HANDLED = /^(print|wire|connect|upload|screw|bolt|pin|put|attach|mount)\b/i;
+const OFF_ROBOT = / \(no room on the robot\)$/;
+const the = (label) => { const l = label.replace(OFF_ROBOT, ""); return /^jim\b/.test(l) ? l : `the ${l}`; };
+const HANDLED = /^(print|wire|connect|upload|screw|bolt|pin|put|attach|mount|plug)\b/i;
 
 // -> { items (assembly.js pieces), steps: [{ n, text, kind: "build"|"wire"|"code"|"tip", show: [i], added: [i], alt }] }
 export function deriveSteps(plan) {
@@ -177,15 +277,18 @@ export function deriveSteps(plan) {
   if (items.length) {
     const used = new Set();
     const groups = [];
+    const ctx = { tray: items.some((it) => /^jim's tray/.test(it.label)), deck: items.some((it) => /deck post$/.test(it.label)), servoPosts: items.some((it) => /servo post$/.test(it.label)) };
     for (const r of RULES) {
       const idx = items.map((it, i) => (!used.has(i) && r.re.test(it.label) ? i : -1)).filter((i) => i >= 0);
       if (!idx.length) continue;
       idx.forEach((i) => used.add(i));
       // count real pieces ("left/right wheel" = 2), not the shaft that comes with a servo
       const n = idx.filter((i) => !/shaft$/.test(items[i].label)).length;
-      groups.push({ idx, text: r.text(n) });
+      // a part with no room on the robot (fit: false) goes on the table beside it
+      const off = idx.every((i) => items[i].fit === false);
+      groups.push({ idx, text: off ? `Set ${the(items[idx[0]].label)} beside the robot: no room on this plate.` : r.text(n, ctx) });
     }
-    items.forEach((it, i) => { if (!used.has(i)) groups.push({ idx: [i], text: `${it.printed ? "Add the printed" : "Add the"} ${it.label}.` }); });
+    items.forEach((it, i) => { if (!used.has(i)) groups.push({ idx: [i], text: `${it.printed ? "Add the printed" : "Add the"} ${it.label.replace(OFF_ROBOT, "")}.` }); });
     for (const g of groups) {
       shown.push(...g.idx);
       push({ kind: "build", text: concise(g.text), show: [...shown], added: [...g.idx] });

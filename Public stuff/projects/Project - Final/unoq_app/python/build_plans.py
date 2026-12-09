@@ -6,23 +6,34 @@ parts the user has shown it: what to use, what's missing, a wiring table,
 ready-to-run code, which 3D-printable parts to print, and numbered steps.
 
 No language model writes these (the board's model makes about 2 tokens/s), so
-everything here is templates picked by keyword rules. It's a pure function:
-standard library only, no I/O, deterministic, well under 50 ms.
+everything here is templates picked by keyword rules. Standard library only;
+one JSON read at import (components.json, via components.py). make_plan itself
+is pure: no I/O, deterministic, well under 50 ms.
 
     make_plan(goal, inventory, hardware) -> PLAN dict (see SPEC / main.py)
     summary(plan) -> 1-3 spoken sentences, <= 300 characters
+
+Every plan has jim (the Arduino UNO Q running this code) in "have", a printed tray for it,
+and a row that powers it untethered (decision D1: a USB-C power bank into jim's USB-C; the
+AA pack runs only the motors, because 4 x AA is below VIN's 7.0 V minimum; a 2S LiPo goes to
+VIN when there is no AA pack). Plan keys besides SPEC's: "board" ("unoq"), "measure"
+([{id, label, what}] for parts the student hasn't measured), "unused" (the user's parts the
+plan doesn't use, such as an HC-SR04) and "unknown" (names that match no part kind).
 
 Design preference, cheapest working build first:
   1. LEGO Education motors: they pair with jim over Bluetooth, no wiring, and
      the code is Python against this repo's lelib.py (never SPIKE Prime's hub).
   2. A hobby servo on a UNO Q PWM pin (signal D9, 5V, GND).
-  3. DC motors through a motor driver (L298N, TB6612, DRV8833, L293D) with a
-     battery for motor power and a common ground; code is an Arduino sketch.
+  3. DC motors through a motor driver (Cytron Maker Drive by default; L298N, TB6612,
+     DRV8833, L293D, MX1508) with a battery for motor power and a common ground; code
+     is an Arduino sketch.
 A design that needs fewer missing parts beats a preferred one that needs more.
 """
 
 import math
 import re
+
+import components
 
 STL_BASE = "cad/"
 
@@ -30,27 +41,9 @@ STL_BASE = "cad/"
 
 # (kind, readable name, regex). Order matters: the first match wins, so the
 # specific kinds ("motor driver", "servo motor", "LEGO motor") come before the
-# catch-all "motor".
-KINDS = [
-    ("lego_double", "LEGO Double Motor", r"double[\s-]*motor|lego.*double"),
-    ("lego_motor", "LEGO motor", r"(lego|spike|technic|powered[\s-]*up|education).*motor|single[\s-]*motor|motor.*lego"),
-    ("lego_hub", "LEGO hub", r"lego.*(hub|mindstorms)|spike.*hub|mindstorms"),
-    ("lego_wheel", "LEGO wheels", r"lego.*(wheel|tire|tyre)"),
-    ("lego_sensor", "LEGO sensor", r"lego.*sensor"),
-    ("lego_piece", "LEGO Technic pieces", r"lego|technic|duplo"),
-    ("stepper_driver", "stepper driver", r"a4988|drv8825|uln2003|tmc2\d\d\d|stepper.*driver"),
-    ("motor_driver", "motor driver", r"driver|l298|tb6612|drv8833|l293|h[\s-]?bridge|motor\s*shield|maker[\s-]*drive|mx\s*-?1508"),
-    ("servo", "servo", r"servo|sg[\s-]?90|mg[\s-]?90|mg[\s-]?996"),
-    ("stepper", "stepper motor", r"stepper|nema|28byj"),
-    ("dc_motor", "DC motor", r"\bdc\b|\btt\b|gear\s*motor|gearmotor|\bn20\b|hobby\s*motor|\bmotors?\b"),
-    ("lipo", "LiPo battery", r"lipo|li[\s-]po|18650|lithium|li[\s-]ion"),
-    ("battery", "battery pack", r"batter|\baa\b|\b9\s*v\b"),
-    ("breadboard", "breadboard", r"breadboard"),
-    ("jumpers", "jumper wires", r"jumper|dupont|wires?\b"),
-    ("imu", "IMU board", r"\bimu\b|mpu|6050|gyro|accelerometer|bno0?55|lsm6|icm[\s-]?20"),
-    ("wheel", "wheels", r"wheel|tire|tyre"),
-    ("caster", "caster", r"caster|castor|ball\s*(wheel|transfer)|skid"),
-]
+# catch-all "motor". The rows live in components.json "kinds" (shared with the
+# phone page); this is the same list of tuples as before.
+KINDS = components.kinds()
 
 NUMBER_WORDS = {"a": 1, "an": 1, "one": 1, "two": 2, "pair": 2, "three": 3, "four": 4, "five": 5, "six": 6}
 
@@ -86,12 +79,17 @@ class Inventory:
         self.count, self.names = {}, {}
         self.all_names = {}          # kind -> every name the user has for it (driver_model looks at all of them)
         self.connected = set()
+        self.listed = []             # (name, kind) for every recognised name, in order
+        self.unknown = []            # names that match no kind ("flux capacitor")
         for raw in inventory or []:
             if not isinstance(raw, str) or not raw.strip():
                 continue
             kind = part_kind(raw)
             if kind is None:
+                if raw.strip() not in self.unknown:
+                    self.unknown.append(raw.strip())
                 continue
+            self.listed.append((raw.strip(), kind))
             self.count[kind] = self.count.get(kind, 0) + _count(raw)
             self.names.setdefault(kind, raw.strip())
             self.all_names.setdefault(kind, []).append(raw.strip())
@@ -122,14 +120,14 @@ class Inventory:
     def driver_model(self):
         """The first driver model jim knows the wiring for, over EVERY driver the user has: live
         session (Dec 8) had "H bridge dc motor" and "PMSTK maker Drive motor driver" and got
-        L298N wiring. L298N when none is a known model."""
+        L298N wiring. The Maker Drive (decision D4) when none is a known model."""
         # newest first: merge_inventory puts what the user SAID after the camera's parts, and
         # the most recently said last, so "I have a TB6612" beats a taught Maker Drive
         for text in reversed([n.lower() for n in self.all_names.get("motor_driver", [])]):
             for pattern, model in DRIVER_MODELS:
                 if re.search(pattern, text):
                     return model
-        return "L298N"
+        return DEFAULT_DRIVER
 
     def driver_name(self):
         """The user's name for the driver whose wiring the plan uses."""
@@ -339,6 +337,11 @@ def _servo_code(p):
 
 DRIVER_MODELS = [(r"maker[\s-]*drive", "Maker Drive"), (r"mx\s*-?1508", "MX1508"), (r"tb6612", "TB6612"), (r"drv8833", "DRV8833"),
                  (r"l293", "L293D"), (r"l298", "L298N")]
+# Decision D4: the driver a plan uses when the user has none, or one jim can't name.
+DEFAULT_DRIVER = "Maker Drive"
+# the components.json id for each driver model the wiring knows (layout lookups, measure lists)
+DRIVER_COMPONENT = {"Maker Drive": "maker_drive", "L298N": "l298n", "TB6612": "tb6612_sparkfun",
+                    "DRV8833": "drv8833_pololu", "L293D": "l293d", "MX1508": "mx1508"}
 # Drivers with two inputs per motor and no enable pin: PWM on one input, the other LOW.
 TWO_INPUT = ("DRV8833", "Maker Drive", "MX1508")
 
@@ -367,6 +370,7 @@ DC_SKETCH = '''// {title}: {n} DC motor(s) through a {driver} on the Arduino UNO
 // Note: uploading this replaces jim's own sketch; re-upload jim's afterwards.
 {pins}
 const int SPEED = {speed};              // -100..100
+const int MAX_DUTY = {max_duty};           // {duty_note}
 const unsigned long RUN_MS = {ms};
 
 {motor_fn}
@@ -386,7 +390,7 @@ void loop() {{}}
 
 EN_IN_FN = '''// speed -100..100: direction pins pick the way, PWM on the enable pin sets the speed
 void motor(int en, int a, int b, int speed) {
-  speed = constrain(speed, -100, 100);
+  speed = constrain(speed, -MAX_DUTY, MAX_DUTY);
   digitalWrite(a, speed > 0 ? HIGH : LOW);
   digitalWrite(b, speed < 0 ? HIGH : LOW);
   analogWrite(en, abs(speed) * 255 / 100);
@@ -394,13 +398,13 @@ void motor(int en, int a, int b, int speed) {
 
 TWO_PWM_FN = '''// speed -100..100: PWM on one input, the other held low
 void motor(int in1, int in2, int speed) {
-  speed = constrain(speed, -100, 100);
+  speed = constrain(speed, -MAX_DUTY, MAX_DUTY);
   analogWrite(in1, speed > 0 ? speed * 255 / 100 : 0);
   analogWrite(in2, speed < 0 ? -speed * 255 / 100 : 0);
 }'''
 
 
-def _dc_code(p, driver, n_motors):
+def _dc_code(p, driver, n_motors, max_duty=100):
     pins = DRIVER_PINS[driver]
     t = p["type"]
     lines, pin_names = [], []
@@ -431,8 +435,20 @@ def _dc_code(p, driver, n_motors):
                   "    left(SPEED);\n    right(-SPEED);\n    delay(600);            // tune for 90 degrees\n  }")
     return DC_SKETCH.format(title=_phrase(p).capitalize(), n=n_motors, driver=driver, pins="\n".join(lines),
                             speed=60 * p["sign"], ms=int(p["seconds"] * 1000), motor_fn=fn,
-                            left_call=lc, right_call=rc,
+                            left_call=lc, right_call=rc, max_duty=max_duty,
+                            duty_note="100 = full battery voltage" if max_duty >= 100 else
+                            f"caps the motors near 6 V: TT motors are 3-6 V, the pack gives more",
                             pin_list=", ".join(pin_names[0] + pin_names[1]), action=action)
+
+
+TT_MAX_V = 6.0      # TT gear motors are rated about 3-6 V [Verify] (components.json tt_motor has no power entry)
+
+
+def _max_duty(cells, top):
+    """PWM cap (percent) that keeps a TT motor near 6 V: a LiPo at full charge (2S 8.4 V -> 71,
+    3S 12.6 V -> 47), an alkaline pack at its nominal volts (4 x AA 6 V -> 100, 12 V -> 50)."""
+    volts = top if cells else top * 1.5 / 1.6
+    return max(10, min(100, int(TT_MAX_V / volts * 100 + 1e-6))) if volts else 100
 
 
 IMU_SKETCH = '''// Read yaw and tilt from an MPU-6050 (I2C address 0x68), print them over Serial.
@@ -485,21 +501,29 @@ void loop() {
 
 # Printable parts are sized per plan: each stl entry carries "params" and the phone
 # page (remote/site/stl.js) makes the STL from them; "file" is the standard size.
-# These bounds are a copy of stl.js's LIMITS (tests/test_build_plans.py checks they
-# match); tests/test_stl.mjs proves every value in them makes a closed part.
-_HOLE_D = {"type": "float", "min": 4.6, "max": 5.2, "step": 0.1, "def": 4.8}
-PART_LIMITS = {
-    "chassis_plate": {"nx": {"type": "int", "min": 4, "max": 14, "def": 12},
-                      "ny": {"type": "int", "min": 3, "max": 10, "def": 8}, "hole_d": _HOLE_D},
-    "sg90_mount": {"servo": {"type": "enum", "values": ["sg90", "mg90s", "mg996r"], "def": "sg90"}, "hole_d": _HOLE_D},
-    "tt_motor_mount": {"slot_dy": {"type": "float", "min": 7.0, "max": 9.5, "step": 0.25, "def": 8.75}, "hole_d": _HOLE_D},
-    "lego_servo_horn_adapter": {"arm_pitches": {"type": "int", "min": 2, "max": 6, "def": 2}, "hole_d": _HOLE_D},
-}
+# These bounds come from components.json "printed" (stl.js reads the same file);
+# tests/test_stl.mjs proves every value in them makes a closed part.
+PART_LIMITS = components.part_limits()
+DEFAULTS = components.load().get("defaults", {})
+# smallest car plate: two motors, driver, battery, power bank and jim's tray on its deck posts
+# (defaults.min_car_plate, 14 x 10 since the Dec 9 re-decision)
+MIN_PLATE = tuple(DEFAULTS["min_car_plate"])
+# smallest servo / IMU base: jim's tray footprint in 8 mm pitches (72 x 56 mm -> 9 x 7)
+_TRAY_MM = (components.load()["printed"].get("unoq_tray", {}).get("fit") or {}).get("size") or [72, 56]
+TRAY_PLATE = (int(math.ceil(_TRAY_MM[0] / 8.0)), int(math.ceil(_TRAY_MM[1] / 8.0)))
+# Params a plan names before stl.js has a limit for them (Stage 2 adds the geometry): kept
+# as given when valid, dropped otherwise. Once "printed" lists the key, the limit wins.
+PASSTHROUGH = {"lego_servo_horn_adapter": {"horn": ("sg90", "mg90s", "mg996r")}}
 
 
 def _clamp(name, params):
     """Every key present, in range and on its step (same rules as stl.js clampParams)."""
     out = {}
+    if name not in PART_LIMITS:          # a part components.json doesn't list yet: as given
+        return dict(params or {})
+    for k, values in PASSTHROUGH.get(name, {}).items():
+        if k not in PART_LIMITS[name] and (params or {}).get(k) in values:
+            out[k] = params[k]
     for k, lim in PART_LIMITS[name].items():
         v = (params or {}).get(k)
         if lim["type"] == "enum":
@@ -514,7 +538,7 @@ def _clamp(name, params):
 
 
 def _defaults(name):
-    return {k: lim["def"] for k, lim in PART_LIMITS[name].items()}
+    return {k: lim["def"] for k, lim in PART_LIMITS.get(name, {}).items()}
 
 
 def _stl(name, why, **params):
@@ -576,14 +600,188 @@ def _servo_model(inv):
     return "sg90"
 
 
-def _sized(plan):
-    """True if any part in the plan isn't the standard size."""
-    return any(s.get("params") != _defaults(s["name"]) for s in plan.get("stl", []))
+def _sized(plan, sized_plate=False):
+    """True if any part in the plan isn't the standard size. The plate's standard size is the
+    plan's own layout (components.json "layouts"), so only a plate size the user asked for counts;
+    deck post heights come from the layout too."""
+    for s in plan.get("stl", []):
+        std = _defaults(s["name"]) if s["name"] in PART_LIMITS else s.get("params")
+        got = s.get("params") or {}
+        if s["name"] in ("chassis_plate", "deck_post"):
+            if (sized_plate and s["name"] == "chassis_plate") or got.get("hole_d") != std.get("hole_d"):
+                return True
+        elif got != std:
+            return True
+    return False
+
+
+# ── jim (the UNO Q) and its power ────────────────────────────────────────────
+
+BOARD = "Arduino UNO Q (jim)"
+_BANK = components.component("power_bank_5v3a")
+# the biggest bank that rides on the default car (tools/layout_table.mjs); jim asks for 5 V at up
+# to out[1] A, and many small banks give 1.5 A [Verify] with the bank you own
+POWER_BANK_NEED = ("a small USB-C power bank for jim, no bigger than {x:g} x {y:g} x {z:g} mm "
+                   "(5 V / {a:g} A recommended, the UNO Q datasheet's rating; a smaller bank may brown out)"
+                   .format(a=_BANK["power"]["out"][1], x=_BANK["max_envelope"][0], y=_BANK["max_envelope"][1],
+                           z=_BANK["max_envelope"][2]))
+# A LiPo name that says 2 cells or more ("2S LiPo", "7.4 V pack"): only those are over VIN's
+# 7.0 V minimum. A bare "18650" or "LiPo battery" may be one 3.7 V cell, so it never goes to VIN.
+_MULTI_CELL = re.compile(r"\b[2-6]\s*s\b|\b(?:7\.4|11\.1|14\.8|22\.2)\s*v|\b[2-6]\s*cells?\b")
+_VIN_MIN = components.component("unoq")["power"]["vin"][0]          # 7.0 V (datasheet p.10)
+# drivers whose on-board 5 V output someone might try to feed to jim: (pin label, what it gives)
+DRIVER_5V_OUT = {"L298N": ("5V output", "its regulator gives about 0.5 A"),
+                 "Maker Drive": ("5VO", "a 5 V, 200 mA output")}
+
+
+def _board(inv):
+    """jim's have-entry: always there, because jim is the board running this planner."""
+    return BOARD
+
+
+_VIN_MAX = components.component("unoq")["power"]["vin"][1]          # 24 V
+CELL_FULL, CELL_NOMINAL = 4.2, 3.7
+
+
+def _lipo_cells(name):
+    """Cells in series a LiPo / Li-ion name says ("2S", "7.4 V", "3 cell"), 1 for a bare 18650
+    or "1S", None when it doesn't say."""
+    volts = components.stated_volts(name)
+    return max(1, int(round(volts / CELL_NOMINAL))) if volts is not None else None
+
+
+def _lipo_for_vin(inv):
+    """The user's multi-cell LiPo name when there is no AA pack (decision D1 option B), else None.
+    Only packs whose full charge stays inside VIN's 7-24 V range: 2S to 5S."""
+    if inv.n("battery") or not inv.n("lipo"):
+        return None
+    return next((n for n in inv.all_names.get("lipo", []) if _MULTI_CELL.search(n.lower())
+                 and 2 <= (_lipo_cells(n) or 0) and (_lipo_cells(n) or 0) * CELL_FULL <= _VIN_MAX), None)
+
+
+def _motor_pack(inv):
+    """The pack that runs the motors -> (name or None, cells or None, highest volts, component id or None).
+    An AA pack wins over a LiPo; with neither the plan asks for a 4 x AA holder."""
+    if inv.n("battery"):
+        name = inv.name("battery")
+        aa = re.search(r"\b(\d+)\s*x?\s*aa\b", name.lower())
+        volts = components.stated_volts(name)
+        # alkaline cells start near 1.6 V: a "9V" battery is about 9.6 V fresh [Verify]
+        top = 1.6 * int(aa.group(1)) if aa else (round(volts * 1.6 / 1.5, 1) if volts else 6.4)
+        return name, None, top, components.component_for(name)
+    if inv.n("lipo"):
+        name = inv.name("lipo")
+        cells = _lipo_cells(name) or 2          # "LiPo battery": taken as the common 2S pack
+        return name, cells, round(cells * CELL_FULL, 1), components.component_for(name)
+    return None, None, 6.4, components.kind_component("battery")
+
+
+def _driver_volts(driver):
+    """(min, max) motor supply volts for a driver model, or None if components.json doesn't say."""
+    cid = DRIVER_COMPONENT.get(driver)
+    v = ((components.load()["components"].get(cid) or {}).get("power") or {}).get("motor_v")
+    return tuple(v) if v else None
+
+
+def _pick_driver(top):
+    """The default driver for a motor pack that can reach `top` volts: the Maker Drive (D4) when the
+    pack fits its range, else the TB6612, else the L298N."""
+    for model in (DEFAULT_DRIVER, "TB6612", "L298N"):
+        rng = _driver_volts(model)
+        if rng and top <= rng[1]:
+            return model
+    return "L298N"
+
+
+def _power(inv, driver=None, mobile=True):
+    """How jim gets its own power, per decision D1 -> (have, need, wiring rows, steps).
+    mobile: the build drives around, so a cable to a computer won't do."""
+    have, need, rows, steps = [], [], [], []
+    usb = {"from": "power bank USB-C (5 V, 3 A)", "to": "UNO Q USB-C",
+           "note": "jim's own power: 5 V / 3 A per the UNO Q datasheet"}
+    lipo = _lipo_for_vin(inv)
+    if inv.n("power_bank"):
+        have.append(inv.name("power_bank"))
+        rows.append(usb)
+        steps.append("Plug the power bank into jim's USB-C.")
+    elif lipo:
+        have.append(lipo)
+        cells = _lipo_cells(lipo)
+        if cells == 2:
+            note = (f"{_VIN_MIN:.1f}-{_VIN_MAX:g} V input; a 2S LiPo below {_VIN_MIN:.1f} V resets jim, "
+                    "so recharge at 3.5 V a cell")
+        else:
+            note = (f"{_VIN_MIN:.1f}-{_VIN_MAX:g} V input; a {cells}S LiPo ({cells * 3:g}-{cells * CELL_FULL:g} V) "
+                    "stays inside it, so jim runs until the pack is empty")
+        rows.append({"from": "battery +", "to": "UNO Q VIN", "note": note})
+        if driver is None:      # a DC plan already joins the battery minus to jim's GND
+            rows.append({"from": "battery -", "to": "UNO Q GND", "note": "the LiPo's minus"})
+        steps.append("Wire the LiPo's plus to jim's VIN and its minus to GND (never to jim's 5V pin).")
+    elif mobile:
+        need.append(POWER_BANK_NEED)
+        rows.append(usb)
+        steps.append("Plug the power bank into jim's USB-C (the battery pack runs only the motors).")
+    else:
+        rows.append({"from": "power bank USB-C (5 V, 3 A) or your computer", "to": "UNO Q USB-C",
+                     "note": "jim's own power: 5 V / 3 A per the UNO Q datasheet; on the desk a computer's USB works too"})
+    if driver in DRIVER_5V_OUT:
+        pin, what = DRIVER_5V_OUT[driver]
+        rows.append({"from": f"{driver} {pin}", "to": "nothing",
+                     "note": f"{what}, too weak for jim (it needs up to 3 A): never wire it to jim's 5V"})
+    return have, need, rows, steps
+
+
+def _layout(keys):
+    """The first layouts entry among keys (components.json, written by tools/layout_table.mjs), or {}."""
+    for key in keys:
+        lay = components.layout(key)
+        if lay and lay.get("plate"):
+            return lay
+    return {}
+
+
+def _base_plate(goal, p, keys, why, full=None, **fit):
+    """The chassis plate for a plan: the user's size if said, else the layout's. A car's plate is
+    never below the smallest one that carries everything (defaults.min_car_plate); a servo or IMU
+    base never below jim's tray (TRAY_PLATE), so the tray always has a plate to pin onto.
+    full: what the plate carries, for the "too small" note (default by layout)."""
+    asked = _plate_p(goal, p)
+    kind = "car" if keys[-1].startswith("car") else "base"
+    lo = _plate_floor(kind)
+    nx, ny = asked or tuple(_layout(keys).get("plate") or lo)
+    plate = _stl("chassis_plate", "", nx=max(nx, lo[0]), ny=max(ny, lo[1]), **fit)
+    got = (plate["params"]["nx"], plate["params"]["ny"])
+    plate["why"] = why.format(nx=got[0], ny=got[1])
+    if asked and (asked[0] < lo[0] or asked[1] < lo[1]):
+        plate["why"] += f" ({asked[0]} x {asked[1]} is too small for {full or _PLATE_FULL.get(keys[-1], 'jim and its tray')})"
+    return plate
+
+
+_PLATE_FULL = {"car_tt": "two motors, the driver, the battery, the power bank and jim",
+               "car_lego": "the motors, the power bank and jim's tray on its posts"}
+
+
+def _tray_parts(fit, posts, pitches=None):
+    """jim's printed tray, and 4 deck posts (pitches tall, from the layout) that hold it above a car's plate."""
+    out = [_stl("unoq_tray", "jim's tray: the UNO Q screws onto its 4 posts, USB-C edge open",
+                fastener=DEFAULTS.get("fastener", "tap"), **fit)]
+    if posts:
+        out.append(_stl("deck_post", "print 4: they hold jim's tray above the plate (the top deck)",
+                        pitches=pitches or DEFAULTS.get("deck_posts_pitches", 4), **fit))
+    return out
+
+
+def _misfit(lay, need):
+    """A layout the packer marked fit: false -> say so in need, with its reason and fix."""
+    if lay.get("fit") is False:
+        need.append(f"{lay.get('suggest') or 'different parts'} (they don't fit as listed: {lay.get('why', '')})")
 
 
 def _plan(goal, p, have, need, wiring, code, stl, steps, core=(0, 0)):
     """core = (main parts the user has, main parts missing): motors, servo, driver, battery, IMU.
-    make_plan uses it to pick a design and removes it before returning."""
+    make_plan uses it to pick a design and removes it before returning. jim goes last in
+    "have" (so spoken lists start with the user's own parts)."""
+    have = [h for i, h in enumerate(have) if h not in have[:i] and h != BOARD] + [BOARD]
     return {"goal": goal, "summary": "", "have": have, "need": need, "wiring": wiring,
             "code": code, "stl": stl, "steps": steps[:8], "_core": core}
 
@@ -615,6 +813,7 @@ def design_lego(goal, p, inv):
     if t == "imu" and device != "Double Motor":
         return None
     core = (len(have), len(need))
+    fit = _fit_p(goal, p)
     if drive:
         if inv.n("lego_wheel"):
             have.append(inv.name("lego_wheel"))
@@ -624,20 +823,28 @@ def design_lego(goal, p, inv):
             need.append("2 LEGO wheels")
         if inv.n("lego_piece"):
             have.append(inv.name("lego_piece"))
-        nx, ny = _plate_p(goal, p) or (12, 8)
-        stl.append(_stl("chassis_plate", "base with LEGO Technic holes: pin the motor and a skid on",
-                        nx=nx, ny=ny, **_fit_p(goal, p)))
+        stl.append(_base_plate(goal, p, ["car_lego"],
+                               "base with LEGO Technic holes ({nx} x {ny}): pin the motor and a skid on, jim's tray on top", **fit))
+    stl += _tray_parts(fit, posts=drive, pitches=_layout(["car_lego"]).get("deck_pitches"))
     if t in ("servo", "wave") and inv.n("lego_piece"):
         have.append(inv.name("lego_piece"))
+    p_have, p_need, p_rows, p_steps = _power(inv, mobile=drive)
+    have += p_have
+    need += p_need
     filename = re.sub(r"\W+", "_", _phrase(p)).strip("_") + ".py"
     wiring = [{"from": f"LEGO {device}", "to": "jim / your computer (Bluetooth)",
-               "note": "no wires: switch it on and it pairs over Bluetooth"}]
+               "note": "no wires: switch it on and it pairs over Bluetooth"}] + p_rows
     card = "the number on its Connection Card" if device != "two Single Motors" else "each motor's Connection Card number"
     steps = [f"Switch on the LEGO {device} (press its button until the light blinks)."]
     if drive:
         steps.append("Pin the motor(s) and wheels to the printed chassis plate or LEGO beams.")
+        steps.append("Pin the 4 deck posts into the plate, screw jim onto its tray (USB-C toward the back) "
+                     "and pin the tray onto the posts.")
+    else:
+        steps.append("Screw jim onto its printed tray.")
     if t in ("servo", "wave"):
         steps.append("Fix a LEGO beam to the motor's output as the pointer arm.")
+    steps += p_steps
     steps += [f"Put {card} into the script (or leave None to use the first one found).",
               f"Copy lelib.py next to {filename} and run: python {filename}"]
     if t == "imu":
@@ -674,18 +881,48 @@ def design_servo(goal, p, inv):
         wiring[1] = {"from": "servo power (red)", "to": "a separate 5-6 V supply (4 x AA or a 2 A adapter)",
                      "note": "an MG996R draws up to 2.5 A: never power it from jim's 5V pin"}
         wiring[0]["note"] = "PWM pin; 3.3 V signal works for most MG996Rs"
-    stl = [_stl("sg90_mount", f"holds your {label} servo and pins onto LEGO Technic or the chassis plate"
+        # its own supply: a 4 x AA holder the user has (4.8-6.4 V, inside the MG996R's range), else a need
+        holder = next((n for n in inv.all_names.get("battery", []) if components.component_for(n) == "aa4_keystone_2477"), None)
+        if holder:
+            have.append(holder)
+        else:
+            need.append("a separate 5-6 V supply for the MG996R (a 4 x AA holder or a 2 A adapter)")
+    horn = {"horn": "mg996r"} if model == "mg996r" else {}      # Stage 2 sizes the horn socket from it
+    keys = [f"servo_{model}", "servo"]
+    lay = _layout(keys)
+    # small servos: the mount stands on 2-pitch deck posts so the servo body clears the plate;
+    # an MG996R's mount is too long for the plate (layouts.servo_mg996r fit: false), so it stands on the table
+    posts = model != "mg996r" and lay.get("fit") is not False
+    # the packer found no spot for this mount on the plate: say so (summary and the mount's text)
+    p["_servo_misfit"] = None if posts else (lay.get("suggest") or f"stand the {label} on the table in front of the plate")
+    stl = [_base_plate(goal, p, keys, "the base, {nx} x {ny} holes: jim's tray pins onto it"
+                       + (", the servo mount stands on 4 deck posts in front" if posts else ", the servo stands in front of it"), **fit),
+           _stl("sg90_mount", (f"holds your {label} servo upright on the table in front of the plate (its mount has no spot on the plate)"
+                                if not posts else f"holds your {label} servo and pins onto LEGO Technic or the chassis plate")
                 + ("; MG996R sizes vary, so measure yours first; its tabs bolt on with four M3 bolts and nuts (3.4 mm holes)" if model == "mg996r" else ""),
                 servo=model, **fit),
            _stl("lego_servo_horn_adapter",
                 f"{'an' if str(length).startswith('8') else 'a'} {length} mm arm for the servo horn, "
                 "LEGO axle and pin holes" if arm > 2
-                else "turns the servo horn into a LEGO axle / beam connection", arm_pitches=arm, **fit)]
-    steps = ["Print the servo mount and the horn adapter (optional, but it keeps the servo steady).",
+                else "turns the servo horn into a LEGO axle / beam connection", arm_pitches=arm, **dict(fit, **horn))]
+    stl += _tray_parts(fit, posts=False)
+    if posts:
+        stl.append(_stl("deck_post", "print 4: they lift the servo mount so the servo body clears the plate",
+                        pitches=lay.get("deck_pitches") or 2, **fit))
+    p_have, p_need, p_rows, p_steps = _power(inv, mobile=False)
+    have += p_have
+    need += p_need
+    wiring += p_rows
+    steps = ["Print the base plate, the servo mount, the horn adapter, jim's tray and 4 deck posts." if posts
+             else "Print the base plate, the servo mount, the horn adapter and jim's tray.",
              "Screw the servo into the mount and the horn onto the adapter.",
+             "Screw jim onto its tray and pin the tray onto the plate.",
+             "Pin the 4 deck posts into the plate and pin the servo mount on top." if posts
+             else "Stand the MG996R on the table in front of the plate.",
              "Wire signal to D9, red to a separate 5-6 V supply, brown to GND (join the supply's minus to GND too)."
-             if model == "mg996r" else "Wire signal to D9, red to 5V, brown to GND.",
-             "Upload the sketch with Arduino App Lab or the Arduino IDE."]
+             if model == "mg996r" else "Wire signal to D9, red to 5V, brown to GND."]
+    steps += p_steps
+    steps.append("Upload the sketch with Arduino App Lab or the Arduino IDE.")
     if p["type"] == "motor":
         steps.append("A servo only turns 0-180 degrees; for a motor that keeps spinning use a DC or LEGO motor.")
     name = "servo_sweep" if p["type"] == "motor" else re.sub(r"\W+", "_", _phrase(p)).strip("_")
@@ -704,19 +941,28 @@ def design_dc(goal, p, inv):
         need.append(f"{n_motors - inv.n('dc_motor')} more DC gear motor (TT motor)")
     else:
         need.append("2 DC gear motors (TT motors)" if n_motors == 2 else "a DC gear motor (TT motor)")
+    pack, cells, top, battery = _motor_pack(inv)
+    named = any(re.search(pat, n.lower()) for n in inv.all_names.get("motor_driver", []) for pat, _ in DRIVER_MODELS)
     if inv.n("motor_driver"):
-        driver = inv.driver_model()
+        # a driver jim can't name ("H bridge board") gets the default that suits the pack
+        driver = inv.driver_model() if named else _pick_driver(top)
         have.append(inv.driver_name())
     else:
-        driver = "L298N"
-        need.append("a motor driver (L298N or TB6612)")
-    if inv.n("battery"):
-        have.append(inv.name("battery"))
-    elif inv.n("lipo"):
-        have.append(inv.name("lipo"))
+        driver = _pick_driver(top)
+        need.append("a motor driver (Cytron Maker Drive or TB6612)" if driver == DEFAULT_DRIVER
+                    else f"a {driver} motor driver (rated to {_driver_volts(driver)[1]:g} V: your {pack} "
+                         f"reaches {top:g} V, too much for the default driver)")
+    if pack:
+        have.append(pack)
     else:
         need.append("a battery pack for the motors (4 x AA holder or a 2S LiPo)")
     core = (len(have), len(need))
+    p["_driver"] = driver                           # the summary names the driver the wiring uses
+    rng = _driver_volts(driver)
+    over =bool(pack and rng and top > rng[1])      # only a driver the user named can end up here
+    if over:
+        need.append(f"a 2S pack or a buck converter for the {driver} (your {pack} reaches {top:g} V full, "
+                    f"over the {driver}'s {rng[1]:g} V)")
     if inv.n("jumpers"):
         have.append(inv.name("jumpers"))
     else:
@@ -755,12 +1001,17 @@ def design_dc(goal, p, inv):
              "DRV8833": ("VM", "2.7-10.8 V; tie nSLEEP/EEP to 3.3V if your board has it"),
              "Maker Drive": ("VB+", "2.5-9.5 V only (4 x AA is fine, a 12 V supply is too much); 1 A per motor"),
              "MX1508": ("motor power +", "check your module's voltage range before connecting")}[driver]
-    wiring.append({"from": "battery +", "to": f"{driver} {power[0]}", "note": power[1]})
+    note = power[1]
+    if over:
+        note = (f"NOT with your {pack}: {top:g} V full is over the {driver}'s {rng[1]:g} V; "
+                "use a 2S pack or a buck converter set to 9 V or less")
+    elif driver == "L298N" and top <= CELL_FULL:
+        note = (f"{note}; a 1-cell pack (about 3.7 V) minus the L298N's ~2 V drop barely runs the motors: "
+                "use a Maker Drive or TB6612, or a 2S pack")
+    wiring.append({"from": "battery +", "to": f"{driver} {power[0]}", "note": note})
     ground = "VB-" if driver == "Maker Drive" else "GND"
     wiring.append({"from": "battery -", "to": f"{driver} {ground} and UNO Q GND", "note": "common ground, or nothing moves"})
     if driver == "Maker Drive":
-        wiring.append({"from": "Maker Drive 5VO", "to": "nothing",
-                       "note": "it's a 5 V, 200 mA output: never wire it to jim's 5V while jim is on USB"})
         wiring.append({"from": "Maker Drive pin labels", "to": "check your board",
                        "note": "pins are from Cytron's Maker Drive datasheet; if your board's labels differ, follow the board"})
     if driver == "MX1508":
@@ -768,6 +1019,10 @@ def design_dc(goal, p, inv):
                        "note": "MX1508 modules label their pins differently: two inputs per motor, PWM one and hold the other low"})
     if driver == "TB6612":
         wiring.append({"from": "TB6612 VCC, STBY", "to": "UNO Q 3.3V", "note": "logic supply and enable"})
+    p_have, p_need, p_rows, p_steps = _power(inv, driver, mobile=n_motors == 2)
+    have += p_have
+    need += p_need
+    wiring += p_rows
     pwm_pins = _join(sorted({w["to"].replace("UNO Q ", "") for w in wiring if w["note"].startswith("PWM")},
                             key=lambda d: int(d[1:])))
     fit = _fit_p(goal, p)
@@ -777,19 +1032,39 @@ def design_dc(goal, p, inv):
         (f", bolt holes {2 * mount['params']['slot_dy']:g} mm apart" if apart else "")   # the clamped spacing
     stl = [mount]
     if n_motors == 2:
-        # room for two motors, the driver and the battery beside jim; a LiPo is smaller than 4 x AA
-        nx, ny = _plate_p(goal, p) or (14, 8 if inv.n("lipo") and not inv.n("battery") and driver != "L298N" else 10)
-        plate = _stl("chassis_plate", "", nx=nx, ny=ny, **fit)
-        plate["why"] = (f"the robot's base, {plate['params']['nx']} x {plate['params']['ny']} holes: motor mounts, "
-                        f"the {driver}, the battery and jim sit on it")
-        stl.insert(0, plate)
-    steps = [f"Print {'the chassis plate and ' if n_motors == 2 else ''}{n_motors} TT motor mount{'s' * (n_motors > 1)}; bolt the motor{'s' * (n_motors > 1)} on with M3 x 30 bolts and nuts.",
-             f"Wire the {driver} to jim as in the table ({pwm_pins} must be PWM pins).",
-             "Connect the battery to the driver, then join the battery minus to jim's GND.",
-             "Upload the sketch with Arduino App Lab or the Arduino IDE.",
-             "Lift the wheels off the table for the first run; swap a motor's wires if it turns backwards."]
+        # room for two motors, the driver and the battery on the bottom deck, jim on the top deck
+        dcid = DRIVER_COMPONENT.get(driver, DEFAULTS["driver"])
+        keys = [f"car_tt_{dcid}_{battery}", f"car_tt_{dcid}", "car_tt"]
+        lay = _layout(keys)
+        _misfit(lay, need)                      # the packer found no room (L298N + 4 x AA): say so
+        p["_misfit"] = lay.get("suggest") if lay.get("fit") is False else None
+        # with a LiPo on VIN there is no power bank to carry (decision D1 option B)
+        bank = bool(inv.n("power_bank")) or not _lipo_for_vin(inv)
+        carried = f"the {driver}, the battery and the power bank" if bank else f"the {driver} and the battery"
+        stl.insert(0, _base_plate(goal, p, keys, "the robot's base, {nx} x {ny} holes: motor mounts, " + carried
+                                  + " sit on it, jim's tray on 4 deck posts above",
+                                  full="two motors, the driver, the battery" + (", the power bank" if bank else "") + " and jim",
+                                  **fit))
+    else:
+        lay = {}
+    stl += _tray_parts(fit, posts=n_motors == 2, pitches=lay.get("deck_pitches"))
+    if n_motors == 2:
+        steps = ["Print the chassis plate, 2 TT motor mounts, jim's tray and 4 deck posts.",
+                 "Bolt the motors to their mounts with 4 M3 x 30 bolts and nuts (2 per motor).",
+                 "Pin the 4 deck posts into the plate, screw jim onto its tray (USB-C toward the back) "
+                 "and pin the tray onto the posts."]
+    else:
+        steps = ["Print the TT motor mount and jim's tray.",
+                 "Bolt the motor to its mount with 2 M3 x 30 bolts and nuts.",
+                 "Screw jim onto its tray."]
+    steps += [f"Wire the {driver} to jim as in the table ({pwm_pins} must be PWM pins).",
+              "Connect the battery to the driver, then join the battery minus to jim's GND."]
+    steps += p_steps
+    steps += ["Upload the sketch with Arduino App Lab or the Arduino IDE.",
+              "Lift the wheels off the table for the first run; swap a motor's wires if it turns backwards."
+              if n_motors == 2 else "Hold the motor still for the first run; swap its wires if it turns backwards."]
     code = {"filename": re.sub(r"\W+", "_", _phrase(p)).strip("_") + ".ino", "language": "arduino",
-            "text": _dc_code(p, driver, n_motors)}
+            "text": _dc_code(p, driver, n_motors, _max_duty(cells, top))}
     return _plan(goal, p, have, need, wiring, code, stl, steps, core)
 
 
@@ -808,26 +1083,55 @@ def design_imu(goal, p, inv):
               {"from": "MPU-6050 GND", "to": "UNO Q GND", "note": ""},
               {"from": "MPU-6050 SDA", "to": "UNO Q SDA", "note": "I2C data"},
               {"from": "MPU-6050 SCL", "to": "UNO Q SCL", "note": "I2C clock"}]
-    steps = ["Wire the MPU-6050 to jim as in the table (or use the Qwiic port).",
-             "Lay jim flat and keep it still for 2 seconds while it measures the gyro offset.",
-             "Ask me 'reset the yaw', turn the board, then ask 'what's the yaw?'.",
-             "On a separate Arduino, upload the sketch and open the Serial Monitor at 115200."]
+    fit = _fit_p(goal, p)
+    # imu_mount arrives in Stage 2; Stage 1 prints the base and jim's tray
+    stl = [_base_plate(goal, p, ["imu"], "the base, {nx} x {ny} holes: jim's tray pins onto it, the MPU-6050 beside it", **fit)]
+    stl += _tray_parts(fit, posts=False)
+    p_have, p_need, p_rows, p_steps = _power(inv, mobile=False)
+    have += p_have
+    need += p_need
+    wiring += p_rows
+    steps = ["Print the base plate and jim's tray; screw jim onto the tray and pin it onto the plate.",
+             "Wire the MPU-6050 to jim as in the table (or use the Qwiic port)."]
+    steps += p_steps
+    steps += ["Lay jim flat and keep it still for 2 seconds while it measures the gyro offset.",
+              "Ask me 'reset the yaw', turn the board, then ask 'what's the yaw?'.",
+              "On a separate Arduino, upload the sketch and open the Serial Monitor at 115200."]
     code = {"filename": "read_imu.ino", "language": "arduino", "text": IMU_SKETCH}
-    return _plan(goal, p, have, need, wiring, code, [], steps, core)
+    return _plan(goal, p, have, need, wiring, code, stl, steps, core)
 
 
 def design_unknown(goal, inv):
-    have = [inv.name(k) for k, _, _ in KINDS if inv.n(k)]
+    have = [inv.name(k) for k, _, _ in KINDS if inv.n(k) and k != "unoq"]
+    _, _, rows, _ = _power(inv, mobile=False)
     steps = ["Ask me to run a motor: 'run the right motor'.",
              "Ask me to drive: 'drive forward for 3 seconds' or 'turn left'.",
              "Ask about a robot car: 'how do I build a robot car?'.",
              "Ask me to move a servo: 'point the servo to 45 degrees' or 'wave'.",
              "Ask me to read the IMU: 'read the yaw'.",
              "Show me your parts with the phone camera first, so the plan uses what you have."]
-    plan = _plan(goal, {"type": "unknown"}, have, [], [], {"filename": "", "language": "python", "text": ""}, [], steps)
+    plan = _plan(goal, {"type": "unknown"}, have, [], rows, {"filename": "", "language": "python", "text": ""}, [], steps)
     del plan["_core"]
     plan["summary"] = ("I can make build plans for running a motor, driving, turning, moving a servo or reading "
                        "the yaw. Try 'how do I build a robot that drives forward?'")
+    return _finish(plan, inv)
+
+
+def _finish(plan, inv):
+    """The Stage 1 keys every plan carries: board, measure, unused, unknown."""
+    plan["board"] = "unoq"
+    plan["measure"] = [{"id": cid, "label": label, "what": what}
+                       for cid, label, what in components.unverified(components.plan_components(plan))]
+    have = [h.lower() for h in plan.get("have", [])]
+    unused = []
+    for name, kind in inv.listed:
+        low = name.lower()
+        if kind == "unoq" or any(h == low or h.startswith(low + " (") for h in have):
+            continue
+        if name not in unused:
+            unused.append(name)
+    plan["unused"] = unused
+    plan["unknown"] = list(inv.unknown)
     return plan
 
 
@@ -896,8 +1200,13 @@ def make_plan(goal, inventory, hardware, tweak=None):
     plan, key = best[1], best[2]
     del plan["_core"]
     plan["goal"] = goal_title(goal, p)
+    asked = _plate_p(goal, p)
+    plate = next((s["params"] for s in plan["stl"] if s["name"] == "chassis_plate"), None)
+    enlarged = bool(asked and plate and (plate["nx"] > asked[0] or plate["ny"] > asked[1]))
+    p["plate_asked"] = bool(asked) and not enlarged
+    p["plate_enlarged"] = (asked, (plate["nx"], plate["ny"])) if enlarged else None
     plan["summary"] = _summary_text(p, plan, key, inv, _is_ready(p, inv))
-    return plan
+    return _finish(plan, inv)
 
 
 _GOAL_VERB = re.compile(r"^(?:(?:i\s+want\s+to|help\s+me|let'?s|how\s+(?:do|can)\s+i|can\s+i)\s+)?"
@@ -929,13 +1238,29 @@ def size_tweaks(text):
 
 
 def has_plate(goal):
-    """Only builds that drive (car, drive, turn) get a chassis plate."""
-    return parse_goal(goal)["type"] in ("car", "drive", "turn")
+    """Driving builds always get a chassis plate; a servo or IMU build gets one as its base
+    (unless the plan turns out to be a LEGO motor, which needs only jim's tray)."""
+    return parse_goal(goal)["type"] in ("car", "drive", "turn", "servo", "wave", "imu")
 
 
-def plate_limits():
+def plate_kind(goal):
+    """"car" for driving builds, "servo" or "imu" for a base plate (plate_limits picks by it)."""
+    t = parse_goal(goal)["type"]
+    return "servo" if t in ("servo", "wave") else "imu" if t == "imu" else "car"
+
+
+def _plate_floor(kind):
+    """Smallest plate for a kind: a car carries everything (defaults.min_car_plate); a servo or
+    IMU base at least jim's tray (9 x 7 pitches)."""
+    return MIN_PLATE if kind == "car" else TRAY_PLATE
+
+
+def plate_limits(kind="car"):
+    """(smallest, largest) plate a plan of this kind uses ("car", "servo" or "imu")."""
     lim = PART_LIMITS["chassis_plate"]
-    return (lim["nx"]["min"], lim["ny"]["min"]), (lim["nx"]["max"], lim["ny"]["max"])
+    floor = _plate_floor(kind)
+    lo = (max(lim["nx"]["min"], floor[0]), max(lim["ny"]["min"], floor[1]))
+    return lo, (lim["nx"]["max"], lim["ny"]["max"])
 
 
 def bolt_limits():
@@ -947,7 +1272,7 @@ def bolt_limits():
 CAD_FACTS = ("I do make the CAD: every printed part is sized for your plan on the LEGO Technic 8 mm grid with "
              "4.8 mm pin holes. TT motors bolt on with M3 x 30 bolts and nuts, and the MG996R servo mount "
              "has 3.4 mm holes for M3 bolts. I can't add new parts or detail, but I can change the fit: say "
-             "\"the pins are too tight\", \"make the plate 10 by 6\" or \"my motor's holes are 18 mm apart\". "
+             "\"the pins are too tight\", \"make the plate 14 by 10\" or \"my motor's holes are 18 mm apart\". "
              "Open the Build tab to preview and download them.")
 
 
@@ -976,6 +1301,7 @@ def merge_inventory(camera, spoken):
 
 
 COUNTED = ("dc_motor", "servo", "wheel", "lego_wheel", "lego_motor", "stepper")
+NOT_BUILDS = ("unoq", "power_bank", "ultrasonic")
 
 
 # ── summary ──────────────────────────────────────────────────────────────────
@@ -997,17 +1323,34 @@ def _summary_text(p, plan, key, inv, ready):
                     if any("separate" in w.get("to", "") for w in plan.get("wiring", []))
                     else "wire the servo to D9, 5V and GND",
            "dc": f"wire the DC motor{'s' if p['type'] != 'motor' else ''} through the "
-                 f"{inv.driver_model() if inv.n('motor_driver') else 'motor driver'} with a battery",
+                 f"{p.get('_driver') if inv.n('motor_driver') else 'motor driver'} with a battery",
            "imu": "wire the MPU-6050 to 3.3V, GND, SDA and SCL"}[key]
     first = f"To {phrase} with your parts: {how}."
-    parts = ["parts sized for you to print" if _sized(plan) else "parts to print"] if plan["stl"] else []
+    parts = ["parts sized for you to print" if _sized(plan, p.get("plate_asked")) else "parts to print"] if plan["stl"] else []
     sent = " I sent " + _join(["the wiring", "the code"] + parts) + " to your phone."
     if not plan["need"]:
-        return _cap(first + sent)
-    need = f" You still need {_join(plan['need'])}."
-    text = first + need + sent
-    if len(text) > 300:
-        text = first + f" You still need {len(plan['need'])} more parts, listed on your phone." + sent
+        text = first + sent
+    else:
+        text = first + f" You still need {_join(plan['need'])}." + sent
+        if len(text) > 300:
+            text = first + f" You still need {len(plan['need'])} more parts, listed on your phone." + sent
+    if key == "servo" and p.get("_servo_misfit"):
+        miss = " The servo's mount has no spot on the plate, so stand the servo on the table in front of it."
+        if len(text) + len(miss) <= 300:
+            text += miss
+    if key == "dc" and p.get("_misfit"):     # the packer found no room: said first
+        miss = f" These parts don't all fit on the plate: {p['_misfit']}."
+        if len(text) + len(miss) <= 300:
+            text += miss
+    if p.get("plate_enlarged"):     # said, not hidden behind "sized for you"
+        (ax, ay), (gx, gy) = p["plate_enlarged"]
+        grew = f" I enlarged the plate to {gx} x {gy}: {ax} x {ay} is too small to carry jim's tray."
+        if len(text) + len(grew) <= 300:
+            text += grew
+    if inv.unknown:     # one clause, only when it fits
+        odd = f" I don't know what your {inv.unknown[0]} is, so I left it out."
+        if len(text) + len(odd) <= 300:
+            text += odd
     return _cap(text)
 
 
@@ -1029,7 +1372,8 @@ def suggest(inventory, hardware, tweak=None):
     spoken answer, plus "ideas": the other goals and what each still needs.
     No recognised parts -> a plan with no code (nothing to send) asking to be shown parts."""
     inv = Inventory(inventory, hardware)
-    known = [n for n in (inventory or []) if part_kind(n)]
+    # parts that can make something move (jim itself, a power bank or a sensor alone can't)
+    known = [n for n, k in inv.listed if k not in NOT_BUILDS]
     if not known and not inv.connected:
         plan = design_unknown("what can I build", inv)
         plan["code"] = {"filename": "", "language": "python", "text": ""}
@@ -1059,7 +1403,7 @@ def suggest(inventory, hardware, tweak=None):
     _, goal, plan, key, p = ranked[0]
     del plan["_core"]
     plan["ideas"] = [{"goal": g, "need": pl["need"]} for _, g, pl, _, _ in ranked[1:]]
-    have = [n for n in plan.get("have", [])][:3]
+    have = [n for n in plan.get("have", []) if n != BOARD][:3]
     main_need = [n for n in plan["need"] if "jumper" not in n.lower()]   # wires: on the phone, not said
     if not main_need:
         text = f"With your {_join(have) or 'parts'} you can build {goal}. I sent the wiring and code to your phone."
@@ -1069,7 +1413,7 @@ def suggest(inventory, hardware, tweak=None):
         text = (f"The closest build with your parts is {goal}: you still need {_join(main_need[:2])}. "
                 f"I sent the plan to your phone.")
     plan["summary"] = _cap(text)
-    return plan
+    return _finish(plan, inv)
 
 
 def summary(plan):

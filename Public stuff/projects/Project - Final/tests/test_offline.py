@@ -1319,7 +1319,7 @@ check("canonical parts -> planner kinds",
        "caster": "caster", "TT motor": "dc_motor", "DC motor": "dc_motor", "SG90 servo": "servo",
        "MG996R servo": "servo", "Maker Drive motor driver": "motor_driver", "L298N motor driver": "motor_driver",
        "motor driver": "motor_driver", "MPU-6050 IMU": "imu", "accelerometer": "imu", "LiPo battery": "lipo",
-       "resistors": None, "capacitors": None, "LEDs": None, "HC-SR04 ultrasonic sensor": None, "encoders": None})
+       "resistors": None, "capacitors": None, "LEDs": None, "HC-SR04 ultrasonic sensor": "ultrasonic", "encoders": None})
 try:
     planner.validate({"steps": [{"skill": "update_inventory", "add": [], "remove": []}]})
     check("validate: update_inventory with no parts is refused", "accepted", "PlanError")
@@ -1390,15 +1390,16 @@ check("session A: truthful facts (M3 x 30, 4.8 mm, 3.4 mm, Build tab; no promise
 out, e = run_session([{"skill": "build_plan", "goal": "a robot car"}] + _ip("the pins are too tight"))
 _sent = [json.loads(m) for t, m in out if t == "plan"][-1]
 check("CAD tweak: 'pins are too tight' re-makes the parts with 5.0 mm holes",
-      {s["name"]: s["params"]["hole_d"] for s in _sent["stl"]}, {"chassis_plate": 5.0, "tt_motor_mount": 5.0})
+      {s["name"]: s["params"]["hole_d"] for s in _sent["stl"]},
+      {"chassis_plate": 5.0, "tt_motor_mount": 5.0, "unoq_tray": 5.0, "deck_post": 5.0})
 check("CAD tweak: said plainly", out[-1][1], "Done: pin holes 5 mm (standard is 4.8) for a robot car. "
       "Open the Build tab to preview and download them.")
 out2 = []
 e.publish = lambda t, m: out2.append((t, m))
 e.run(_ip("make the plate 10 by 6"))
 _sent = [json.loads(m) for t, m in out2 if t == "plan"][-1]
-check("CAD tweak: plate 10 by 6 keeps the earlier hole fit",
-      next(s["params"] for s in _sent["stl"] if s["name"] == "chassis_plate"), {"nx": 10, "ny": 6, "hole_d": 5.0})
+check("CAD tweak: plate 10 by 6 (clamped to the 14 x 10 car minimum) keeps the earlier hole fit",
+      next(s["params"] for s in _sent["stl"] if s["name"] == "chassis_plate"), {"nx": 14, "ny": 10, "hole_d": 5.0})
 out, e = run_session(_ip(SESSION_D))
 check("session D: the answer is said", out[-1][1], _d[0]["text"])
 
@@ -1465,23 +1466,40 @@ def cad_run(cmds, first=None):
     return [json.loads(m) for m in sent], said, ex
 
 _stl = lambda plan: {s["name"]: s["params"] for s in plan["stl"]}
-plans, said, _ = cad_run(["make the plate 10 by 6", "the pins are too tight"])
-check("review 3: plate 10 by 6 then tight pins keeps the plate", _stl(plans[-1])["chassis_plate"],
-      {"nx": 10, "ny": 6, "hole_d": 5.0})
+plans, said, _ = cad_run(["make the plate 14 by 10", "the pins are too tight"])
+check("review 3: plate 14 by 10 then tight pins keeps the plate", _stl(plans[-1])["chassis_plate"],
+      {"nx": 14, "ny": 10, "hole_d": 5.0})
 plans, said, _ = cad_run(["the pins are too tight", "the pins are too loose"])
 check("review 3: tight then loose -> 4.7 mm, in the plan and in the reply",
       (_stl(plans[-1])["chassis_plate"]["hole_d"], said[-1].startswith("Done: pin holes 4.7 mm")), (4.7, True))
-plans, said, ex = cad_run(["make the plate 10 by 6"], first=[{"skill": "build_plan", "goal": "a robot arm"}])
-check("review 4: plate on an arm plan is answered honestly, nothing re-sent",
-      (said[-1], len(plans)), ("A robot arm has no chassis plate, so I'll use 10 by 6 the next time you ask for a robot car.", 1))
+# Stage 1: a servo arm has a base plate (jim's tray and the servo mount pin onto it)
+plans, said, ex = cad_run(["make the plate 14 by 10"], first=[{"skill": "build_plan", "goal": "a robot arm"}])
+check("review 4: plate on an arm plan re-sizes its base plate and re-sends it",
+      (said[-1], len(plans)), ("Done: a 14 by 10 hole plate for a robot arm. Open the Build tab to preview and download them.", 2))
 ex.run([{"skill": "build_plan", "goal": "a robot car"}])
 check("review 4: ... and the next car plan uses it", _stl(json.loads(json.dumps(_bp.make_plan(
-    "a robot car", ex.inventory(), {}, tweak=ex.cad_tweaks))))["chassis_plate"]["nx"], 10)
-for cmd, want in [("make the plate 1 by 1", "4 by 3 is the smallest plate I make"),
-                  ("make the plate 100 by 60", None), ("make the plate 8 by 5", "Done: an 8 by 5 hole plate"),
-                  ("my motor's holes are 30 mm apart", "19 mm is the widest the mount allows")]:
+    "a robot car", ex.inventory(), {}, tweak=ex.cad_tweaks))))["chassis_plate"]["nx"], 14)
+# a car plate is always the 14 x 10 minimum (defaults.min_car_plate, Dec 9), so every ask lands there
+_open = "Done: a 14 by 10 hole plate for a robot car. "
+_shut = " Open the Build tab to preview and download them."
+for cmd, want in [("make the plate 1 by 1", _open + "1 by 1 is smaller than I make for a robot car; its plate is always 14 by 10." + _shut),
+                  ("make the plate 100 by 60", _open + "100 by 60 is bigger than I make; the largest is 14 by 10." + _shut),
+                  ("make the plate 20 by 12", _open + "20 by 12 is bigger than I make; the largest is 14 by 10." + _shut),
+                  ("make the plate 8 by 5", _open + "8 by 5 is smaller than I make for a robot car; its plate is always 14 by 10." + _shut),
+                  ("make the plate 13 by 9", _open + "13 by 9 is smaller than I make for a robot car; its plate is always 14 by 10." + _shut)]:
     plans, said, _ = cad_run([cmd])
-    check(f"nit: clamped sizes are said: {cmd!r}", want is None or want in said[-1], True)
+    check(f"nit: clamped sizes are said (judged on the size asked): {cmd!r}", said[-1], want)
+plans, said, _ = cad_run(["my motor's holes are 30 mm apart"])
+check("nit: clamped bolt spacing is said", "19 mm is the widest the mount allows" in said[-1], True)
+# an arm's base: never smaller than jim's tray (9 x 7), per-kind limits in the reply
+for cmd, plate, note in [("make the plate 2 by 2", (9, 7), "2 by 2 is smaller than I make for a robot arm; the smallest is 9 by 7."),
+                         ("make the plate 8 by 5", (9, 7), "8 by 5 is smaller than I make for a robot arm; the smallest is 9 by 7."),
+                         ("make the plate 20 by 12", (14, 10), "20 by 12 is bigger than I make; the largest is 14 by 10."),
+                         ("make the plate 10 by 8", (10, 8), None)]:
+    plans, said, _ = cad_run([cmd], first=[{"skill": "build_plan", "goal": "a robot arm"}])
+    got = _stl(plans[-1])["chassis_plate"]
+    check(f"arm plate: {cmd!r} -> {plate}, said honestly", ((got["nx"], got["ny"]), note is None or note in said[-1],
+          note is not None or "smaller" not in said[-1] and "bigger" not in said[-1]), (plate, True, True))
 plans, said, ex = cad_run(["the pins are too tight"])
 said.clear()
 ex.run([{"skill": "suggest_build", "send": True}])

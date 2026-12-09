@@ -5,8 +5,8 @@
 // drag to turn it, pinch or scroll to zoom, the size from describe() underneath.
 // three.js is loaded only on the tap (ar.js loadThree, the same copy the AR view uses),
 // and closing the panel frees the WebGL context and the geometry (iPhone memory).
-import { buildPart, describe } from "./stl.js?v=3";
-import { loadThree, shellsGeometry } from "./ar.js?v=5";
+import { buildPart, describe } from "./stl.js?v=5";
+import { loadThree, shellsGeometry, itemObject, disposeTree } from "./ar.js?v=7";
 import { FullView } from "./fullscreen.js?v=1";
 
 const FOV = 35;
@@ -27,17 +27,10 @@ export function clampZoom(z) { return Math.max(0.4, Math.min(4, z)); }
 
 let current = null;               // one preview at a time
 
-// one assembly.js piece as a mesh (a printed part's shells, or a box / cylinder)
-function pieceMesh(THREE, it, look) {
-  let geo;
-  if (it.kind === "part") geo = shellsGeometry(THREE, it.shells);
-  else if (it.kind === "box") geo = new THREE.BoxGeometry(...it.size);
-  else { geo = new THREE.CylinderGeometry(it.size[0] / 2, it.size[0] / 2, it.size[2], 32); geo.rotateX(Math.PI / 2); }
-  const mesh = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ color: look.color, emissive: look.emissive || 0, roughness: 0.6,
-    metalness: 0.05, transparent: look.opacity < 1, opacity: look.opacity }));
-  mesh.matrixAutoUpdate = false;
-  mesh.matrix.fromArray(it.matrix);
-  return mesh;
+// one assembly.js piece (ar.js itemObject: a printed part's shells, a box / cylinder, or a
+// procedural model such as jim's board, here at full detail)
+function pieceMesh(THREE, it, look, log) {
+  return itemObject(THREE, it, { lod: "high", look, edges: false, log: (m) => log(`preview: ${m}`) });
 }
 
 export function closePreview() { if (current) current.close(); }
@@ -81,7 +74,7 @@ export async function openPreview({ name, params, title, pieces = null, look = n
     cancelAnimationFrame(st.raf);
     st.ro?.disconnect();
     removeEventListener("keydown", onKey);
-    st.scene?.traverse((o) => { o.geometry?.dispose(); o.material?.dispose?.(); });
+    if (st.scene) disposeTree(st.scene);                     // models too (instanced LEDs)
     st.geo?.dispose();
     if (st.renderer) { st.renderer.dispose(); st.renderer.forceContextLoss?.(); }
     st.renderer = st.scene = st.geo = null;
@@ -125,7 +118,7 @@ export async function openPreview({ name, params, title, pieces = null, look = n
   if (pieces) {
     // a build step: every piece placed so far, about the middle of the whole
     const inner = new THREE.Group();
-    for (const it of pieces) inner.add(pieceMesh(THREE, it, look ? look(it) : { color: it.color, emissive: 0, opacity: 1 }));
+    for (const it of pieces) inner.add(pieceMesh(THREE, it, look ? look(it) : null, log));
     const lo = frame ? frame.lo : [0, 0, 0], hi = frame ? frame.hi : [100, 100, 100];
     inner.position.set(-(lo[0] + hi[0]) / 2, -(lo[1] + hi[1]) / 2, -(lo[2] + hi[2]) / 2);
     pivot.add(inner);

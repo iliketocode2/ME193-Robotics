@@ -19,6 +19,7 @@ Needs numpy (it's in my_env). Prints a check line per part: triangle count,
 bounding box in mm, volume, file size, and whether every shell is closed.
 """
 
+import json
 import math
 import struct
 import sys
@@ -305,11 +306,111 @@ def lego_servo_horn_adapter():
     return [left, middle, right], (40, 8, 3.2)
 
 
+# Arduino UNO Q: outline, mounting holes and the two 5 mm bars under the board, read from
+# remote/site/data/components.json (components.unoq, the one source; [Verify] with calipers)
+_UNOQ = json.loads((Path(__file__).resolve().parent.parent / "remote" / "site" / "data" / "components.json")
+                   .read_text(encoding="utf8"))["components"]["unoq"]
+UNOQ_SIZE = tuple(_UNOQ["envelope"][:2])
+UNOQ_HOLES = [tuple(h[:2]) for h in _UNOQ["holes"]]
+UNOQ_BARS = [(k["box"][0], k["box"][1], k["box"][3], k["box"][4])          # x0, y0, x1, y1
+             for k in _UNOQ["keepout"] if k["id"].startswith("bottom_bar")]
+TRAY_NX, TRAY_NY, TRAY_T, STAND_H = 9, 7, 3.2, 10
+STAND = {"tap": (6.5, 2.6), "nut": (7.6, 3.4)}    # square side, hole d (M3 self-tap pilot / clearance)
+POCKET = (6.6, 5.8)                               # nut slot: along it (6.35 corners), across it (5.5 flats)
+PIN_KEEP = 5.2 / 2 + 0.5                          # biggest pin hole radius + 0.5 mm wall
+POST_SIDE = 7.8                                   # >= 1.2 mm wall around a 5.2 mm bore's 16-gon corners
+
+
+def tray_layout():
+    """unoq_tray.scad's numbers: standoffs, side-load nut slots, pads, and the kept Technic holes."""
+    w, h = TRAY_NX * LEGO_PITCH, TRAY_NY * LEGO_PITCH
+    ox, oy = (w - UNOQ_SIZE[0]) / 2, (h - UNOQ_SIZE[1]) / 2
+    stands = [(x + ox, y + oy) for x, y in UNOQ_HOLES]
+    bars = [(a + ox, b + oy, c + ox, d + oy) for a, b, c, d in UNOQ_BARS]
+    edges = []                                    # nearest tray edge: 0 -x, 1 +x, 2 -y, 3 +y
+    for x, y in stands:
+        d = [x, w - x, y, h - y]
+        edges.append(d.index(min(d)))
+
+    def stretch(r, e):
+        r = list(r)
+        if e == 0:
+            r[0] = 0
+        elif e == 1:
+            r[2] = w
+        elif e == 2:
+            r[1] = 0
+        else:
+            r[3] = h
+        return tuple(r)
+
+    along, across = POCKET
+    pockets = [stretch((x - along / 2, y - across / 2, x + along / 2, y + across / 2) if e < 2
+                       else (x - across / 2, y - along / 2, x + across / 2, y + along / 2), e)
+               for (x, y), e in zip(stands, edges)]
+    pads = [(math.floor(x0 / LEGO_PITCH) * LEGO_PITCH, math.floor(y0 / LEGO_PITCH) * LEGO_PITCH,
+             math.ceil(x1 / LEGO_PITCH) * LEGO_PITCH, math.ceil(y1 / LEGO_PITCH) * LEGO_PITCH) for x0, y0, x1, y1 in pockets]
+    big = STAND["nut"][0] / 2
+    nut_stands = [stretch((x - big, y - big, x + big, y + big), e) for (x, y), e in zip(stands, edges)]
+
+    def near(r, x, y):
+        return math.hypot(max(r[0] - x, 0, x - r[2]), max(r[1] - y, 0, y - r[3])) < PIN_KEEP
+
+    grid = []                                     # the same holes are kept for both fasteners
+    for i in range(TRAY_NX):
+        for j in range(TRAY_NY):
+            x, y = LEGO_PITCH * (i + 0.5), LEGO_PITCH * (j + 0.5)
+            if any(near(r, x, y) for r in nut_stands) or any(near(r, x, y) for r in bars):
+                continue
+            if any(x0 < x < x1 and y0 < y < y1 for x0, y0, x1, y1 in pads):
+                continue
+            grid.append((i, j))
+    return w, h, stands, pockets, pads, nut_stands, grid
+
+
+def unoq_tray(fastener="tap", hole_d=LEGO_HOLE):
+    """unoq_tray.scad: 9 x 7 Technic plate, four standoffs on the UNO Q holes, 72 x 56 x 13.2 mm.
+
+    The board sits centered with its USB-C edge on the open -x side. Technic holes under a
+    standoff, a nut slot or the board's underside bars are left out. Shells: the base, then
+    for "tap" four 6.5 mm standoffs with 2.6 mm pilots; for "nut" four pads (each with a
+    side-load nut slot out through the nearest tray edge, filling the base's cut-outs) and
+    four 7.6 mm standoffs with 3.4 mm holes that reach the same edge, roofing the slot.
+    Standoffs are 10 mm tall: the 5 mm underside bars clear the base by 5 mm.
+    """
+    w, h, stands, pockets, pads, nut_stands, grid = tray_layout()
+    holes = [(LEGO_PITCH * (i + 0.5), LEGO_PITCH * (j + 0.5), hole_d, LEGO_PITCH) for i, j in grid]
+    if fastener == "nut":
+        shells = [slab(w, h, TRAY_T, holes=holes, cutouts=pads)]
+        for (a0, b0, a1, b1), (px0, py0, px1, py1) in zip(pads, pockets):
+            # each pad overlaps the base by 0.5 mm inside the tray, so no edge is shared
+            x0, y0, x1, y1 = max(a0 - 0.5, 0), max(b0 - 0.5, 0), min(a1 + 0.5, w), min(b1 + 0.5, h)
+            shells.append(move(slab(x1 - x0, y1 - y0, TRAY_T, cutouts=[(px0 - x0, py0 - y0, px1 - x0, py1 - y0)]), x=x0, y=y0))
+        d = STAND["nut"][1]
+        for (x0, y0, x1, y1), (x, y) in zip(nut_stands, stands):
+            shells.append(move(slab(x1 - x0, y1 - y0, STAND_H, holes=[(x - x0, y - y0, d, 6.4)]), x=x0, y=y0, z=TRAY_T))
+    else:
+        shells = [slab(w, h, TRAY_T, holes=holes)]
+        side, d = STAND["tap"]
+        for x, y in stands:
+            shells.append(move(slab(side, side, STAND_H, holes=[(side / 2, side / 2, d, side)]),
+                               x=x - side / 2, y=y - side / 2, z=TRAY_T))
+    return shells, (w, h, TRAY_T + STAND_H)
+
+
+def deck_post(pitches=4, hole_d=LEGO_HOLE):
+    """deck_post.scad: 7.8 mm square column, 8 mm per pitch, Technic pin bore straight through."""
+    s, H = POST_SIDE, LEGO_PITCH * pitches
+    return [slab(s, s, H, holes=[(s / 2, s / 2, hole_d, s)])], (s, s, H)
+
+
 PARTS = {
     "chassis_plate": chassis_plate,
     "sg90_mount": sg90_mount,
     "tt_motor_mount": tt_motor_mount,
     "lego_servo_horn_adapter": lego_servo_horn_adapter,
+    "unoq_tray": unoq_tray,
+    "deck_post": deck_post,
 }
 
 

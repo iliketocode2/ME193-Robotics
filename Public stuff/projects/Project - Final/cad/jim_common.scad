@@ -46,3 +46,16 @@ module axle_cross(x, y, t) {
         cube([axle_width, axle_arm, t + 2], center = true);
     }
 }
+
+// Arduino UNO Q (jim), from remote/site/data/components.json components.unoq.
+// Board frame: PCB bottom-left corner, USB-C on the x = 0 edge. [Verify] with calipers.
+unoq_l       = 68.58;
+unoq_w       = 53.34;
+unoq_holes   = [[13.97, 2.54], [15.24, 50.80], [66.04, 7.62], [66.04, 35.56]];   // M3, 3.2 mm
+unoq_bars    = [[10.18, 7.43, 13.19, 45.93], [57.05, 7.43, 60.05, 45.93]];     // x0, y0, x1, y1; 5 mm tall under the PCB
+unoq_below   = 5.0;     // underside bars (the text says < 2 mm, the drawing 5 mm; 5 is safe)
+
+// M3 fasteners into printed posts (decision D5)
+m3_tap       = 2.6;     // self-tapping pilot (default)
+m3_clear     = 3.4;     // clearance for a bolt + nut
+m3_nut_pocket = [6.6, 5.8];   // nut slot: 6.6 along it (6.35 corners), 5.8 across (5.5 flats): it can't turn

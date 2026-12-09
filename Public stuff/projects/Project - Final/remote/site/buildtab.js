@@ -4,11 +4,15 @@
 // renderer, lazy); a step picture opens full screen in 3D (preview.js). "Start building"
 // shows one step at a time. A plan that arrives again with changes re-renders in place,
 // and its new or resized parts get a small tag.
+// jim (the Arduino UNO Q) is the center of every build: a line under the goal says so, and
+// its row comes first. Rows whose sizes aren't measured yet carry a quiet "Measure before
+// printing" chip that opens a sheet of what to measure; a part with no room on the robot
+// says so with the reason; parts jim won't use or doesn't recognize get a small section.
 // Only basic DOM calls, and every outside piece is passed in, so tests can drive it.
-import { PlanStore, deriveInventory, deriveSteps, haveState, progress, loadHave, saveHave, planSig, stableParams, stepLook } from "./build.js?v=1";
-import { extent } from "./assembly.js?v=3";
+import { PlanStore, deriveInventory, deriveSteps, haveState, progress, loadHave, saveHave, planSig, stableParams, stepLook } from "./build.js?v=3";
+import { extent } from "./assembly.js?v=6";
 import { FullView } from "./fullscreen.js?v=1";
-import { partKey, stepKey } from "./thumbs.js?v=1";
+import { partKey, stepKey } from "./thumbs.js?v=2";
 
 const GLYPHS = {   // tiny line icons for bought parts (24x24, stroke)
   motor: "M4 9h11v6H4zM15 11h3v2h-3zM18 12h2", servo: "M5 8h14v8H5zM14 8V5h3v3M15.5 5a1.5 1.5 0 1 0 0 .1",
@@ -74,6 +78,9 @@ export class BuildTab {
     const head = this.el("div", "bhead", null, root);
     if (e.demo) this.el("span", "demobadge", "Demo plan", head);
     this.el("h3", "bgoal", cap(plan.goal || "Build plan"), head);
+    const jim = this.el("p", "bjim", null, head);
+    jim.appendChild(this.glyph("board"));
+    this.el("span", null, "Built around jim — the Arduino UNO Q running the language model", jim);
     if (plan.summary) this.el("p", "bsum", plan.summary, head);
     if (this.canShowAR(plan)) this.btn("See it in AR", "arbutton primary", root, () => this.openAR(plan));
 
@@ -86,14 +93,21 @@ export class BuildTab {
     this.progFill = this.el("span", null, null, bar);
     this.progFill.style.width = `${pg.total ? Math.round((100 * pg.ready) / pg.total) : 0}%`;
     this.el("h3", "sechead", "Parts", root);
+    if (inv.measure && inv.measure.length) {
+      const n = inv.measure.length;
+      const m = this.btn(`Measure before printing · ${n} part${n > 1 ? "s" : ""}`, "mchip all", root, () => this.measureSheet(inv.measure, "All parts"));
+      m.setAttribute("aria-label", `Measure before printing: ${n} part${n > 1 ? "s" : ""} to check. Open the list.`);
+    }
     const list = this.el("ul", "ilist", null, root);
     list.setAttribute("aria-label", "Parts for this build");
-    const groups = [["To print", inv.items.filter((i) => i.kind === "printed")], ["To get", inv.items.filter((i) => i.kind === "bought")]];
+    const groups = [["The brain", inv.items.filter((i) => i.brain)], ["To print", inv.items.filter((i) => i.kind === "printed")],
+                    ["To get", inv.items.filter((i) => i.kind === "bought" && !i.brain)]];
     for (const [title, items] of groups) {
       if (!items.length) continue;
       this.el("li", "igroup", title, list);
       for (const it of items) this.row(list, it, e);
     }
+    this.extras(root, inv);
 
     // ── steps ──
     const { items: pieces, steps } = deriveSteps(plan);
@@ -132,6 +146,17 @@ export class BuildTab {
     const sub = [it.qty > 1 ? `× ${it.qty}` : "", it.kind === "printed" ? shortSize(it.size) : it.note, it.taught ? "seen by the camera" : ""]
       .filter(Boolean).join(" · ");
     if (sub) this.el("span", "isub", sub, tx);
+    if (it.brain) li.classList.add("brain");
+    if (it.fit === false) {
+      li.classList.add("misfit");
+      this.el("span", "ifit", "No room on the robot", tx);
+      const why = [it.misfit ? cap(String(it.misfit).replace(/\.$/, "")) + "." : "", it.suggest || ""].filter(Boolean).join(" ");
+      if (why) this.el("span", "ifitwhy", why, tx);
+    }
+    if (it.verify && it.verify.length) {
+      const c = this.btn("Measure before printing", "mchip", tx, () => this.measureSheet(it.verify, it.name));
+      c.setAttribute("aria-label", `Measure before printing: ${it.verify.map((v) => v.label).join(", ")}. Open the list.`);
+    }
     if (it.kind === "printed") this.btn("Print", "iprint", li, () => this.printSheet(it));
     const chk = this.btn("", "icheck", li);
     const paint = () => {
@@ -188,8 +213,17 @@ export class BuildTab {
     if (st.wiring) {
       const d = this.el("details", "stepmore", null, parent);
       this.el("summary", null, `${st.wiring.length} connections`, d);
-      const ul = this.el("ul", null, null, d);
-      for (const w of st.wiring) this.el("li", null, `${w.from} → ${w.to}${w.note ? ` (${w.note})` : ""}`, ul);
+      const { power, signal } = splitWiring(st.wiring);
+      for (const [title, rows] of [["Power", power], ["Signals", signal]]) {
+        if (!rows.length) continue;
+        this.el("h4", "wgroup", title, d);
+        const ul = this.el("ul", "wlist", null, d);
+        for (const w of rows) {
+          const li = this.el("li", /UNO Q|\bjim\b/.test(`${w.from} ${w.to}`) ? "wjim" : null, null, ul);
+          if (li.classList.contains("wjim")) li.appendChild(this.glyph("board"));
+          this.el("span", null, `${w.from} → ${w.to}${w.note ? ` (${w.note})` : ""}`, li);
+        }
+      }
     }
     if (st.code) {
       const d = this.el("details", "stepmore", null, parent);
@@ -258,6 +292,41 @@ export class BuildTab {
     return dlg;
   }
 
+  // parts jim won't use in this build, and names it doesn't recognize (plan.unused / plan.unknown)
+  extras(root, inv) {
+    const sets = [["Not used in this build", inv.unused, "jim has them, but this plan doesn't need them."],
+                  ["I don't recognize", inv.unknown, "jim couldn't match these names to a part it knows. Try another name, or show it to the camera."]];
+    for (const [title, names, note] of sets) {
+      if (!names || !names.length) continue;
+      const box = this.el("div", "iextra", null, root);
+      this.el("h4", null, title, box);
+      this.el("p", "fine", note, box);
+      const ul = this.el("ul", null, null, box);
+      for (const n of names) this.el("li", null, n, ul);
+    }
+  }
+
+  // "Measure before printing": what to check with calipers (components.json measure lists)
+  measureSheet(list, about) {
+    const dlg = this.el("dialog", "sheet measuresheet glass", null, this.doc.body);
+    dlg.setAttribute("aria-label", `Measure before printing: ${about}`);
+    const close = () => { if (typeof dlg.close === "function" && dlg.open) dlg.close(); dlg.remove(); };
+    dlg.addEventListener?.("close", () => dlg.remove());
+    dlg.addEventListener?.("click", (ev) => { if (ev.target === dlg) close(); });
+    const top = this.el("div", "sheettop", null, dlg);
+    this.el("h3", null, "Measure before printing", top);
+    this.btn("Done", "", top, close);
+    this.el("p", "fine", "These sizes come from datasheets and drawings, not from your own parts. A quick check with calipers or a ruler helps the printed parts fit the first time.", dlg);
+    for (const m of list || []) {
+      const sec = this.el("section", "mpart", null, dlg);
+      this.el("h4", null, m.label, sec);
+      const ul = this.el("ul", null, null, sec);
+      for (const w of m.what || []) this.el("li", null, cap(w), ul);
+    }
+    if (typeof dlg.showModal === "function") dlg.showModal(); else dlg.setAttribute("open", "");
+    return dlg;
+  }
+
   // ── Start building: one step at a time, full screen ──
   startBuilding(i = 0) {
     const steps = this.steps || [];
@@ -308,6 +377,13 @@ export class BuildTab {
 }
 
 const cap = (s) => (s ? s[0].toUpperCase() + s.slice(1) : s);
+// power rows (jim's power bank or VIN, the battery, a driver's 5 V output) first, then the signals
+const POWER_ROW = /power bank|UNO Q (USB-C|VIN)\b|^battery\b|\b5VO\b|5V output/i;
+export function splitWiring(rows) {
+  const ok = (rows || []).filter((w) => w && typeof w === "object");
+  const power = ok.filter((w) => POWER_ROW.test(String(w.from || "")) || POWER_ROW.test(String(w.to || "")));
+  return { power, signal: ok.filter((w) => !power.includes(w)) };
+}
 const nameOf = (it) => it.id.replace(/^print:/, "");
 // "10 x 6 holes, 80 x 48 x 3.2 mm" -> "80 x 48 x 3.2 mm"
 export function shortSize(s) { const m = String(s || "").match(/[\d.]+ x [\d.]+(?: x [\d.]+)? mm/); return m ? m[0].replace(/ x /g, " × ") : String(s || ""); }

@@ -9,11 +9,15 @@
 //  * preview: no marker yet -> the robot floats in front of the camera; drag to
 //    turn it, pinch to zoom.
 // Tap a part to see what it is. The plan's parts come from assembly.js; printed
-// parts are the STLs made by stl.js from the plan's params.
-import { assemble, extent, chain, T as Tm, Rz } from "./assembly.js?v=3";
+// parts are the STLs made by stl.js from the plan's params; jim (the UNO Q), the motor
+// driver and the power bank are procedural models (models/index.js). The board's LED
+// matrix shows jim's own matrix when the page knows it (ARView.setJimMatrix).
+import { assemble, extent, chain, T as Tm, Rz } from "./assembly.js?v=6";
 import * as P from "./arpose.js?v=2";
-import { describe } from "./stl.js?v=3";
+import { describe } from "./stl.js?v=5";
 import { FullView } from "./fullscreen.js?v=1";
+import { buildModel } from "./models/index.js?v=1";
+import { C as PARTS_C } from "./parts.js?v=1";
 
 const THREE_URL = "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.min.js";
 const ARUCO = ["svd.js", "posit1.js", "cv.js", "aruco.js"];
@@ -68,17 +72,120 @@ export function shellsGeometry(three, shells) {
   return geo;
 }
 
+// A part with no room on the robot (assembly.js fit: false) stands on the table beside it.
+export const NO_ROOM = "no room on the robot";
+export const misfit = (it) => !!it && it.fit === false;
+export function itemLabel(it) {
+  const l = String(it.label || "");
+  return misfit(it) && !l.includes(NO_ROOM) ? `${l} (${NO_ROOM})` : l;
+}
+// the pieces that are really mounted on the robot (fit: false ones are not)
+export const mountedItems = (items) => (items || []).filter((it) => it && !misfit(it));
+
 // The AR view's legend: one row per kind of part ("left wheel" and "right wheel" -> "wheel"),
-// printed parts first, colors as CSS hex.
+// printed parts first, parts with no room last, colors as CSS hex.
 export function legendItems(items) {
   const seen = new Map();
   for (const it of items || []) {
     if (!it || !it.label) continue;
-    const label = String(it.label).replace(/^(left|right|front|back|rear)\s+/i, "");
-    const key = `${label}|${it.printed ? 1 : 0}`;
-    if (!seen.has(key)) seen.set(key, { label, printed: !!it.printed, color: "#" + (Number(it.color) >>> 0).toString(16).padStart(6, "0").slice(-6) });
+    const label = itemLabel(it).replace(/^((left|right|front|back|rear)\s+)+/i, "");     // "back right deck post" -> "deck post"
+    const key = `${label}|${it.printed ? 1 : 0}|${misfit(it) ? 1 : 0}`;
+    if (!seen.has(key)) seen.set(key, { label, printed: !!it.printed, color: "#" + (Number(it.color) >>> 0).toString(16).padStart(6, "0").slice(-6),
+      ...(misfit(it) ? { misfit: true } : {}) });
   }
-  return [...seen.values()].sort((a, b) => Number(b.printed) - Number(a.printed));
+  const rank = (e) => (e.misfit ? 2 : e.printed ? 0 : 1);
+  return [...seen.values()].sort((a, b) => rank(a) - rank(b));
+}
+
+// What jim's LED matrix shows for a piece: the page's frame (setJimMatrix), else the
+// piece's own content if it has one (a word, 8 x 13 rows or 104 values; NOT the 6-number
+// LED box assembly.js puts in item.led), else "hi".
+export function ledContent(it, frame = null) {
+  if (frame != null) return frame;
+  const l = it && it.led;
+  if (typeof l === "string") return l;
+  if (Array.isArray(l) && (l.length === 8 || l.length === 104)) return l;
+  return "hi";
+}
+
+// a piece's own-frame box [x0, y0, z0, x1, y1, z1] (the frame its matrix maps)
+export function localBoxOf(it) {
+  const [sx, sy, sz] = it.size;
+  if (it.kind === "model" && it.box) return it.box;
+  return it.kind === "part" ? [0, 0, 0, sx, sy, sz] : [-sx / 2, -sy / 2, -sz / 2, sx / 2, sy / 2, sz / 2];
+}
+
+function mats(obj) {
+  const out = [];
+  obj.traverse?.((o) => { if (o.material) for (const m of [].concat(o.material)) if (!out.includes(m)) out.push(m); });
+  return out;
+}
+
+// One assembly.js piece -> a three.js object placed by the piece's matrix (shared by the AR
+// view, the preview and the Build-tab pictures). Printed parts are opaque orange with dark
+// edges (edges: true); bought parts opaque (Stage 4 adds ghosting as a mode).
+//  * kind "model": models/index.js builds the component in its own frame (the matrix's
+//    frame: the board corner, z = 0 at the PCB bottom). lod "low" for AR and thumbnails.
+//    ledFrame: what jim's LED matrix shows. If the model can't be built, a plain box of
+//    the piece's own-frame box stands in (and log says why).
+//  * look {color, emissive, opacity} (step pictures): recolors parts and boxes; a model
+//    keeps its own colors and takes only the emissive highlight.
+//  * fit: false: see-through, with a dashed red outline of its box.
+// free every geometry, material and instanced buffer under obj (models included)
+export function disposeTree(obj) {
+  obj.traverse?.((o) => {
+    o.geometry?.dispose?.();
+    for (const m of o.material ? [].concat(o.material) : []) m.dispose?.();
+    if (o.isInstancedMesh) o.dispose?.();
+  });
+}
+
+export function itemObject(three, it, { lod = "high", ledFrame = null, look = null, edges = true, segments = 32,
+                                        build = buildModel, C = PARTS_C, shells = shellsGeometry, log = () => {} } = {}) {
+  const off = misfit(it);
+  const color = look ? look.color : it.color;
+  const opacity = off ? 0.45 : look && look.opacity < 1 ? look.opacity : 1;
+  const material = (c) => new three.MeshStandardMaterial({ color: c, emissive: (look && look.emissive) || 0, roughness: 0.55,
+    metalness: it.printed ? 0.05 : 0.2, transparent: opacity < 1, opacity });
+  let obj = null;
+  if (it.kind === "model") {
+    try {
+      obj = build(three, C, it.componentId, { lod, ledFrame: ledContent(it, ledFrame), color: it.model === "unoq" ? undefined : color });
+    } catch (e) { log(`model ${it.componentId}: ${e && e.message}`); obj = null; }
+    if (obj) {
+      for (const m of mats(obj)) {
+        if (look && look.emissive && m.emissive && m.emissive.setHex) m.emissive.setHex(look.emissive);
+        if (off) { m.transparent = true; m.opacity = Math.min(m.opacity ?? 1, opacity); m.depthWrite = false; }
+      }
+    } else {
+      const b = localBoxOf(it);
+      const geo = new three.BoxGeometry(b[3] - b[0], b[4] - b[1], b[5] - b[2]);
+      geo.translate?.((b[0] + b[3]) / 2, (b[1] + b[4]) / 2, (b[2] + b[5]) / 2);
+      obj = new three.Mesh(geo, material(color));
+    }
+  } else {
+    let geo;
+    if (it.kind === "part") geo = shells(three, it.shells);
+    else if (it.kind === "box") geo = new three.BoxGeometry(...it.size);
+    else { geo = new three.CylinderGeometry(it.size[0] / 2, it.size[0] / 2, it.size[2], segments); geo.rotateX(Math.PI / 2); }   // along z, like assembly.js
+    obj = new three.Mesh(geo, material(color));
+    if (edges && it.printed) obj.add(new three.LineSegments(new three.EdgesGeometry(geo, 35), new three.LineBasicMaterial({ color: 0x7a3a00 })));
+  }
+  if (off) {
+    try {
+      const b = localBoxOf(it), g = new three.BoxGeometry(b[3] - b[0] + 2, b[4] - b[1] + 2, b[5] - b[2] + 2);
+      const line = new three.LineSegments(new three.EdgesGeometry(g), new three.LineDashedMaterial({ color: 0xd23c3c, dashSize: 4, gapSize: 3 }));
+      g.dispose();
+      line.position.set((b[0] + b[3]) / 2, (b[1] + b[4]) / 2, (b[2] + b[5]) / 2);
+      line.computeLineDistances();
+      line.userData.outline = true;
+      obj.add(line);
+    } catch { /* an outline is a nicety */ }
+  }
+  obj.matrixAutoUpdate = false;
+  obj.matrix.fromArray(it.matrix);
+  (obj.userData ||= {}).item = it;
+  return obj;
 }
 
 // Keep the screen on (AR is hands-busy: you hold the phone over the table). The lock is
@@ -143,6 +250,7 @@ export class ARView {
     this.onOpen = onOpen; this.onClose = onClose;
     this.wakeLock = new ScreenWake(navigator, document, log);
     this.open_ = false; this.gen = 0;
+    this.jimFrame = null;                    // jim's LED matrix (setJimMatrix); null: "hi"
   }
 
   // Call straight from a tap: iOS only asks for motion access inside the tap.
@@ -226,8 +334,11 @@ export class ARView {
       const sw = el("span", "arswatch", null, li);
       sw.style.background = it.color;
       if (!it.printed) sw.classList.add("bought");
+      if (it.misfit) { li.classList.add("misfit"); sw.style.opacity = "0.5"; sw.style.outline = "1px dashed #d23c3c"; }
       li.appendChild(document.createTextNode(`${it.label}${it.printed ? " (print)" : ""}`));
     }
+    const off = this.items.length - mountedItems(this.items).length;
+    if (off) el("div", "arhint", `${off} part${off > 1 ? "s" : ""} with no room on the robot stand${off > 1 ? "" : "s"} beside it (red dashed outline)`, foot);
     const reset = el("button", "arbtn", "Reset view", bottom);
     reset.type = "button";
     reset.onclick = () => this.resetView();
@@ -279,28 +390,22 @@ export class ARView {
     this.layout();
   }
 
+  // one piece (itemObject); jim's model at the low level of detail (a phone draws AR every frame)
   meshFor(it) {
-    let geo;
-    if (it.kind === "part") {
-      geo = shellsGeometry(THREE, it.shells);
-    } else if (it.kind === "box") {
-      geo = new THREE.BoxGeometry(...it.size);
-    } else {
-      geo = new THREE.CylinderGeometry(it.size[0] / 2, it.size[0] / 2, it.size[2], 32);
-      geo.rotateX(Math.PI / 2);                                               // along z, like assembly.js
+    const obj = itemObject(THREE, it, { lod: "low", ledFrame: this.jimFrame, log: (m) => this.log(`ar: ${m}`) });
+    this.meshes.push(obj);
+    return obj;
+  }
+
+  // What jim's LED matrix shows: 8 x 13 (bool or 0..7), 104 values, or a word / icon name
+  // (models/unoq.js setMatrix). The page calls this with jim's current matrix (from his
+  // MQTT status); it's kept for the next open too. null: back to "hi".
+  setJimMatrix(frame) {
+    this.jimFrame = frame == null ? null : frame;
+    for (const m of this.meshes || []) {
+      if (m.userData.item?.model !== "unoq" || typeof m.setMatrix !== "function") continue;
+      try { m.setMatrix(ledContent(m.userData.item, this.jimFrame)); } catch (e) { this.log(`ar: jim's matrix: ${e.message}`); }
     }
-    const mat = new THREE.MeshStandardMaterial({ color: it.color, roughness: 0.55, metalness: it.printed ? 0.05 : 0.2,
-                                                 transparent: !it.printed, opacity: it.printed ? 1 : 0.88 });
-    const mesh = new THREE.Mesh(geo, mat);
-    mesh.matrixAutoUpdate = false;
-    mesh.matrix.fromArray(it.matrix);
-    mesh.userData.item = it;
-    if (it.printed) {
-      const edges = new THREE.LineSegments(new THREE.EdgesGeometry(geo, 35), new THREE.LineBasicMaterial({ color: 0x7a3a00 }));
-      mesh.add(edges);
-    }
-    this.meshes.push(mesh);
-    return mesh;
   }
 
   resetView() {
@@ -490,23 +595,38 @@ export class ARView {
     const ray = new THREE.Raycaster();
     this.scene.updateMatrixWorld(true);
     ray.setFromCamera(new THREE.Vector2(nx, ny), this.camera);
-    const hit = ray.intersectObjects(this.meshes, false)[0];
-    this.select(hit ? hit.object : null);
+    // a model is a group of meshes: climb from the mesh hit to the piece it belongs to
+    const hit = ray.intersectObjects(this.meshes, true).find((h) => h.object.isMesh && h.object.visible);
+    let o = hit ? hit.object : null;
+    while (o && !o.userData.item) o = o.parent;
+    this.select(o);
+  }
+
+  // highlight a piece (every lit material in it), remembering each one's own emissive
+  highlight(obj, on) {
+    obj.traverse((o) => {
+      for (const m of o.material ? [].concat(o.material) : []) {
+        if (!m.emissive) continue;
+        if (on) { m.userData.emissive0 ??= m.emissive.getHex(); m.emissive.setHex(0x553300); }
+        else if (m.userData.emissive0 != null) m.emissive.setHex(m.userData.emissive0);
+      }
+    });
   }
 
   select(mesh) {
-    if (this.selected) this.selected.material.emissive.setHex(0x000000);
+    if (this.selected) this.highlight(this.selected, false);
     this.selected = mesh;
     if (!mesh) { this.labelEl.hidden = true; return; }
-    mesh.material.emissive.setHex(0x553300);
+    this.highlight(mesh, true);
     const it = mesh.userData.item;
-    let text = `${it.label}: ${it.printed ? "you print this" : "you buy this"}`;
+    let text = `${itemLabel(it)}: ${it.printed ? "you print this" : "you buy this"}`;
     if (it.printed) {
       const s = (this.plan.stl || []).find((p) => p && p.name === it.name);
       try { text += ` · ${describe(it.name, s && s.params)}`; } catch { /* label only */ }
     } else {
       text += ` · ${it.size.map((v) => Math.round(v)).join(" x ")} mm`;
     }
+    if (misfit(it) && it.why) text += ` · ${it.why}`;
     this.labelEl.textContent = text;
     this.labelEl.hidden = false;
   }
@@ -519,7 +639,7 @@ export class ARView {
     cancelAnimationFrame(this.raf);
     if (this.onOrient) window.removeEventListener("deviceorientation", this.onOrient);
     if (this.onResize) window.removeEventListener("resize", this.onResize);
-    if (this.scene) this.scene.traverse((o) => { o.geometry?.dispose(); o.material?.dispose?.(); });
+    if (this.scene) disposeTree(this.scene);
     if (this.renderer) { this.renderer.dispose(); this.renderer.forceContextLoss?.(); }
     this.canvas?.remove(); this.ui?.remove();
     this.wrap.classList.remove("ar");

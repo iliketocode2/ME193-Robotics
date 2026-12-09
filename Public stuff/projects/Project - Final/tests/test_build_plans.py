@@ -34,9 +34,17 @@ def check(name, got, want):
 def shape_problems(plan):
     """Everything wrong with a plan against the PLAN JSON in SPEC.md (empty list = fine)."""
     bad = []
-    keys = {"goal", "summary", "have", "need", "wiring", "code", "stl", "steps"}
+    keys = {"goal", "summary", "have", "need", "wiring", "code", "stl", "steps", "board", "measure", "unused", "unknown"}
     if set(plan) != keys:
         bad.append(f"keys {sorted(plan)}")
+    if plan.get("board") != "unoq":
+        bad.append(f"board {plan.get('board')}")
+    for k in ("unused", "unknown"):
+        if not (isinstance(plan.get(k), list) and all(isinstance(x, str) and x for x in plan[k])):
+            bad.append(f"{k} not a list of non-empty str")
+    for m in plan.get("measure", []):
+        if not (isinstance(m, dict) and set(m) == {"id", "label", "what"} and isinstance(m["what"], list)):
+            bad.append(f"measure {m}")
     if not isinstance(plan.get("goal"), str) or not isinstance(plan.get("summary"), str):
         bad.append("goal/summary not str")
     for k in ("have", "need", "steps"):
@@ -173,7 +181,7 @@ check("lego double: right side", "le.MOTOR_RIGHT" in p["code"]["text"], True)
 check("lego double: stops both sides", "motor=le.MOTOR_BOTH" in p["code"]["text"], True)
 p = plan("turn right", INVENTORIES["lego double"])
 check("lego double turn", "dm.turn_right(90)" in p["code"]["text"], True)
-check("lego double turn: chassis stl", [s["name"] for s in p["stl"]], ["chassis_plate"])
+check("lego double turn: chassis, jim's tray and deck posts", [s["name"] for s in p["stl"]], ["chassis_plate", "unoq_tray", "deck_post"])
 p = plan("read the yaw", INVENTORIES["lego double"])
 check("lego double yaw", "dm.yaw()" in p["code"]["text"], True)
 
@@ -182,7 +190,8 @@ p = plan("point the servo to 45 degrees", INVENTORIES["servo only"])
 check("servo: arduino", p["code"]["language"], "arduino")
 check("servo: D9", any(w["to"] == "UNO Q D9" for w in p["wiring"]), True)
 check("servo: angle in code", "hold(45" in p["code"]["text"], True)
-check("servo: mount + adapter", sorted(s["name"] for s in p["stl"]), ["lego_servo_horn_adapter", "sg90_mount"])
+check("servo: base plate, mount on 2-pitch deck posts, adapter, jim's tray", sorted(s["name"] for s in p["stl"]),
+      ["chassis_plate", "deck_post", "lego_servo_horn_adapter", "sg90_mount", "unoq_tray"])
 check("servo: only jumpers missing", p["need"], ["3 jumper wires (male-to-female)"])
 p = plan("run the right motor", INVENTORIES["servo only"])
 check("servo only, run motor: still uses the servo", p["code"]["filename"], "servo_sweep.ino")
@@ -190,20 +199,20 @@ check("servo only, run motor: still uses the servo", p["code"]["filename"], "ser
 # DC + driver
 p = plan("drive forward", INVENTORIES["dc + driver"])
 check("dc: arduino", p["code"]["language"], "arduino")
-check("dc: L298N by default", "L298N" in p["code"]["text"], True)
+check("dc: a driver of unknown model -> Maker Drive wiring (D4)", ("Maker Drive" in p["code"]["text"], "L298N" in p["code"]["text"]), (True, False))
 check("dc: no driver missing", any("driver" in n for n in p["need"]), False)
 check("dc: common ground row", any("UNO Q GND" in w["to"] for w in p["wiring"]), True)
-check("dc: stls", [s["name"] for s in p["stl"]], ["chassis_plate", "tt_motor_mount"])
+check("dc: stls", [s["name"] for s in p["stl"]], ["chassis_plate", "tt_motor_mount", "unoq_tray", "deck_post"])
 # M3 x 25 left 0.8 mm past the nut through the 18.8 mm gearbox + 3 mm wall; x 30 leaves room for a washer or nylock
 check("dc: M3 x 30 motor bolts", any("M3 x 30" in s for s in p["steps"]) and not any("M3 x 25" in s for s in p["steps"]), True)
 check("dc: analogWrite", "analogWrite" in p["code"]["text"], True)
 
 # DC without a driver -> needs one
 p = plan("run the right motor", INVENTORIES["dc no driver"])
-check("dc no driver: uses the DC motor", p["have"], ["my 12V dc motor"])
-check("dc no driver: needs driver", "a motor driver (L298N or TB6612)" in p["need"], True)
+check("dc no driver: uses the DC motor", p["have"], ["my 12V dc motor", "Arduino UNO Q (jim)"])
+check("dc no driver: needs driver", "a motor driver (Cytron Maker Drive or TB6612)" in p["need"], True)
 check("dc no driver: needs battery", any("battery" in n for n in p["need"]), True)
-check("dc no driver: right motor on channel B", any(w["from"] == "L298N ENB" for w in p["wiring"]), True)
+check("dc no driver: right motor on channel B", any(w["from"] == "Maker Drive M2A" for w in p["wiring"]), True)
 check("dc no driver: summary mentions driver", "driver" in bp.summary(p), True)
 
 # empty
@@ -245,20 +254,21 @@ check("sized: plain servo -> SG90 mount", params(std, "sg90_mount"), {"servo": "
 check("sized: waving -> 88 mm arm (5 pitches)", params(std, "lego_servo_horn_adapter")["arm_pitches"], 5)
 check("sized: summary says the parts were sized", "parts sized for you to print" in bp.summary(std), True)
 check("sized: plain servo goal keeps standard parts and wording",
-      ([s["params"] for s in plan("move the servo", ["servo"])["stl"]], "parts to print" in bp.summary(plan("move the servo", ["servo"]))),
-      ([{"servo": "sg90", "hole_d": 4.8}, {"arm_pitches": 2, "hole_d": 4.8}], True))
+      ([params(plan("move the servo", ["servo"]), n) for n in ("sg90_mount", "lego_servo_horn_adapter")],
+       "parts to print" in bp.summary(plan("move the servo", ["servo"]))),
+      ([{"servo": "sg90", "hole_d": 4.8}, bp._defaults("lego_servo_horn_adapter")], True))
 check("sized: an angle -> 56 mm pointer (3 pitches)",
       params(plan("point the servo to 45 degrees", ["servo"]), "lego_servo_horn_adapter")["arm_pitches"], 3)
 check("sized: MG996R servo -> its mount", params(plan("wave an arm", ["MG996R servo"]), "sg90_mount")["servo"], "mg996r")
 check("sized: MG90S", params(plan("wave an arm", ["mg 90s servo"]), "sg90_mount")["servo"], "mg90s")
 car = plan("build a robot car", ["2 TT motors", "L298N motor driver", "4 AA battery pack"])
-check("sized: DC car with L298N + AA -> 14 x 10 plate", params(car, "chassis_plate"), {"nx": 14, "ny": 10, "hole_d": 4.8})
-check("sized: DC car with TB6612 + LiPo -> 14 x 8",
-      params(plan("build a robot car", ["2 TT motors", "TB6612", "2S lipo"]), "chassis_plate")[("nx")], 14)
-check("sized: TB6612 + LiPo ny", params(plan("build a robot car", ["2 TT motors", "TB6612", "2S lipo"]), "chassis_plate")["ny"], 8)
-check("sized: '10 by 6' plate", params(plan("build a robot car on a 10 by 6 plate", ["2 TT motors"]), "chassis_plate")[("nx")], 10)
-check("sized: '6x10' -> longer side first",
-      [params(plan("build a robot car on a 6x10 plate", ["2 TT motors"]), "chassis_plate")[k] for k in ("nx", "ny")], [10, 6])
+check("sized: DC car with L298N + AA -> 14 x 10 plate (layouts.car_tt_l298n)", params(car, "chassis_plate"), {"nx": 14, "ny": 10, "hole_d": 4.8})
+check("sized: DC car with TB6612 + LiPo -> 14 x 10, 2-pitch deck posts (layouts)",
+      ([params(plan("build a robot car", ["2 TT motors", "TB6612", "2S lipo"]), "chassis_plate")[k] for k in ("nx", "ny")],
+       params(plan("build a robot car", ["2 TT motors", "TB6612", "2S lipo"]), "deck_post")["pitches"]), ([14, 10], 2))
+check("sized: '10 by 6' plate clamps up to 14 x 10", params(plan("build a robot car on a 10 by 6 plate", ["2 TT motors"]), "chassis_plate")[("nx")], 14)
+check("sized: a servo base keeps the size asked (no car minimum)",
+      [params(plan("wave an arm on a 9x12 plate", ["servo"]), "chassis_plate")[k] for k in ("nx", "ny")], [12, 9])
 check("sized: '40 by 40' clamps", [params(plan("drive forward on a 40 by 40 plate", ["2 TT motors"]), "chassis_plate")[k]
                                    for k in ("nx", "ny")], [14, 10])
 check("sized: pins too tight -> 5.0 mm holes",
@@ -268,8 +278,8 @@ check("sized: motor holes 18 mm apart -> slot_dy 9",
       params(plan("run a motor, my motor's holes are 18 mm apart", ["TT motor", "L298N", "battery"]), "tt_motor_mount")["slot_dy"], 9.0)
 check("sized: 40 mm apart clamps to 9.5 (a wider slot runs into the base)",
       params(plan("run a motor, holes 40 mm apart", ["TT motor", "L298N", "battery"]), "tt_motor_mount")["slot_dy"], 9.5)
-check("sized: LEGO car keeps the 12 x 8 plate", params(plan("build a robot car", INVENTORIES["lego only"]), "chassis_plate"),
-      {"nx": 12, "ny": 8, "hole_d": 4.8})
+check("sized: LEGO car -> 14 x 10 plate (layouts.car_lego)", params(plan("build a robot car", INVENTORIES["lego only"]), "chassis_plate"),
+      {"nx": 14, "ny": 10, "hole_d": 4.8})
 # review (Dec 7): words that aren't about sizes leave the parts standard
 for g, inv in [("make a tight turn", INVENTORIES["lego only"]), ("drive in a tight circle", INVENTORIES["lego only"]),
                ("drive the car so it doesn't wobble", ["2 TT motors"]), ("build a 4x4 robot car", ["2 TT motors"]),
@@ -282,8 +292,8 @@ check("review: 'loose technic pins' in the inventory isn't a fit complaint",
 check("review: iOS curly apostrophe 'pins won’t fit' -> 5.0",
       params(plan("wave an arm, the pins won’t fit", ["servo"]), "sg90_mount")["hole_d"], 5.0)
 check("review: 'the holes are too tight' -> 5.0", params(plan("wave an arm, the holes are too tight", ["servo"]), "sg90_mount")["hole_d"], 5.0)
-check("review: 'a plate of 10 x 6'", [params(plan("build a robot car on a plate of 10 x 6", ["2 TT motors"]), "chassis_plate")[k]
-                                      for k in ("nx", "ny")], [10, 6])
+check("review: 'a plate of 10 x 6' (read; a servo base is at least jim's 9 x 7 tray)",
+      [params(plan("wave an arm on a plate of 10 x 6", ["servo"]), "chassis_plate")[k] for k in ("nx", "ny")], [10, 7])
 _big = plan("drive forward on a 40 by 40 plate", ["2 TT motors"])
 check("review: the plate's text says the clamped size", [s["why"] for s in _big["stl"] if s["name"] == "chassis_plate"][0]
       .startswith("the robot's base, 14 x 10 holes"), True)
@@ -298,17 +308,16 @@ for _n, _in, _want in [("tt_motor_mount", {"slot_dy": 7.125}, 7.25), ("tt_motor_
                        ("chassis_plate", {"hole_d": float("nan")}, 4.8), ("chassis_plate", {"hole_d": float("inf")}, 4.8)]:
     _k = next(iter(_in))
     check(f"clamp like JS: {_n} {_in}", bp._clamp(_n, _in)[_k], _want)
-# PART_LIMITS is a copy of stl.js LIMITS: they must agree
-import re as _re  # noqa: E402
-_js = (ROOT / "remote" / "site" / "stl.js").read_text(encoding="utf8")
+# PART_LIMITS comes from components.json "printed", which stl.js LIMITS reads too
+# (tests/test_components.mjs checks the JS side): they must agree
+_printed = json.loads((ROOT / "remote" / "site" / "data" / "components.json").read_text(encoding="utf8"))["printed"]
+check("limits match components.json: same parts", sorted(bp.PART_LIMITS), sorted(_printed))
 for _name, _lims in bp.PART_LIMITS.items():
     for _k, _l in _lims.items():
         if _l["type"] == "enum":
             continue
-        _want = f'{_l["min"]:g}, max: {_l["max"]:g}'
-        _found = _re.search(r"min: ([\d.]+), max: ([\d.]+)", _js[_js.index(f"{_k}: {{") if _k != "hole_d" else _js.index("const HOLE_D"):])
-        check(f"limits match stl.js: {_name}.{_k}", f"{float(_found.group(1)):g}, max: {float(_found.group(2)):g}", _want)
-check("limits match stl.js: servo presets", all(f"{s}: {{ label" in _js for s in bp.PART_LIMITS["sg90_mount"]["servo"]["values"]), True)
+        check(f"limits match components.json: {_name}.{_k}", _l, _printed[_name]["limits"][_k])
+check("limits match components.json: servo presets", bp.PART_LIMITS["sg90_mount"]["servo"], _printed["sg90_mount"]["limits"]["servo"])
 check("sized: summaries stay <= 300 chars",
       max(len(bp.summary(plan(g, inv))) for g in ("build a robot car, pins are too tight", "wave an arm", "drive forward")
           for inv in INVENTORIES.values()) <= 300, True)
@@ -316,11 +325,15 @@ check("sized: summaries stay <= 300 chars",
 # --- live session, Dec 8: driver-aware wiring, readable goals, tweaks, merged inventory ----
 TAUGHT = ["12V dc motor", "H bridge dc motor", "PMSTK maker Drive motor driver", "voltage divider"]
 froms = lambda p: [w["from"] for w in p["wiring"]]
-for name, inv in [("no driver", ["2 TT motors", "battery"]), ("L298N", ["2 TT motors", "L298N", "battery"]),
-                  ("unknown 'H bridge'", ["2 TT motors", "H bridge board", "battery"])]:
+p = bp.make_plan("build a robot car", ["2 TT motors", "L298N", "battery"], {})
+check("driver: L298N -> L298N wiring and sketch", ("L298N ENA" in froms(p), "analogWrite(en" in p["code"]["text"]), (True, True))
+check("driver: L298N 5V output is never wired to jim", any(w["from"] == "L298N 5V output" and w["to"] == "nothing"
+                                                         and "never" in w["note"] for w in p["wiring"]), True)
+# decision D4 (Dec 8): no driver, or one jim can't name, -> the Cytron Maker Drive
+for name, inv in [("no driver", ["2 TT motors", "battery"]), ("unknown 'H bridge'", ["2 TT motors", "H bridge board", "battery"])]:
     p = bp.make_plan("build a robot car", inv, {})
-    check(f"driver: {name} -> L298N wiring and sketch",
-          ("L298N ENA" in froms(p), "analogWrite(en" in p["code"]["text"]), (True, True))
+    check(f"driver: {name} -> Maker Drive wiring and sketch",
+          ("Maker Drive M1A" in froms(p), "analogWrite(in1" in p["code"]["text"], "L298N" in json.dumps(p)), (True, True, False))
 md = bp.make_plan("build a robot", TAUGHT + ["battery pack", "jumper wires"], {})
 check("driver: session parts -> Maker Drive wiring (M1A/M1B on D5/D6, M2A/M2B on D10/D11)",
       [(w["from"], w["to"]) for w in md["wiring"][:5] if w["to"].startswith("UNO Q D")],
@@ -355,7 +368,8 @@ check("size_tweaks: bolt spacing", bp.size_tweaks("my motor's holes are 18 mm ap
 check("size_tweaks: 'redesign with M3 screws' is nothing jim can size", bp.size_tweaks("use M3 screws"), {})
 tw = bp.make_plan("a motor that spins", ["TT motor", "L298N", "battery"], {}, tweak="the pins are too tight")
 check("tweak: sizes the parts but never changes what's built",
-      (tw["goal"], [s["params"]["hole_d"] for s in tw["stl"]]), ("a motor that spins", [5.0]))
+      (tw["goal"], [(s["name"], s["params"]["hole_d"]) for s in tw["stl"]]),
+      ("a motor that spins", [("tt_motor_mount", 5.0), ("unoq_tray", 5.0)]))
 
 check("merge: spoken battery and wires added to the taught parts",
       bp.merge_inventory(TAUGHT, [{"name": "battery pack", "known": True}, {"name": "jumper wires", "known": True}]),
@@ -384,18 +398,189 @@ check("review: merge keeps every driver name (not deduped by kind)",
       bp.merge_inventory(TAUGHT, [{"name": "TB6612 motor driver", "known": True}]), TAUGHT + ["TB6612 motor driver"])
 check("review: tweak dict sizes the plate and holes together",
       params(bp.make_plan("a robot car", ["2 TT motors", "L298N", "battery"], {}, tweak={"nx": 10, "ny": 6, "hole_d": 5.0}),
-             "chassis_plate"), {"nx": 10, "ny": 6, "hole_d": 5.0})
+             "chassis_plate"), {"nx": 14, "ny": 10, "hole_d": 5.0})
 check("review: size said in the goal beats an earlier remark",
-      params(bp.make_plan("a robot car with an 8 by 5 plate", ["2 TT motors", "L298N", "battery"], {},
-                          tweak={"nx": 10, "ny": 6}), "chassis_plate")["nx"], 8)
+      params(bp.make_plan("a robot arm with a 10 by 8 plate", ["servo"], {},
+                          tweak={"nx": 12, "ny": 8}), "chassis_plate")["nx"], 10)
 check("review: string tweak still works", params(bp.make_plan("a robot car", ["2 TT motors", "L298N", "battery"], {},
                                                               tweak="the pins are too tight"), "chassis_plate")["hole_d"], 5.0)
 sg = bp.suggest(["2 TT motors", "L298N", "battery", "wheels", "caster", "jumper wires"], {}, tweak={"hole_d": 5.0})
 check("review: suggest applies the CAD remarks", {s["params"]["hole_d"] for s in sg["stl"]}, {5.0})
 check("review: plate and bolt limits for the clamping replies", (bp.plate_limits(), bp.bolt_limits()),
-      (((4, 3), (14, 10)), (14.0, 19.0)))
-check("review: only driving builds have a plate", [bp.has_plate(g) for g in ("a robot car", "a robot arm", "drive forward")],
-      [True, False, True])
+      (((14, 10), (14, 10)), (14.0, 19.0)))
+check("plate limits per kind: a servo / IMU base goes down to jim's tray (9 x 7)",
+      [bp.plate_limits(k) for k in ("car", "servo", "imu")], [((14, 10), (14, 10)), ((9, 7), (14, 10)), ((9, 7), (14, 10))])
+check("plate kind from the goal", [bp.plate_kind(g) for g in ("a robot car", "a robot arm", "read the yaw", "sing")],
+      ["car", "servo", "imu", "car"])
+check("plate builds: cars, plus servo and IMU bases", [bp.has_plate(g) for g in ("a robot car", "a robot arm", "drive forward", "sing")],
+      [True, True, True, False])
+
+# --- Stage 1: jim (the UNO Q) is in every plan, powered untethered (PLAN_fidelity.md 1.2, 1.9) ---------
+POWER_TO = ("UNO Q USB-C", "UNO Q VIN", "UNO Q 5V")
+JIM = "Arduino UNO Q (jim)"
+VIN_MIN = json.loads((ROOT / "remote" / "site" / "data" / "components.json").read_text(encoding="utf8"))[
+    "components"]["unoq"]["power"]["vin"][0]
+missing = []
+for inv_name, inv in list(INVENTORIES.items()) + [("lipo only", ["2 TT motors", "2S LiPo", "TB6612"]),
+                                                  ("power bank", ["servo", "Anker power bank"])]:
+    for goal in GOALS:
+        for hw in HARDWARE:
+            pl = bp.make_plan(goal, inv, hw)
+            rows = pl["wiring"]
+            why = [w for w, ok in [
+                ("jim in have", JIM in pl["have"]), ("board key", pl["board"] == "unoq"),
+                ("a UNO Q row", any("UNO Q" in w["to"] or "UNO Q" in w["from"] for w in rows)),
+                ("a row powers jim", any(w["to"] in POWER_TO for w in rows)),
+                ("VIN only from a LiPo, with the 7 V note", all(f"{VIN_MIN:.1f} V" in w["note"] and w["from"] == "battery +"
+                                                               for w in rows if w["to"] == "UNO Q VIN")),
+                ("jim's tray when anything is printed", not pl["stl"] or any(s["name"] == "unoq_tray" for s in pl["stl"])),
+                ("2-motor plates >= 12 x 8", all(s["params"]["nx"] >= 12 and s["params"]["ny"] >= 8
+                                                 for s in pl["stl"] if s["name"] == "chassis_plate")),
+                ("DC steps say M3 x 30 bolts and nuts", pl["code"]["language"] != "arduino" or not any(s["name"] == "tt_motor_mount" for s in pl["stl"])
+                 or any("M3 x 30 bolts and nuts" in s for s in pl["steps"]))] if not ok]
+            if why:
+                missing.append((inv_name, goal, why))
+check("every plan: jim in have, board key, a UNO Q row, jim powered, safe VIN, tray, plate, bolts", missing, [])
+check("suggest plans carry the Stage 1 keys too", [all(k in bp.suggest(inv, {}) for k in ("board", "measure", "unused", "unknown"))
+                                                  for inv in (INVENTORIES["free text"], [], ["flux capacitor"])], [True] * 3)
+
+car = plan("build a robot car", ["2 TT motors", "battery", "Maker Drive"])
+check("power: AA pack only -> a power bank need, USB-C row", (bp.POWER_BANK_NEED in car["need"],
+      any(w["to"] == "UNO Q USB-C" for w in car["wiring"]), any(w["to"] == "UNO Q VIN" for w in car["wiring"])), (True, True, False))
+lipo = plan("build a robot car", ["2 TT motors", "2S LiPo", "Maker Drive"])
+check("power: 2S LiPo and no AA pack -> VIN row, no power bank need",
+      (any(w["from"] == "battery +" and w["to"] == "UNO Q VIN" for w in lipo["wiring"]), bp.POWER_BANK_NEED in lipo["need"]), (True, False))
+check("power: the LiPo also feeds the driver", any(w["from"] == "battery +" and w["to"] == "Maker Drive VB+" for w in lipo["wiring"]), True)
+check("power: a bare '18650 cell' (maybe one 3.7 V cell) never goes to VIN",
+      any(w["to"] == "UNO Q VIN" for w in plan("build a robot car", ["2 TT motors", "18650 cell"])["wiring"]), False)
+check("power: AA pack and LiPo -> the AA pack runs the motors, jim on a power bank",
+      any(w["to"] == "UNO Q VIN" for w in plan("build a robot car", ["2 TT motors", "2S LiPo", "battery"])["wiring"]), False)
+bank = plan("build a robot car", ["2 TT motors", "battery", "Anker power bank"])
+check("power: a power bank you have is used", ("Anker power bank" in bank["have"], bp.POWER_BANK_NEED in bank["need"]), (True, False))
+check("power: a desk build (servo) needs no power bank", bp.POWER_BANK_NEED in plan("wave", ["servo", "jumper wires"])["need"], False)
+check("power: jim in have, last (spoken lists start with your parts)", car["have"][-1], JIM)
+check("power: 'Arduino UNO Q' in the inventory isn't listed twice", plan("wave", ["servo", "Arduino UNO Q"])["have"].count(JIM), 1)
+
+p = plan("build a robot car on a 10 by 6 plate", ["2 TT motors", "battery"])
+plate = next(s for s in p["stl"] if s["name"] == "chassis_plate")
+check("plate: '10 by 6' -> 14 x 10 and the why says why", ((plate["params"]["nx"], plate["params"]["ny"]),
+      "(10 x 6 is too small for two motors, the driver, the battery, the power bank and jim)" in plate["why"]), ((14, 10), True))
+check("plate: a 2-motor DC car defaults to layouts.car_tt", params(plan("build a robot car", ["2 TT motors"]), "chassis_plate")["nx"],
+      bp.components.layout("car_tt")["plate"][0])
+check("plate: servo base from layouts.servo", [params(plan("wave", ["servo"]), "chassis_plate")[k] for k in ("nx", "ny")],
+      bp.components.layout("servo")["plate"])
+check("plate: IMU base + tray", [s["name"] for s in plan("read the yaw", ["MPU6050"])["stl"]], ["chassis_plate", "unoq_tray"])
+check("lego: single motor -> tray only", [s["name"] for s in plan("run the right motor", INVENTORIES["lego only"])["stl"]], ["unoq_tray"])
+check("lego: car -> plate, tray, 4 deck posts", [s["name"] for s in plan("build a robot car", INVENTORIES["lego double"])["stl"]],
+      ["chassis_plate", "unoq_tray", "deck_post"])
+check("lego: Bluetooth row stays", plan("drive forward", INVENTORIES["lego double"])["wiring"][0]["to"], "jim / your computer (Bluetooth)")
+check("deck posts: pitches from defaults", params(car, "deck_post")["pitches"], bp.DEFAULTS["deck_posts_pitches"])
+check("tray: fastener from defaults", params(car, "unoq_tray")["fastener"], bp.DEFAULTS["fastener"])
+
+one = plan("run the right motor", ["TT motor", "L298N", "battery"])
+check("bolts: 1-motor plan says '2 M3 x 30 bolts and nuts' first (build.js boltsFrom reads the first count)",
+      __import__("re").search(r"(\d+)\s+M3 x 30 bolts and nuts", " ".join(one["steps"])).group(1), "2")
+check("bolts: 2-motor plan says 4 first", __import__("re").search(r"(\d+)\s+M3 x 30 bolts and nuts", " ".join(car["steps"])).group(1), "4")
+check("bolts: 1-motor plan prints no deck posts", [s["name"] for s in one["stl"]], ["tt_motor_mount", "unoq_tray"])
+
+odd = plan("build a robot car", ["2 TT motors", "battery", "HC-SR04", "flux capacitor"])
+check("unused: HC-SR04 (ultrasonic kind) is listed as unused", (bp.part_kind("HC-SR04"), odd["unused"]), ("ultrasonic", ["HC-SR04"]))
+check("unknown: 'flux capacitor' matches no kind", odd["unknown"], ["flux capacitor"])
+check("unknown: the summary mentions it in one clause", "flux capacitor" in odd["summary"] and len(odd["summary"]) <= 300, True)
+check("unused: a second driver the plan doesn't wire", md["unused"], ["H bridge dc motor"])
+check("kinds: power bank, UNO Q, ultrasonic; bare 'Arduino' is not jim",
+      [bp.part_kind(n) for n in ("Anker power bank", "Arduino UNO Q", "jim", "ultrasonic sensor", "Arduino Nano", "jim's servo")],
+      ["power_bank", "unoq", "unoq", "ultrasonic", None, "servo"])
+check("measure: lists unverified parts the plan uses (jim first)", (car["measure"][0]["id"], car["measure"][0]["label"],
+      all(m["what"] for m in car["measure"])), ("unoq", JIM, True))
+check("suggest: HC-SR04 and a power bank alone can't build anything that moves",
+      bp.suggest(["HC-SR04", "power bank"], {})["summary"].startswith("I can't build anything that moves"), True)
+check("unknown goal: jim in have, a power row", (JIM in plan("sing a song", ["servo"])["have"],
+      any(w["to"] == "UNO Q USB-C" for w in plan("sing a song", [])["wiring"])), (True, True))
+
+mg = plan("wave an arm", ["MG996R servo"])
+check("MG996R: horn adapter gets horn=mg996r", params(mg, "lego_servo_horn_adapter").get("horn"), "mg996r")
+check("SG90: no horn param unless printed limits name one",
+      "horn" in params(plan("wave an arm", ["servo"]), "lego_servo_horn_adapter"),
+      "horn" in bp.PART_LIMITS["lego_servo_horn_adapter"])
+
+# --- review of Stage 1A: pack voltage vs the driver, MG996R supply, 1-cell packs, enlarged plates ---
+def _bplus(pl):
+    return [w for w in pl["wiring"] if w["from"] == "battery +" and not w["to"].startswith("UNO Q")]
+
+
+for inv in (["2 TT motors", "3S LiPo 11.1V"], ["2 TT motors", "12V battery pack"], ["2 TT motors", "9V battery"]):
+    pl = plan("build a robot car", inv)
+    check(f"over 9.5 V, no driver named -> TB6612, never the Maker Drive: {inv[1]!r}",
+          ([w["to"] for w in _bplus(pl)], "Maker Drive" in json.dumps(pl["wiring"])), (["TB6612 VM"], False))
+over = plan("build a robot car", ["2 TT motors", "3S lipo", "Maker Drive"])
+check("named Maker Drive + 3S: kept, the battery row says NOT, a 2S pack / buck converter is needed",
+      (_bplus(over)[0]["to"], _bplus(over)[0]["note"].startswith("NOT with your 3S lipo: 12.6 V"),
+       any("2S pack or a buck converter" in n and "9.5 V" in n for n in over["need"])), ("Maker Drive VB+", True, True))
+check("4 x AA keeps the Maker Drive (6.4 V)", _bplus(plan("build a robot car", ["2 TT motors", "4xAA battery pack"]))[0]["to"], "Maker Drive VB+")
+check("an unnamed 'H bridge' with a 3S pack -> TB6612 wiring",
+      _bplus(plan("build a robot car", ["2 TT motors", "H bridge board", "3S LiPo"]))[0]["to"], "TB6612 VM")
+vin3 = next(w for w in plan("build a robot car", ["2 TT motors", "3S LiPo", "TB6612"])["wiring"] if w["to"] == "UNO Q VIN")
+check("VIN note for a 3S pack says 3S, inside 7-24 V", ("3S LiPo (9-12.6 V)" in vin3["note"], "2S" in vin3["note"]), (True, False))
+check("no VIN from a 6S pack (25.2 V full is over 24 V)",
+      any(w["to"] == "UNO Q VIN" for w in plan("build a robot car", ["2 TT motors", "6S LiPo", "L298N"])["wiring"]), False)
+one_cell = plan("build a robot car", ["2 TT motors", "18650 cell", "L298N"])
+check("1-cell pack + L298N: the ~2 V drop note", "barely runs the motors" in _bplus(one_cell)[0]["note"], True)
+check("1-cell pack: not measured or laid out as a 2S LiPo", ("lipo_2s" in [m["id"] for m in one_cell["measure"]],
+      bp.components.component_for("1S lipo")), (False, None))
+check("9 V battery is no 4 x AA holder", "aa4_keystone_2477" in [m["id"] for m in plan("build a robot car", ["2 TT motors", "9V battery"])["measure"]], False)
+mg = plan("wave an arm", ["MG996R servo"])
+check("MG996R: the separate supply is a need", any("separate 5-6 V supply for the MG996R" in n for n in mg["need"]), True)
+mg = plan("wave an arm", ["MG996R servo", "4xAA battery pack"])
+check("MG996R + 4 x AA: the holder is in have, not unused, nothing else needed for power",
+      ("4xAA battery pack" in mg["have"], mg["unused"], any("supply" in n for n in mg["need"])), (True, [], False))
+small = plan("build a robot car on a 10 by 6 plate", ["2 TT motors", "battery"])
+check("enlarged plate: said, not 'sized for you'", ("I enlarged the plate to 14 x 10: 10 x 6 is too small" in small["summary"],
+      "sized for you" in small["summary"]), (True, False))
+
+# --- re-decision (Dec 9): small power bank on the car, 14 x 10 minimum car plate, layout table rows ---
+_bank = bp.components.component("power_bank_5v3a")
+check("power bank need names the size limit from components.json",
+      ("no bigger than %g x %g x %g mm" % tuple(_bank["max_envelope"])) in bp.POWER_BANK_NEED, True)
+check("every 2-motor car plate is at least defaults.min_car_plate",
+      all((params(plan(g, inv), "chassis_plate")["nx"], params(plan(g, inv), "chassis_plate")["ny"]) >= tuple(bp.DEFAULTS["min_car_plate"])
+          for g in ("build a robot car", "drive forward on a 4 by 3 plate") for inv in (["2 TT motors"], INVENTORIES["lego double"])), True)
+misfit = plan("build a robot car", ["2 TT motors", "L298N", "4xAA battery pack"])
+_lay = bp.components.layout("car_tt_l298n_aa4_keystone_2477")
+check("layout fit: false (L298N + 4 x AA) -> its suggest and why in need, and said in the summary",
+      (_lay["fit"], any(_lay["suggest"] in n and _lay["why"] in n for n in misfit["need"]),
+       f"These parts don't all fit on the plate: {_lay['suggest']}." in misfit["summary"]), (False, True, True))
+check("deck posts: height from the layout (TB6612 + 2S -> 2 pitches; Maker Drive + 4 x AA -> 4)",
+      [params(plan("build a robot car", inv), "deck_post")["pitches"] for inv in (["2 TT motors", "TB6612", "2S LiPo"], ["2 TT motors", "4xAA battery pack"])],
+      [bp.components.layout("car_tt_tb6612_sparkfun_lipo_2s")["deck_pitches"], bp.components.layout("car_tt_maker_drive_aa4_keystone_2477")["deck_pitches"]])
+sg = plan("wave an arm", ["SG90 servo"])
+check("SG90 arm: 4 deck posts, 2 pitches, lift the servo mount; the step says so",
+      (params(sg, "deck_post")["pitches"], "Pin the 4 deck posts into the plate and pin the servo mount on top." in sg["steps"]), (2, True))
+mgp = plan("wave an arm", ["MG996R servo"])
+check("MG996R arm: no deck posts (layouts.servo_mg996r fit: false), stands on the table",
+      ("deck_post" in [s["name"] for s in mgp["stl"]], "Stand the MG996R on the table in front of the plate." in mgp["steps"]), (False, True))
+check("servo base from layouts.servo_<model>", [params(sg, "chassis_plate")[k] for k in ("nx", "ny")], bp.components.layout("servo_sg90")["plate"])
+check("IMU base from layouts.imu, not the car minimum", [params(plan("read the yaw", ["MPU6050"]), "chassis_plate")[k] for k in ("nx", "ny")],
+      bp.components.layout("imu")["plate"])
+
+# --- integrated Stage 0+1 review ---------------------------------------------------------
+check("an arm's '8 by 5' plate is enlarged to jim's tray (9 x 7), never smaller",
+      [params(plan("a robot arm with an 8 by 5 plate", ["servo"]), "chassis_plate")[k] for k in ("nx", "ny")], [9, 7])
+check("IMU '4 by 3' plate -> 9 x 7", [params(plan("read the yaw on a 4 by 3 plate", ["MPU6050"]), "chassis_plate")[k] for k in ("nx", "ny")], [9, 7])
+_duty = lambda inv: int(__import__("re").search(r"MAX_DUTY = (\d+)", plan("build a robot car", inv)["code"]["text"]).group(1))
+check("PWM cap keeps TT motors near 6 V: 3S 47 %, 2S 71 %, 4 x AA 100 %",
+      [_duty(["2 TT motors", "3S LiPo", "TB6612"]), _duty(["2 TT motors", "2S LiPo"]), _duty(["2 TT motors", "4xAA battery pack"])], [47, 71, 100])
+check("the cap is used by motor() and explained", all(x in plan("build a robot car", ["2 TT motors", "3S LiPo", "TB6612"])["code"]["text"]
+      for x in ("constrain(speed, -MAX_DUTY, MAX_DUTY)", "TT motors are 3-6 V")), True)
+lp = plan("build a robot car", ["2 TT motors", "2S LiPo"])
+check("LiPo on VIN: the plate text has no power bank", "power bank" in lp["stl"][0]["why"], False)
+check("AA pack: the plate text carries the power bank", "the power bank" in plan("build a robot car", ["2 TT motors", "battery"])["stl"][0]["why"], True)
+mgf = plan("wave an arm", ["MG996R servo", "4xAA battery pack", "jumper wires"])
+check("MG996R: no spot on the plate is said (summary and mount text)",
+      ("stand the servo on the table" in mgf["summary"], "has no spot on the plate" in next(s["why"] for s in mgf["stl"] if s["name"] == "sg90_mount")),
+      (True, True))
+check("power bank need: 5 V / 3 A recommended, brown-out warning, size limit",
+      all(x in bp.POWER_BANK_NEED for x in ("5 V / 3 A recommended", "brown out", "41 x 30 x 40 mm")), True)
 
 # summary()
 check("summary of junk", bp.summary(None), "")

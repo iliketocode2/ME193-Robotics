@@ -62,6 +62,18 @@ def ssh(command, stdin=None, check=True, stream=True):
     return r
 
 
+def check_components():
+    """Stop before touching the board if unoq_app/python/components.json is stale.
+
+    It is generated from remote/site/data/components.json (tools/sync_components.py);
+    a stale copy would give jim different part sizes from the phone page.
+    """
+    sys.path.insert(0, str(HERE))
+    import sync_components
+    if sync_components.main(["--check"]) != 0:
+        sys.exit("components.json copies are out of date: run python tools/sync_components.py, then deploy again")
+
+
 def app_tarball():
     buf = io.BytesIO()
     with tarfile.open(fileobj=buf, mode="w:gz") as tar:
@@ -91,6 +103,7 @@ def main():
         ssh(f"arduino-app-cli app stop {REMOTE_APP}", check=False)
         return
 
+    check_components()
     ssh(f"arduino-app-cli app stop {REMOTE_APP} >/dev/null 2>&1; true", check=False)
     data = app_tarball()
     print(f"copying {len(data) // 1024} KB to {REMOTE_APP}", flush=True)
