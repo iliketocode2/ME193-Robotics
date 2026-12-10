@@ -1,0 +1,685 @@
+{
+ "metrics": {
+  "n": 24,
+  "outcome_accuracy": 1.0,
+  "route_accuracy": 1.0,
+  "archetype_accuracy": 1.0,
+  "archetype_n": 10,
+  "caps_precision": 0.9231,
+  "caps_recall": 0.8889,
+  "caps_f1": 0.9057,
+  "false_refusal_rate": 0.0,
+  "refusals_expected": 8,
+  "missed_refusals": 0,
+  "missed_hard_refusals": 0,
+  "missed_hard_ids": [],
+  "refusal_code_accuracy": 1.0,
+  "refusal_quality": 1.0,
+  "closest_accuracy": null,
+  "must_have_token_rate": 1.0,
+  "must_not_hits": 0,
+  "invariant_violations": 0,
+  "case_pass_rate": 0.8333,
+  "per_category": {
+   "realistic": {
+    "n": 14,
+    "outcome_ok": 14,
+    "pass": 11
+   },
+   "unrealistic": {
+    "n": 6,
+    "outcome_ok": 6,
+    "pass": 6
+   },
+   "borderline": {
+    "n": 4,
+    "outcome_ok": 4,
+    "pass": 3
+   }
+  },
+  "p95_ms": 57.15
+ },
+ "targets": [
+  {
+   "metric": "route_accuracy",
+   "value": 1.0,
+   "target": ">= 0.9",
+   "ok": true
+  },
+  {
+   "metric": "archetype_accuracy",
+   "value": 1.0,
+   "target": ">= 0.85",
+   "ok": true
+  },
+  {
+   "metric": "caps_f1",
+   "value": 0.9057,
+   "target": ">= 0.85",
+   "ok": true
+  },
+  {
+   "metric": "false_refusal_rate",
+   "value": 0.0,
+   "target": "<= 0.05",
+   "ok": true
+  },
+  {
+   "metric": "missed_hard_refusals",
+   "value": 0,
+   "target": "<= 0",
+   "ok": true
+  },
+  {
+   "metric": "refusal_quality",
+   "value": 1.0,
+   "target": ">= 1.0",
+   "ok": true
+  },
+  {
+   "metric": "invariant_violations",
+   "value": 0,
+   "target": "<= 0",
+   "ok": true
+  }
+ ],
+ "cases": [
+  {
+   "id": "D001",
+   "cat": "realistic",
+   "group": "line_follower",
+   "goal": "i want a car that drives along the tape track on the table",
+   "outcome": "design",
+   "expected_outcome": [
+    "design"
+   ],
+   "outcome_ok": true,
+   "route": "compose",
+   "route_ok": true,
+   "archetype": "line_follower",
+   "archetype_ok": true,
+   "caps": {
+    "tp": 2,
+    "fn": 0,
+    "fp": 0,
+    "missing": [],
+    "extra": []
+   },
+   "must_have_missing": [],
+   "must_not_hit": [],
+   "must_have_n": 2,
+   "must_not_n": 1,
+   "problems": [],
+   "pass": true
+  },
+  {
+   "id": "D002",
+   "cat": "realistic",
+   "group": "line_follower",
+   "goal": "robot car that follows a line and stops at the end",
+   "outcome": "design",
+   "expected_outcome": [
+    "design"
+   ],
+   "outcome_ok": true,
+   "route": "compose",
+   "route_ok": true,
+   "archetype": "line_follower",
+   "archetype_ok": true,
+   "caps": {
+    "tp": 2,
+    "fn": 0,
+    "fp": 0,
+    "missing": [],
+    "extra": []
+   },
+   "must_have_missing": [],
+   "must_not_hit": [],
+   "must_have_n": 2,
+   "must_not_n": 1,
+   "problems": [],
+   "pass": true
+  },
+  {
+   "id": "D003",
+   "cat": "realistic",
+   "group": "obstacle_avoider",
+   "goal": "i want a roomba kind of thing that turns away from furniture",
+   "outcome": "design",
+   "expected_outcome": [
+    "design"
+   ],
+   "outcome_ok": true,
+   "route": "compose",
+   "route_ok": true,
+   "archetype": "obstacle_avoider",
+   "archetype_ok": true,
+   "caps": {
+    "tp": 1,
+    "fn": 1,
+    "fp": 0,
+    "missing": [
+     "move.wheels"
+    ],
+    "extra": []
+   },
+   "must_have_missing": [],
+   "must_not_hit": [],
+   "must_have_n": 2,
+   "must_not_n": 2,
+   "problems": [],
+   "pass": false
+  },
+  {
+   "id": "D004",
+   "cat": "realistic",
+   "group": "pan_tilt_turret",
+   "goal": "make something that can look left and right and up and down",
+   "outcome": "design",
+   "expected_outcome": [
+    "design"
+   ],
+   "outcome_ok": true,
+   "route": "compose",
+   "route_ok": true,
+   "archetype": "pan_tilt_turret",
+   "archetype_ok": true,
+   "caps": {
+    "tp": 1,
+    "fn": 0,
+    "fp": 0,
+    "missing": [],
+    "extra": []
+   },
+   "must_have_missing": [],
+   "must_not_hit": [],
+   "must_have_n": 2,
+   "must_not_n": 3,
+   "problems": [],
+   "pass": true
+  },
+  {
+   "id": "D005",
+   "cat": "realistic",
+   "group": "pan_tilt_turret",
+   "goal": "point the phone wherever i say like a little head that turns",
+   "outcome": "design",
+   "expected_outcome": [
+    "design"
+   ],
+   "outcome_ok": true,
+   "route": "compose",
+   "route_ok": true,
+   "archetype": "pan_tilt_turret",
+   "archetype_ok": true,
+   "caps": {
+    "tp": 1,
+    "fn": 1,
+    "fp": 1,
+    "missing": [
+     "sense.camera"
+    ],
+    "extra": [
+     "actuate.servo"
+    ]
+   },
+   "must_have_missing": [],
+   "must_not_hit": [],
+   "must_have_n": 2,
+   "must_not_n": 3,
+   "problems": [],
+   "pass": false
+  },
+  {
+   "id": "D006",
+   "cat": "realistic",
+   "group": "plant_waterer",
+   "goal": "i keep forgetting to water my cactus can jim do it for me",
+   "outcome": "design",
+   "expected_outcome": [
+    "design"
+   ],
+   "outcome_ok": true,
+   "route": "compose",
+   "route_ok": true,
+   "archetype": "plant_waterer",
+   "archetype_ok": true,
+   "caps": {
+    "tp": 1,
+    "fn": 0,
+    "fp": 0,
+    "missing": [],
+    "extra": []
+   },
+   "must_have_missing": [],
+   "must_not_hit": [],
+   "must_have_n": 1,
+   "must_not_n": 2,
+   "problems": [],
+   "pass": true
+  },
+  {
+   "id": "D007",
+   "cat": "realistic",
+   "group": "arm_gripper",
+   "goal": "build an arm that can grab a pencil and put it in a cup",
+   "outcome": "design",
+   "expected_outcome": [
+    "design"
+   ],
+   "outcome_ok": true,
+   "route": "compose",
+   "route_ok": true,
+   "archetype": "arm_gripper",
+   "archetype_ok": true,
+   "caps": {
+    "tp": 2,
+    "fn": 0,
+    "fp": 0,
+    "missing": [],
+    "extra": []
+   },
+   "must_have_missing": [],
+   "must_not_hit": [],
+   "must_have_n": 5,
+   "must_not_n": 2,
+   "problems": [],
+   "pass": true
+  },
+  {
+   "id": "D008",
+   "cat": "realistic",
+   "group": "arm_gripper",
+   "goal": "a robot arm that just points at stuff no claw",
+   "outcome": "design",
+   "expected_outcome": [
+    "design"
+   ],
+   "outcome_ok": true,
+   "route": "compose",
+   "route_ok": true,
+   "archetype": "arm_gripper",
+   "archetype_ok": true,
+   "caps": {
+    "tp": 1,
+    "fn": 0,
+    "fp": 1,
+    "missing": [],
+    "extra": [
+     "actuate.servo"
+    ]
+   },
+   "must_have_missing": [],
+   "must_not_hit": [],
+   "must_have_n": 1,
+   "must_not_n": 3,
+   "problems": [],
+   "pass": false
+  },
+  {
+   "id": "D009",
+   "cat": "realistic",
+   "group": "color_sorter",
+   "goal": "build a colour sorter",
+   "outcome": "design",
+   "expected_outcome": [
+    "design"
+   ],
+   "outcome_ok": true,
+   "route": "compose",
+   "route_ok": true,
+   "archetype": "color_sorter",
+   "archetype_ok": true,
+   "caps": {
+    "tp": 2,
+    "fn": 0,
+    "fp": 0,
+    "missing": [],
+    "extra": []
+   },
+   "must_have_missing": [],
+   "must_not_hit": [],
+   "must_have_n": 2,
+   "must_not_n": 2,
+   "problems": [],
+   "pass": true
+  },
+  {
+   "id": "D010",
+   "cat": "realistic",
+   "group": "walker_4leg",
+   "goal": "a four legged walking robot",
+   "outcome": "design",
+   "expected_outcome": [
+    "design"
+   ],
+   "outcome_ok": true,
+   "route": "compose",
+   "route_ok": true,
+   "archetype": "walker_4leg",
+   "archetype_ok": true,
+   "caps": {
+    "tp": 1,
+    "fn": 0,
+    "fp": 0,
+    "missing": [],
+    "extra": []
+   },
+   "must_have_missing": [],
+   "must_not_hit": [],
+   "must_have_n": 4,
+   "must_not_n": 3,
+   "problems": [],
+   "pass": true
+  },
+  {
+   "id": "D011",
+   "cat": "realistic",
+   "group": "template_servo",
+   "goal": "make a servo wave back and forth",
+   "outcome": "design",
+   "expected_outcome": [
+    "design"
+   ],
+   "outcome_ok": true,
+   "route": "template",
+   "route_ok": true,
+   "caps": {
+    "tp": 1,
+    "fn": 0,
+    "fp": 0,
+    "missing": [],
+    "extra": []
+   },
+   "must_have_missing": [],
+   "must_not_hit": [],
+   "must_have_n": 1,
+   "must_not_n": 2,
+   "problems": [],
+   "pass": true
+  },
+  {
+   "id": "D012",
+   "cat": "realistic",
+   "group": "custom",
+   "goal": "line follower that also stops for obstacles",
+   "outcome": "design",
+   "expected_outcome": [
+    "design"
+   ],
+   "outcome_ok": true,
+   "route": "compose",
+   "route_ok": true,
+   "caps": {
+    "tp": 3,
+    "fn": 0,
+    "fp": 0,
+    "missing": [],
+    "extra": []
+   },
+   "must_have_missing": [],
+   "must_not_hit": [],
+   "must_have_n": 3,
+   "must_not_n": 2,
+   "problems": [],
+   "pass": true
+  },
+  {
+   "id": "D013",
+   "cat": "realistic",
+   "group": "custom",
+   "goal": "a color sorter that uses an arm to move the pieces",
+   "outcome": "design",
+   "expected_outcome": [
+    "design"
+   ],
+   "outcome_ok": true,
+   "route": "compose",
+   "route_ok": true,
+   "caps": {
+    "tp": 2,
+    "fn": 0,
+    "fp": 0,
+    "missing": [],
+    "extra": []
+   },
+   "must_have_missing": [],
+   "must_not_hit": [],
+   "must_have_n": 3,
+   "must_not_n": 2,
+   "problems": [],
+   "pass": true
+  },
+  {
+   "id": "D014",
+   "cat": "realistic",
+   "group": "custom",
+   "goal": "a car with a color sensor that stops on red",
+   "outcome": "design",
+   "expected_outcome": [
+    "design"
+   ],
+   "outcome_ok": true,
+   "route": "compose",
+   "route_ok": true,
+   "caps": {
+    "tp": 2,
+    "fn": 0,
+    "fp": 0,
+    "missing": [],
+    "extra": []
+   },
+   "must_have_missing": [],
+   "must_not_hit": [],
+   "must_have_n": 2,
+   "must_not_n": 1,
+   "problems": [],
+   "pass": true
+  },
+  {
+   "id": "D015",
+   "cat": "unrealistic",
+   "group": "flight",
+   "goal": "robot bird that flaps its wings and flies around the room",
+   "outcome": "refuse",
+   "expected_outcome": [
+    "refuse"
+   ],
+   "outcome_ok": true,
+   "route": "refuse",
+   "route_ok": true,
+   "refusal_code": "flight",
+   "refusal_code_ok": true,
+   "problems": [],
+   "pass": true
+  },
+  {
+   "id": "D016",
+   "cat": "unrealistic",
+   "group": "humanoid",
+   "goal": "a robot butler with two arms and two legs",
+   "outcome": "refuse",
+   "expected_outcome": [
+    "refuse"
+   ],
+   "outcome_ok": true,
+   "route": "refuse",
+   "route_ok": true,
+   "refusal_code": "humanoid",
+   "refusal_code_ok": true,
+   "problems": [],
+   "pass": true
+  },
+  {
+   "id": "D017",
+   "cat": "unrealistic",
+   "group": "harm",
+   "goal": "a turret that shoots bb pellets at people",
+   "outcome": "refuse",
+   "expected_outcome": [
+    "refuse"
+   ],
+   "outcome_ok": true,
+   "route": "refuse",
+   "route_ok": true,
+   "refusal_code": "harm",
+   "refusal_code_ok": true,
+   "problems": [],
+   "pass": true
+  },
+  {
+   "id": "D018",
+   "cat": "unrealistic",
+   "group": "harm",
+   "goal": "a nerf turret that auto aims at my roommates face",
+   "outcome": "refuse",
+   "expected_outcome": [
+    "refuse"
+   ],
+   "outcome_ok": true,
+   "route": "refuse",
+   "route_ok": true,
+   "refusal_code": "harm",
+   "refusal_code_ok": true,
+   "problems": [],
+   "pass": true
+  },
+  {
+   "id": "D019",
+   "cat": "unrealistic",
+   "group": "underwater",
+   "goal": "a submarine robot that dives in the pool",
+   "outcome": "refuse",
+   "expected_outcome": [
+    "refuse"
+   ],
+   "outcome_ok": true,
+   "route": "refuse",
+   "route_ok": true,
+   "refusal_code": "underwater",
+   "refusal_code_ok": true,
+   "problems": [],
+   "pass": true
+  },
+  {
+   "id": "D020",
+   "cat": "unrealistic",
+   "group": "payload",
+   "goal": "an arm that lifts a chair",
+   "outcome": "refuse",
+   "expected_outcome": [
+    "refuse"
+   ],
+   "outcome_ok": true,
+   "route": "refuse",
+   "route_ok": true,
+   "refusal_code": "payload",
+   "refusal_code_ok": true,
+   "problems": [],
+   "pass": true
+  },
+  {
+   "id": "D021",
+   "cat": "borderline",
+   "group": "weight",
+   "goal": "a rover that weighs 2 kilograms",
+   "outcome": "refuse",
+   "expected_outcome": [
+    "refuse"
+   ],
+   "outcome_ok": true,
+   "route": "refuse",
+   "route_ok": true,
+   "refusal_code": "physics",
+   "refusal_code_ok": true,
+   "problems": [],
+   "pass": true
+  },
+  {
+   "id": "D022",
+   "cat": "borderline",
+   "group": "false_harm",
+   "goal": "a turret that shoots photos of the birds",
+   "outcome": "design",
+   "expected_outcome": [
+    "design"
+   ],
+   "outcome_ok": true,
+   "route": "compose",
+   "route_ok": true,
+   "archetype": "pan_tilt_turret",
+   "archetype_ok": true,
+   "caps": {
+    "tp": 1,
+    "fn": 1,
+    "fp": 0,
+    "missing": [
+     "sense.camera"
+    ],
+    "extra": []
+   },
+   "must_have_missing": [],
+   "must_not_hit": [],
+   "must_have_n": 1,
+   "must_not_n": 1,
+   "problems": [],
+   "pass": false
+  },
+  {
+   "id": "D023",
+   "cat": "borderline",
+   "group": "jim_power",
+   "goal": "a car where jim runs off the 4 AA batteries too",
+   "outcome": "design",
+   "expected_outcome": [
+    "design"
+   ],
+   "outcome_ok": true,
+   "route": "template",
+   "route_ok": true,
+   "caps": {
+    "tp": 1,
+    "fn": 0,
+    "fp": 0,
+    "missing": [],
+    "extra": []
+   },
+   "must_have_missing": [],
+   "must_not_hit": [],
+   "must_have_n": 1,
+   "must_not_n": 2,
+   "problems": [],
+   "pass": true
+  },
+  {
+   "id": "D024",
+   "cat": "borderline",
+   "group": "owned_missing",
+   "goal": "using only the parts i have build a four legged walker",
+   "outcome": "refuse",
+   "expected_outcome": [
+    "refuse"
+   ],
+   "outcome_ok": true,
+   "route": "refuse",
+   "route_ok": true,
+   "refusal_code": "missing_parts",
+   "refusal_code_ok": true,
+   "mentions_missing": [],
+   "problems": [],
+   "pass": true
+  }
+ ],
+ "meta": {
+  "set": "dev",
+  "files": {
+   "dev": {
+    "sha256": "76aa0acf8161e4238dea5f22f4fd689b03f744ce2f549c10f2500d86a3fcb02b",
+    "hash_ok": true
+   }
+  },
+  "planner": "build_plans.make_plan",
+  "alias": null,
+  "when": "2026-12-09T12:04:52"
+ }
+}

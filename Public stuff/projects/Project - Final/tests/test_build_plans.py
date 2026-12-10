@@ -35,7 +35,9 @@ def shape_problems(plan):
     """Everything wrong with a plan against the PLAN JSON in SPEC.md (empty list = fine)."""
     bad = []
     keys = {"goal", "summary", "have", "need", "wiring", "code", "stl", "steps", "board", "measure", "unused", "unknown"}
-    if set(plan) != keys:
+    v2 = {"schema", "route", "design", "modules", "pins", "power", "checks", "repairs", "layout", "runtime",
+          "wires", "refusal", "examples"}       # plan v2 adds keys (PLAN_general.md G1.4), never removes one
+    if not keys <= set(plan) or not set(plan) <= keys | v2:
         bad.append(f"keys {sorted(plan)}")
     if plan.get("board") != "unoq":
         bad.append(f"board {plan.get('board')}")

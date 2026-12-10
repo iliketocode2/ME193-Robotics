@@ -110,11 +110,16 @@ class FakeMcu:
     def __init__(self, fail=None):
         self.calls = []
         self.fail = fail
+        self.answers = {}            # method -> fixed answer (the robot functions, a -3 servo)
 
     def __call__(self, method, *args):
         self.calls.append((method, *args))
         if self.fail:
             raise self.fail
+        if method in self.answers:
+            return self.answers[method]
+        if method != "servo":
+            return 0
         pin, angle = args
         if not 2 <= pin <= 13:
             return -2
@@ -243,7 +248,33 @@ check("re-declare saved", json.load(open(cfg))["servo"]["pin"], 5)
 
 fb.devices = [dev("left"), dev("right")]
 hub2.refresh()
-check("describe()", hub2.describe(), "LEGO double motor (left, right) ready; servo on D5")
+check("describe() with no robot active: unchanged", hub2.describe(), "LEGO double motor (left, right) ready; servo on D5")
+n0 = len(mcu.calls)
+hub2.stop_all()
+check("stop_all with no robot ever active: no Bridge call (an old sketch costs /stop nothing)", mcu.calls[n0:], [])
+
+# --- composed robot (plan G3): /stop reaches the sketch, describe() names it, -3 servo answer ----
+import build_plans  # noqa: E402
+robot_mcu = FakeMcu()
+robot_mcu.answers = {"api_version": 1}
+rhub = HardwareHub(lego_url=fb.url, config_path=os.path.join(tmp, "robot", "hardware.json"), bridge_call=robot_mcu)
+check("a hub with a Bridge link has a robot runtime", rhub.runtime is not None, True)
+said = rhub.use_robot(build_plans.make_plan("a car that avoids walls", [], {}))
+check("use_robot names the robot and its pins", ("obstacle-avoiding car" in said, "D7 m6.TRIG" in said), (True, True))
+check("describe() lists the active robot", rhub.describe().endswith("robot: obstacle-avoiding car (avoid)"), True)
+n0 = len(robot_mcu.calls)
+rhub.stop_all()
+check("stop_all with a robot active sends stop_all to the sketch first", robot_mcu.calls[n0:n0 + 1], [("stop_all",)])
+check("robot_status", rhub.robot_status().startswith("Active robot: obstacle-avoiding car"), True)
+check("robot_off", rhub.robot_off(), "Okay, I'm not the obstacle-avoiding car any more; its motors and pump are off.")
+check("robot_status after off", rhub.robot_status(), "No robot is active. Ask me to design one, build it, then send /robot use.")
+check("use_robot refuses a refusal plan", raises(lambda: rhub.use_robot(build_plans.make_plan("a drone", [], {}))),
+      "My last design was a refusal, so there's no robot to run.")
+busy = FakeMcu()
+busy.answers = {"servo": -3}
+bhub = HardwareHub(lego_url=fb.url, config_path=cfg, bridge_call=busy)
+check("servo -3 (both software channels busy) gives a speakable reason", raises(lambda: bhub.set_servo(10)),
+      "My microcontroller already drives 2 servos, its limit. Release one, or use a PCA9685 servo board for more.")
 
 nolink = HardwareHub(lego_url=fb.url, config_path=cfg, bridge_call=None)
 check("servo without MCU link raises", raises(lambda: nolink.set_servo(10)),

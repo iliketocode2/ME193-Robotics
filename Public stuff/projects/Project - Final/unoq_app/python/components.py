@@ -15,9 +15,29 @@ remote/site/parts.js is the JS twin (kindOf, componentFor, planComponents, unver
     stated_volts(text)   volts a part name states ("12V", "3S" -> 11.1, "18650" -> 3.7), or None
     part_limits()        {part: {param: limit}} (build_plans.PART_LIMITS)
     layout(key)          a copy of layouts[key] ({"plate": [nx, ny], ...}), or None
-    match_kind(text)     the kind for a free-text part name, or None
+    match_kind(text)     the kind for a free-text part name, or None (the v1 kinds build_plans uses)
+    match_part(text)     the composer's kind: kinds_extra (G0 parts) first, then kinds
+    part_component(text) a part name's component through match_part
     plan_components(plan) the component ids a plan uses (jim, its have/need lines, its printed parts)
     unverified(ids)      [(id, label, measure list)] for parts the student hasn't measured
+
+Schema 2, the module library (writeup/PLAN_general.md stage G0). Every getter returns a copy;
+regexes are compiled once and run on the lowercased goal:
+    module(mid)          one module's dict; KeyError for an unknown id
+    modules()            {module id: module}
+    archetypes()         {archetype id: archetype}
+    capabilities()       {id: {label, re (compiled), modules, implies, numbers}}: modules are the
+                         modules whose provides lists it; numbers the extractors that apply
+    refusals()           [(code, compiled re, reason, closest)], checked in order, first match wins
+    refuse(goal)         the first refusal hit as {code, reason, closest, match}, or None
+    object_grams(goal)   the mass of the first named object ("a can of soda" -> 370), or None
+    numeric_refusal(code) {reason, closest} templates for G1's computed refusals, or None
+    pin_table()          components.unoq.pins
+    pin_prefs()          allocation order per pin capability
+    rails()              jim's rails (usb_c, v5_sys_spare, v3_3, board_load_a)
+    rules()              the grammar rules list
+    step_text(key, **kw) a step sentence with {n}/{label}/{pin}/... filled in (unknown ones stay)
+    ports(), drivers(), rail_types(), plate_policy(), printed_planned(), numbers()
 """
 
 import copy
@@ -68,6 +88,36 @@ def match_kind(text):
         if re.search(pattern, low):
             return kind
     return None
+
+
+def match_part(text):
+    """the composer's kind for a part name: kinds_extra (the G0 parts) first, then kinds; None if neither.
+    build_plans keeps match_kind, so v1 plans never see the G0 kinds."""
+    low = (text or "").lower()
+    for kind, _, pattern, _ in load().get("kinds_extra", []):
+        if _re(pattern).search(low):
+            return kind
+    return match_kind(text)
+
+
+def part_component(text):
+    """component_for, but through match_part: "PCA9685 board" -> "pca9685", "relay module" -> "relay_1ch_3v3" """
+    kind = match_part(text)
+    if kind is None:
+        return None
+    low = text.lower()
+    for cid, pattern in load().get("models", {}).get(kind, {}).items():
+        if re.search(pattern, low):
+            return cid
+    row = next((r for r in load().get("kinds_extra", []) if r[0] == kind), None)
+    if row is None:
+        return component_for(text)
+    # a supply that states another voltage ("12V DC adapter") isn't the 5 V default
+    out = (load()["components"].get(row[3]) or {}).get("out")
+    volts = stated_volts(text)
+    if out and volts is not None and not (out["v"] - 0.5 <= volts <= out["v"] + 1.0):
+        return None
+    return row[3]
 
 
 _VOLTS = re.compile(r"(\d+(?:\.\d+)?)\s*v(?:olts?)?\b")
@@ -153,3 +203,140 @@ def unverified(ids):
         if not c.get("verified"):
             out.append((cid, c["label"], list(c.get("measure", []))))
     return out
+
+
+# ── schema 2: the module library ─────────────────────────────────────────────
+
+def _section(name):
+    return copy.deepcopy(load().get(name, {}))
+
+
+def module(mid):
+    mods = load().get("modules", {})
+    if mid not in mods:
+        raise KeyError("unknown module %r" % (mid,))
+    return copy.deepcopy(mods[mid])
+
+
+_MODS = {}
+
+
+def modules():
+    """{module id: module}; a fresh copy of a cached parse (cheap to call per plan)"""
+    data = load()
+    if _MODS.get("src") is not data:
+        _MODS.clear()
+        _MODS.update(src=data, mods=data.get("modules", {}))
+    return copy.deepcopy(_MODS["mods"])
+
+
+def archetypes():
+    return _section("archetypes")
+
+
+def ports():
+    return _section("ports")
+
+
+def drivers():
+    return _section("drivers")
+
+
+def rail_types():
+    return _section("rail_types")
+
+
+def plate_policy():
+    return _section("plate_policy")
+
+
+def printed_planned():
+    return _section("printed_planned")
+
+
+def numbers():
+    return _section("numbers")
+
+
+def rules():
+    return copy.deepcopy(load().get("rules", []))
+
+
+_COMPILED = {}
+
+
+def _re(pattern):
+    if pattern not in _COMPILED:
+        _COMPILED[pattern] = re.compile(pattern)
+    return _COMPILED[pattern]
+
+
+_CAPS = {}
+
+
+def capabilities():
+    """modules: the modules whose "provides" lists the capability, in modules order (the one source)"""
+    data = load()
+    if _CAPS.get("src") is not data:
+        nums = data.get("numbers", {})
+        mods = data.get("modules", {})
+        built = {}
+        for cid, c in data.get("capabilities", {}).items():
+            built[cid] = {"label": c["label"], "re": _re(c["re"]),
+                          "modules": [m for m, md in mods.items() if cid in md.get("provides", [])],
+                          "implies": list(c.get("implies", [])),
+                          "numbers": {k: nums[k] for k in c.get("numbers", [])}}     # KeyError: unknown numbers id
+        _CAPS.clear()
+        _CAPS.update(src=data, caps=built)
+    return {cid: dict(c, modules=list(c["modules"]), implies=list(c["implies"]), numbers=copy.deepcopy(c["numbers"]))
+            for cid, c in _CAPS["caps"].items()}
+
+
+def object_grams(goal):
+    """the mass of the first named object in a goal ("lift a can of soda" -> 370), or None; estimates"""
+    low = (goal or "").lower()
+    for pattern, grams in load().get("numbers", {}).get("objects", {}).get("items", []):
+        if _re(pattern).search(low):
+            return grams
+    return None
+
+
+def refusals():
+    return [(r["code"], _re(r["re"]), r["reason"], r["closest"]) for r in load().get("refusals", [])]
+
+
+def refuse(goal):
+    """the first refusal hit; a refusal's optional "reasons" ([regex, reason]) give a more exact reason"""
+    low = (goal or "").lower()
+    for r in load().get("refusals", []):
+        m = _re(r["re"]).search(low)
+        if m:
+            reason = next((why for pattern, why in r.get("reasons", []) if _re(pattern).search(low)), r["reason"])
+            return {"code": r["code"], "reason": reason, "closest": r["closest"], "match": m.group(0)}
+    return None
+
+
+def numeric_refusal(code):
+    r = load().get("numeric_refusals", {}).get(code)
+    return copy.deepcopy(r) if r is not None else None
+
+
+def pin_table():
+    return copy.deepcopy(load()["components"]["unoq"].get("pins", {}))
+
+
+def pin_prefs():
+    return copy.deepcopy(load()["components"]["unoq"].get("pin_prefs", {}))
+
+
+def rails():
+    return copy.deepcopy(load()["components"]["unoq"].get("rails", {}))
+
+
+_VAR = re.compile(r"\{(\w+)\}")
+
+
+def step_text(key, **kw):
+    """step_text[key] with {name} filled from kw; a placeholder without a value stays as written"""
+    text = load().get("step_text", {})[key]
+    return _VAR.sub(lambda m: str(kw[m.group(1)]) if m.group(1) in kw else m.group(0), text)

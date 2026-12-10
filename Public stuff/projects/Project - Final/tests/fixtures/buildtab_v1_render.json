@@ -1,0 +1,598 @@
+{
+ "about": "The Build tab before G5 (build.js?v=4, buildtab.js?v=4) on every v1 plan (plans_v1_golden.json full), every template-route plan of composed_plans.json and the car/arm demos (demo: true): plan = sha256[:16] of JSON.stringify(plan), render = sha256[:16] of tests/fakedom.mjs serialize(root). test_phone_page.mjs requires the same render for every plan whose JSON is unchanged (a regenerated fixture plan is skipped and counted). Regenerate only on purpose, with the pre-G5 build.js/buildtab.js.",
+ "count": 148,
+ "hashes": {
+  "golden:0|0": {
+   "plan": "95c757a687a3d864",
+   "render": "2a20df33fc92f4a1"
+  },
+  "golden:0|1": {
+   "plan": "5c195a8ecf6e1119",
+   "render": "98ee6b416580c77a"
+  },
+  "golden:0|2": {
+   "plan": "80fc32754135f342",
+   "render": "3e3993395c599220"
+  },
+  "golden:0|3": {
+   "plan": "9a81a323400b0a1a",
+   "render": "38d19a19c3929fbc"
+  },
+  "golden:0|4": {
+   "plan": "4e6af8003e5dd606",
+   "render": "52a5033c12a81a94"
+  },
+  "golden:0|5": {
+   "plan": "7db98939404e4d32",
+   "render": "8862a66c2dabbfc5"
+  },
+  "golden:0|6": {
+   "plan": "8dd22818b7d4d076",
+   "render": "45676a5d84d8ee79"
+  },
+  "golden:0|7": {
+   "plan": "3acdf9aeca958f04",
+   "render": "d93bca1dd7a5709a"
+  },
+  "golden:10|0": {
+   "plan": "f603e577eb0bdf8d",
+   "render": "12cbdccc34fe23a8"
+  },
+  "golden:10|1": {
+   "plan": "bb379718d4cb0e87",
+   "render": "f450d19b5e033bf9"
+  },
+  "golden:10|2": {
+   "plan": "c9c5dbddc04b356e",
+   "render": "ae0c0ceaf115c690"
+  },
+  "golden:10|3": {
+   "plan": "531f07eee29885b2",
+   "render": "98b0ada146dc6520"
+  },
+  "golden:10|4": {
+   "plan": "f97d47b022c0de16",
+   "render": "9f4d5c7f119f2077"
+  },
+  "golden:10|5": {
+   "plan": "98a26502b8309cef",
+   "render": "9725adc2b2b26ea3"
+  },
+  "golden:10|6": {
+   "plan": "f2f6055314a20575",
+   "render": "c5fa43335b77a5d2"
+  },
+  "golden:10|7": {
+   "plan": "f517d7bcb47f799d",
+   "render": "7d279374849c82ed"
+  },
+  "golden:11|0": {
+   "plan": "167b1c03d61cb49f",
+   "render": "02d5d92b13c336f3"
+  },
+  "golden:11|1": {
+   "plan": "46c3bd6822fbb679",
+   "render": "caf7da8572da565c"
+  },
+  "golden:11|2": {
+   "plan": "3cd11d5b1a747334",
+   "render": "9c0b656f47dd6c31"
+  },
+  "golden:11|3": {
+   "plan": "45e959148ca8ff8c",
+   "render": "00f511f301f278a1"
+  },
+  "golden:11|4": {
+   "plan": "ff07f16c55030760",
+   "render": "1768d8a1f9da2314"
+  },
+  "golden:11|5": {
+   "plan": "b681485fc2789969",
+   "render": "0e82e76a3241d914"
+  },
+  "golden:11|6": {
+   "plan": "9f22502fa8f6c1db",
+   "render": "8ebdb2eed9b01162"
+  },
+  "golden:11|7": {
+   "plan": "c798875f55d558e5",
+   "render": "94b1c72ca0e88b4d"
+  },
+  "golden:1|0": {
+   "plan": "8916489dc35a5336",
+   "render": "3250c509b2f2205e"
+  },
+  "golden:1|1": {
+   "plan": "6d67345d2a559e31",
+   "render": "8315f94592a0d456"
+  },
+  "golden:1|2": {
+   "plan": "509e8c6d09ebc588",
+   "render": "63fbb9ab29bba6de"
+  },
+  "golden:1|3": {
+   "plan": "ce48cc0231717ea5",
+   "render": "a09e276f0fa9a779"
+  },
+  "golden:1|4": {
+   "plan": "43406f2084bd76e9",
+   "render": "681aaecb20ef45fb"
+  },
+  "golden:1|5": {
+   "plan": "6f51e9808b72627b",
+   "render": "d634f2f94acac2b2"
+  },
+  "golden:1|6": {
+   "plan": "7b973c50928e6e47",
+   "render": "735470e50b577759"
+  },
+  "golden:1|7": {
+   "plan": "9d89fe229df11947",
+   "render": "a97ce63df7d4da12"
+  },
+  "golden:2|0": {
+   "plan": "d8f9a6bf77671dfe",
+   "render": "faea6864c2e85038"
+  },
+  "golden:2|1": {
+   "plan": "8926503c08126c8d",
+   "render": "a093ef55175f6e9e"
+  },
+  "golden:2|2": {
+   "plan": "01d97d050cdd4eab",
+   "render": "36822af451740ff6"
+  },
+  "golden:2|3": {
+   "plan": "8753c415572015f9",
+   "render": "e593eb664217c31b"
+  },
+  "golden:2|4": {
+   "plan": "b2843333cfdf08a1",
+   "render": "f8991ce9541e55a9"
+  },
+  "golden:2|5": {
+   "plan": "5d8eacb0a6c3944b",
+   "render": "305f63d8b8bf503e"
+  },
+  "golden:2|6": {
+   "plan": "bf7b007bc07532e9",
+   "render": "6cc4f39b705016c2"
+  },
+  "golden:2|7": {
+   "plan": "56754639a3e526d9",
+   "render": "e86fe1bd8df93fc6"
+  },
+  "golden:3|0": {
+   "plan": "8277fedb17eb34b1",
+   "render": "3fe4b5d5a948f67b"
+  },
+  "golden:3|1": {
+   "plan": "a397946e9562a6a8",
+   "render": "23d8d6ab4155d555"
+  },
+  "golden:3|2": {
+   "plan": "1f78e90e0bd79eb7",
+   "render": "11cf45a8909adb9e"
+  },
+  "golden:3|3": {
+   "plan": "a75d3a840edea1cd",
+   "render": "4fa83cc2214641ba"
+  },
+  "golden:3|4": {
+   "plan": "f281a5d538a6f715",
+   "render": "359a44732002b924"
+  },
+  "golden:3|5": {
+   "plan": "5f973df89b1e2a7e",
+   "render": "3c673e814a2c9c2b"
+  },
+  "golden:3|6": {
+   "plan": "ec8d406fdf2c9024",
+   "render": "1b6c52d21d1737a5"
+  },
+  "golden:3|7": {
+   "plan": "cea0daa114ebf3fa",
+   "render": "3c1de4b78d9ec175"
+  },
+  "golden:4|0": {
+   "plan": "f27cfac1072b8bc8",
+   "render": "bc79c22e2a4fbb0e"
+  },
+  "golden:4|1": {
+   "plan": "48fe2cf9026ad8b6",
+   "render": "a87c9e4ca91130a6"
+  },
+  "golden:4|2": {
+   "plan": "f5bcf51118ccb6d9",
+   "render": "195645e1cade9b46"
+  },
+  "golden:4|3": {
+   "plan": "e0ef259f7fcd5cba",
+   "render": "7c77c9ef9cb8d941"
+  },
+  "golden:4|4": {
+   "plan": "3534e60d2e96ff4a",
+   "render": "53971dc55ad91da4"
+  },
+  "golden:4|5": {
+   "plan": "d82dd731cb8c02a6",
+   "render": "9ad706099f622328"
+  },
+  "golden:4|6": {
+   "plan": "69e8c0791e3c3051",
+   "render": "6b4f1ac8b4ece2e4"
+  },
+  "golden:4|7": {
+   "plan": "3f524d5e7e1780e8",
+   "render": "2deef7d4d283b7fc"
+  },
+  "golden:5|0": {
+   "plan": "f6736393f452d20a",
+   "render": "f092ef76260474a0"
+  },
+  "golden:5|1": {
+   "plan": "9c79cfb53075c655",
+   "render": "5c5e128971146136"
+  },
+  "golden:5|2": {
+   "plan": "328798d445febd94",
+   "render": "36257cd01ed363cb"
+  },
+  "golden:5|3": {
+   "plan": "dd84036df3421624",
+   "render": "0c72eeeb9e5e99e8"
+  },
+  "golden:5|4": {
+   "plan": "6210a425bad6a379",
+   "render": "b0ca1c3f1e92a16a"
+  },
+  "golden:5|5": {
+   "plan": "a6e3d042ff894ece",
+   "render": "5874fce1861f8823"
+  },
+  "golden:5|6": {
+   "plan": "1f6f52211e69d4f3",
+   "render": "c57969c9c0e9a86a"
+  },
+  "golden:5|7": {
+   "plan": "c73f62ec272263b2",
+   "render": "1ae87f4968853293"
+  },
+  "golden:6|0": {
+   "plan": "95462114f6fbd718",
+   "render": "6cfe7b714efb04be"
+  },
+  "golden:6|1": {
+   "plan": "61e426ad427015f8",
+   "render": "6c0218f86ed83a4b"
+  },
+  "golden:6|2": {
+   "plan": "4ce18e00a3242c04",
+   "render": "e40647e3af0906cd"
+  },
+  "golden:6|3": {
+   "plan": "2110b5d4d5a63a0f",
+   "render": "3a18e378da2ea686"
+  },
+  "golden:6|4": {
+   "plan": "4010fbad1018008a",
+   "render": "af82915af8560337"
+  },
+  "golden:6|5": {
+   "plan": "c9c30c20147b4fa3",
+   "render": "f161dcec8886fb8e"
+  },
+  "golden:6|6": {
+   "plan": "cafb3dc2c43cfa88",
+   "render": "33080cb55c182463"
+  },
+  "golden:6|7": {
+   "plan": "d9657efcc3703a97",
+   "render": "abf83139505804b3"
+  },
+  "golden:7|0": {
+   "plan": "4738b1844a3d2391",
+   "render": "240145278d628e67"
+  },
+  "golden:7|1": {
+   "plan": "3585e3860b57ee5a",
+   "render": "6a0ce00b47bf925d"
+  },
+  "golden:7|2": {
+   "plan": "cd54739efa42ee05",
+   "render": "a60f15169c531a4c"
+  },
+  "golden:7|3": {
+   "plan": "d699eeb7a1753dcb",
+   "render": "3bc88bffdaa8c3fe"
+  },
+  "golden:7|4": {
+   "plan": "31483e8594838e59",
+   "render": "44e5988cf9631f8f"
+  },
+  "golden:7|5": {
+   "plan": "f931656a37edaf8c",
+   "render": "7bbcb57398fa1936"
+  },
+  "golden:7|6": {
+   "plan": "055ed2602028d244",
+   "render": "3198cd2311a83290"
+  },
+  "golden:7|7": {
+   "plan": "aea4c048c0f262bb",
+   "render": "a329549e54c9c77e"
+  },
+  "golden:8|0": {
+   "plan": "b80fb2b942f378ec",
+   "render": "0b19c6012618140a"
+  },
+  "golden:8|1": {
+   "plan": "7b2ee9673d0a1f13",
+   "render": "f7a0af7b8a127919"
+  },
+  "golden:8|2": {
+   "plan": "0c157eb816f62bd8",
+   "render": "71343818276a837f"
+  },
+  "golden:8|3": {
+   "plan": "bbc71223b0bd558e",
+   "render": "5d88c459fbccd1e9"
+  },
+  "golden:8|4": {
+   "plan": "7ebc61837e3be545",
+   "render": "6292e664510a8e15"
+  },
+  "golden:8|5": {
+   "plan": "c4d9ea422575ac30",
+   "render": "a3998fae7b97c980"
+  },
+  "golden:8|6": {
+   "plan": "1231133bca990aaa",
+   "render": "f80f88314f48f676"
+  },
+  "golden:8|7": {
+   "plan": "9790b15fdef6e3e9",
+   "render": "9489bfe800f168fe"
+  },
+  "golden:9|0": {
+   "plan": "2bd196f1605d3017",
+   "render": "0102e3986c105fb8"
+  },
+  "golden:9|1": {
+   "plan": "d20c67ff59e69739",
+   "render": "88d52240c2438f60"
+  },
+  "golden:9|2": {
+   "plan": "fd75315f5ac53ce5",
+   "render": "78d7d44e1247f9cd"
+  },
+  "golden:9|3": {
+   "plan": "6936dba5e0923d2f",
+   "render": "69fef8f961ccd975"
+  },
+  "golden:9|4": {
+   "plan": "5fc472cd8a854798",
+   "render": "19066632a4ed5bea"
+  },
+  "golden:9|5": {
+   "plan": "7af8dff64347e105",
+   "render": "0383d20b829d5178"
+  },
+  "golden:9|6": {
+   "plan": "7efcb30f63a929cc",
+   "render": "94fcca280fcb3a01"
+  },
+  "golden:9|7": {
+   "plan": "1824dbd6c19b71a3",
+   "render": "5d292eef3a5fb79e"
+  },
+  "composed:C001": {
+   "plan": "6f0e7ee3744a8e67",
+   "render": "7667ee5322fb6001"
+  },
+  "composed:C004": {
+   "plan": "bb0385c5774bb380",
+   "render": "0e06ddb01496c68a"
+  },
+  "composed:C009": {
+   "plan": "268e44df1237fe0f",
+   "render": "39cc64096a9382c9"
+  },
+  "composed:C011": {
+   "plan": "cb943ce7f6bd5f21",
+   "render": "aa01b6e45de7fa6f"
+  },
+  "composed:C020": {
+   "plan": "7f6f442a8dd143e1",
+   "render": "00c1731ecba61b9e"
+  },
+  "composed:C022": {
+   "plan": "7ab2e242ec308727",
+   "render": "b2f21d562d9baa5b"
+  },
+  "composed:C042": {
+   "plan": "e7de9b13ad14cc96",
+   "render": "b37a87c1add48315"
+  },
+  "composed:C049": {
+   "plan": "755addf5c62519c4",
+   "render": "3fde99c52c294d38"
+  },
+  "composed:C055": {
+   "plan": "a390bc4d60c5a03e",
+   "render": "f3f83a815d50a0de"
+  },
+  "composed:C057": {
+   "plan": "132fe9afad3ba4a4",
+   "render": "00e7bb3274e7d4b2"
+  },
+  "composed:C086": {
+   "plan": "a7a29272b4e72cfe",
+   "render": "9ad706099f622328"
+  },
+  "composed:C091": {
+   "plan": "07af60503ea74f0e",
+   "render": "94f3eeb6de6d1462"
+  },
+  "composed:C092": {
+   "plan": "bb2c89384e1b2d81",
+   "render": "79d5c925464b7949"
+  },
+  "composed:C093": {
+   "plan": "3db6d913c233930e",
+   "render": "f6ae8487f8b1afe1"
+  },
+  "composed:C095": {
+   "plan": "ef33e18b88ad0f92",
+   "render": "c08a306df5c7e4ee"
+  },
+  "composed:C099": {
+   "plan": "cadf94d3958016ae",
+   "render": "f4f06dba360f6dfd"
+  },
+  "composed:C104": {
+   "plan": "9595332e42e02a9b",
+   "render": "7cd95f6c98c6835d"
+  },
+  "composed:C111": {
+   "plan": "6cbe36aefe1ff78b",
+   "render": "d4613f954909e3f1"
+  },
+  "composed:C119": {
+   "plan": "bbbc11efb8dba7d3",
+   "render": "15ec481970210960"
+  },
+  "composed:C121": {
+   "plan": "bb2c89384e1b2d81",
+   "render": "79d5c925464b7949"
+  },
+  "composed:C123": {
+   "plan": "60217e143aebca8e",
+   "render": "04f655bcbe6fbc36"
+  },
+  "composed:C125": {
+   "plan": "e23ed4ab195ecad8",
+   "render": "0eeda0e2a49c4d6b"
+  },
+  "composed:C126": {
+   "plan": "088f1232d652fabf",
+   "render": "a649074c256272ca"
+  },
+  "composed:C136": {
+   "plan": "d76cc28c124028b0",
+   "render": "40bab503ba4f847b"
+  },
+  "composed:C149": {
+   "plan": "3ff9d635ff0d41ca",
+   "render": "47b102ef7fa0e574"
+  },
+  "composed:C155": {
+   "plan": "595638e89ef79646",
+   "render": "81acf74dad81692b"
+  },
+  "composed:C156": {
+   "plan": "aed3b0bb14234974",
+   "render": "b79ac3708e5d3943"
+  },
+  "composed:C157": {
+   "plan": "4090082c943af45c",
+   "render": "2c645f717b07f51f"
+  },
+  "composed:C158": {
+   "plan": "95475323d1646cdb",
+   "render": "aa11c84cbf854de9"
+  },
+  "composed:C162": {
+   "plan": "e6f40ae507bf9029",
+   "render": "a7dc3b47bdba23c3"
+  },
+  "composed:C170": {
+   "plan": "89bd24166bf95285",
+   "render": "9d0df28bb2614be9"
+  },
+  "composed:C182": {
+   "plan": "464a6f8ad562ed75",
+   "render": "4f78b612b7db52fd"
+  },
+  "composed:C183": {
+   "plan": "580344e3dc5c64b2",
+   "render": "8d0537ca99754c0a"
+  },
+  "composed:C185": {
+   "plan": "610e345dd5960086",
+   "render": "82cc0ea8d5297b46"
+  },
+  "composed:C197": {
+   "plan": "aed3b0bb14234974",
+   "render": "b79ac3708e5d3943"
+  },
+  "composed:C198": {
+   "plan": "e8c4725505d7bf91",
+   "render": "78d5557575da2130"
+  },
+  "composed:C216": {
+   "plan": "7b3a24c149c65129",
+   "render": "75505863c7cf0db3"
+  },
+  "composed:C228": {
+   "plan": "d9213f0c7c6c43d1",
+   "render": "6ec63e726a36bf03"
+  },
+  "composed:C240": {
+   "plan": "e5578a062be17fa7",
+   "render": "550fbb476d57d5a5"
+  },
+  "composed:C243": {
+   "plan": "08f7ee3239860463",
+   "render": "5f4397017604f6e6"
+  },
+  "composed:C254": {
+   "plan": "31f216c980cf46c7",
+   "render": "1ecd2ca15620de6f"
+  },
+  "composed:C255": {
+   "plan": "8b1bdbefa3289c2f",
+   "render": "d3711e2b1bf07a90"
+  },
+  "composed:C256": {
+   "plan": "f849d7ab78e69d4b",
+   "render": "0f56f36c5d478e35"
+  },
+  "composed:C261": {
+   "plan": "90eac3461c5eef44",
+   "render": "5874fce1861f8823"
+  },
+  "composed:C265": {
+   "plan": "144f16a42328b200",
+   "render": "9a37be7e960ab964"
+  },
+  "composed:C273": {
+   "plan": "03800d5066a54e18",
+   "render": "261245a23c2a7542"
+  },
+  "composed:C282": {
+   "plan": "a40a8b76123a16b9",
+   "render": "6f6133d9384fc524"
+  },
+  "composed:C284": {
+   "plan": "24eb6206af71ecae",
+   "render": "f661976c8c311705"
+  },
+  "composed:C289": {
+   "plan": "7a2ad3be667c951c",
+   "render": "f848c04c7748e142"
+  },
+  "composed:C291": {
+   "plan": "aeac9f09325e022e",
+   "render": "59fa6390c5c3fc9b"
+  },
+  "demo:car": {
+   "plan": "de5cb9d6480b327d",
+   "render": "c5fff3236f5dbd49"
+  },
+  "demo:arm": {
+   "plan": "490a612a31743343",
+   "render": "9729a3e23ad28d93"
+  }
+ }
+}

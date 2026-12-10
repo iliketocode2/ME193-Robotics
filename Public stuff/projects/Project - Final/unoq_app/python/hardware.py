@@ -12,6 +12,11 @@ pulses). A servo can't be detected electrically, so it counts as plugged in
 once the user declares it ("I plugged a servo into pin 9"), which is saved
 in data/hardware.json.
 
+Composed robots (plan G3): `runtime` is a robot_runtime.RobotRuntime that runs a plan v2 design
+through the sketch's robot functions. A design only drives hardware after use_robot(plan) (the
+/robot use command: the user confirms they wired it as the plan says); the active plan is kept in
+data/robot_plan.json so it survives a restart. stop_all() reaches it first.
+
 Every method is safe to call from the MQTT thread: HTTP calls time out
 within about a second (run_motor waits for the run itself, at most
 seconds + ~3 s, and stops early when `cancel` is set), and an unreachable
@@ -25,6 +30,12 @@ import threading
 import time
 import urllib.error
 import urllib.request
+
+try:
+    import robot_runtime
+except Exception as _e:          # noqa: BLE001 - motors and the servo still work without it
+    robot_runtime = None
+    print(f"[hw] robot runtime disabled: {_e!r}", flush=True)
 
 LEGO_PORT = 8092
 SERVO_PINS = range(2, 14)          # D2..D13 (D0/D1 serial, SDA/SCL carry the IMU)
@@ -99,6 +110,13 @@ class HardwareHub:
         self._lock = threading.Lock()
         self._lego = None             # {"ok", "devices": {name: entry}, "error", "t"}
         self._config = self._load_config()
+        self.robot_path = os.path.join(os.path.dirname(os.path.abspath(self.config_path)), "robot_plan.json")
+        self.runtime = None
+        self.debug_until = 0.0        # /robot debug on: raw Bridge calls allowed until this monotonic time
+        if bridge_call is not None and robot_runtime is not None:
+            self.runtime = robot_runtime.RobotRuntime(
+                bridge_call, state_path=os.path.join(os.path.dirname(self.robot_path), "robot_state.json"))
+            self._load_robot()
 
     # --- config (data/hardware.json) ---------------------------------------
     def _load_config(self):
@@ -279,13 +297,122 @@ class HardwareHub:
             self._lego = {"ok": False, "devices": {}, "error": "no answer", "t": self._clock()}
 
     def stop_all(self):
-        """Stop every LEGO motor. Never raises. A servo keeps holding its
-        angle (cutting its pulses could drop whatever it holds); use
-        release_servo() for that."""
+        """Stop the composed robot (motors, pumps; through the sketch) and every LEGO motor.
+        Never raises. Servos keep holding their angle (cutting their pulses could drop whatever
+        they hold); use release_servo() for that."""
+        try:
+            if self.runtime is not None:
+                self.runtime.stop_all()
+        except BaseException:   # noqa: BLE001 - must never raise, it's the /stop path
+            pass
         try:
             self._stop_lego(None)
         except BaseException:   # noqa: BLE001 - must never raise, it's the /stop path
             pass
+
+    # --- composed robots (plan G3) ---------------------------------------------
+    def _load_robot(self):
+        try:
+            with open(self.robot_path, encoding="utf-8") as f:
+                self.runtime.load(json.load(f))
+        except FileNotFoundError:
+            pass
+        except Exception as e:       # a bad or outdated file: start with no robot
+            print(f"[hw] no robot loaded from {self.robot_path}: {e}", flush=True)
+
+    def use_robot(self, plan):
+        """Make a plan v2 design the active robot (/robot use). Returns a sentence; raises HardwareError."""
+        if self.runtime is None:
+            raise HardwareError("I can't reach my microcontroller, so I can't run a robot.")
+        try:
+            self.runtime.load(plan)
+        except robot_runtime.RuntimeRefused as e:
+            raise HardwareError(str(e)) from None
+        try:
+            tmp = self.robot_path + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(plan, f)
+            os.replace(tmp, self.robot_path)
+            kept = ""
+        except OSError:
+            kept = " (I couldn't save it, so I'll forget it after a restart)"
+        say = self.runtime.say_list()
+        return (f"Okay, I'm the {self.runtime.name()} now{kept}. Wired as the plan says: {self.runtime.pins_text()}. "
+                + (f"Say: {', '.join(say)}." if say else ""))
+
+    def robot_off(self):
+        if self.runtime is None or not self.runtime.loaded:
+            return "No robot was active."
+        name = self.runtime.name()
+        try:
+            self.runtime.unload()
+        except robot_runtime.RuntimeRefused as e:
+            raise HardwareError(str(e)) from None
+        try:
+            os.remove(self.robot_path)
+        except OSError:
+            pass
+        return f"Okay, I'm not the {name} any more; its motors and pump are off."
+
+    def robot_status(self):
+        if self.runtime is None:
+            return "Robot runtime: not available (no link to the microcontroller)."
+        if not self.runtime.loaded:
+            return "No robot is active. Ask me to design one, build it, then send /robot use."
+        say = self.runtime.say_list()
+        return (f"Active {self.runtime.describe()}. Pins: {self.runtime.pins_text()}."
+                + (f" Say: {', '.join(say)}." if say else ""))
+
+    def robot_raw(self, pin):
+        """A0..A5 raw reading (0..1023 [Verify]) for calibration. Raises HardwareError."""
+        if self.runtime is None:
+            raise HardwareError("I can't reach my microcontroller.")
+        try:
+            return f"{pin.upper()} reads {self.runtime.read_raw(pin)}."
+        except robot_runtime.RuntimeRefused as e:
+            raise HardwareError(str(e)) from None
+        except Exception as e:
+            raise HardwareError(robot_runtime._bridge_problem(e)) from None
+
+    def robot_rtt(self):
+        if self.runtime is None:
+            raise HardwareError("I can't reach my microcontroller.")
+        try:
+            med, p95 = self.runtime.rtt_ms(20)
+        except Exception as e:
+            raise HardwareError(robot_runtime._bridge_problem(e)) from None
+        return f"Bridge round trip over 20 calls: median {med:.1f} ms, 95th percentile {p95:.1f} ms."
+
+    def robot_debug(self, on, minutes=10):
+        """Board session only: allow raw robot-function calls (no Python-side checks) for a while."""
+        self.debug_until = self._clock() + minutes * 60 if on else 0.0
+        return (f"Robot debug calls are on for {minutes} minutes. The sketch's own checks still apply."
+                if on else "Robot debug calls are off.")
+
+    def debug_active(self):
+        return self._clock() < self.debug_until
+
+    def robot_debug_call(self, name, args, cancel=None):
+        if not self.debug_active():
+            raise HardwareError("Debug calls are off. Send /robot debug on first (board testing only).")
+        if self.runtime is None:
+            raise HardwareError("I can't reach my microcontroller.")
+        try:
+            result = self.runtime.debug_call(name, args, cancel)
+        except robot_runtime.RuntimeRefused as e:
+            raise HardwareError(str(e)) from None
+        except Exception as e:
+            raise HardwareError(robot_runtime._bridge_problem(e)) from None
+        return f"{name}({', '.join(str(a) for a in args)}) -> {result}"
+
+    def run_robot(self, behavior=None, seconds=None, arg=None, cancel=None):
+        """Run one behavior of the active robot (blocks until done or stopped). Raises HardwareError."""
+        if self.runtime is None:
+            raise HardwareError("I can't reach my microcontroller, so I can't run a robot.")
+        try:
+            return self.runtime.run(behavior, cancel=cancel, seconds=seconds, arg=arg)
+        except robot_runtime.RuntimeRefused as e:
+            raise HardwareError(str(e)) from None
 
     def set_servo(self, angle, cancel=None):
         try:
@@ -304,6 +431,9 @@ class HardwareHub:
         result = self._servo_call(pin, value)
         if result == -2:
             raise HardwareError(f"My microcontroller says pin {pin} can't drive a servo.")
+        if result == -3:
+            raise HardwareError("My microcontroller already drives 2 servos, its limit. "
+                                "Release one, or use a PCA9685 servo board for more.")
         return f"Moved the servo on pin {pin} to {value} degrees."
 
     def release_servo(self):
@@ -377,4 +507,6 @@ class HardwareHub:
             parts.append("no servo declared")
         else:
             parts.append(f"servo on D{pin}" + ("" if self._bridge_call else " (no microcontroller link)"))
+        if self.runtime is not None and self.runtime.loaded:
+            parts.append(self.runtime.describe())
         return "; ".join(parts)

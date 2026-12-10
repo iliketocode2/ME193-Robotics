@@ -21,6 +21,9 @@ const A = await import(pathToFileURL(join(SITE, "assembly.js")));
 const STL = await import(pathToFileURL(join(SITE, "stl.js")));
 const LY = await import(pathToFileURL(join(SITE, "layout.js")));
 const D = await import(pathToFileURL(join(SITE, "demo.js")));
+// the shared layout invariants (also used by tests/test_layout_general.mjs for composed plans)
+const O = await import(pathToFileURL(join(dirname(fileURLToPath(import.meta.url)), "oracles.mjs")));
+const none = (problems) => assert.deepEqual(problems, []);
 let P = null;
 try { P = await import(pathToFileURL(join(SITE, "arpose.js"))); } catch (e) { if (!String(e).includes("Cannot find")) throw e; }
 
@@ -87,20 +90,13 @@ function checkScene(plan, name) {
   assert.ok(items.length > 0, `${name}: nothing drawn`);
   for (const x of items) for (const v of x.matrix) assert.ok(Number.isFinite(v), `${name}: ${x.label} matrix`);
   // jim exactly once, as the procedural model, LED matrix facing up
-  const jims = items.filter((i) => i.componentId === "unoq");
-  assert.equal(jims.length, 1, `${name}: ${jims.length} UNO Qs`);
-  const jim = jims[0];
-  assert.ok(jim.kind === "model" && jim.model === "unoq" && /^jim\b/.test(jim.label), `${name}: jim drawn as ${jim.kind}/${jim.model} "${jim.label}"`);
-  assert.ok(jim.matrix[10] > 0.999, `${name}: jim's top faces ${jim.matrix.slice(8, 11)}`);
+  none(O.jimOnce(items, name));
+  const jim = items.find((i) => i.componentId === "unoq");
   const L = det.layout, inv = A.invert(det.frame);
   if (!L || det.kind === "solo") return { det, items };
   const boxes = sceneBoxes(det);
   // 1. no two boxes of different groups collide
-  for (let a = 0; a < boxes.length; a++) for (let b = a + 1; b < boxes.length; b++) {
-    const p = boxes[a], q = boxes[b];
-    if (p.group && p.group === q.group) continue;
-    assert.ok(!LY.collides(p.box, q.box, LY.pairClear(p, q)), `${name}: ${p.id} ${fmtBox(p.box)} hits ${q.id} ${fmtBox(q.box)}`);
-  }
+  none(O.noOverlap(boxes, name));
   // 2. the drawing matches the layout: every placed bought part where layout.js put it
   for (const it of L.items) {
     const drawn = items.filter((x) => x.componentId === it.id && x.fit !== false).map((x) => boxIn(x, inv));
@@ -141,11 +137,7 @@ function checkScene(plan, name) {
   const dp = LY.deckParts(D0.tray[0], D0.tray[1], D0.z);
   const jb = boxIn(jim, inv);
   assert.ok(near(jb[0], dp.board.origin[0], 0.01) && near(jb[2], dp.board.origin[2] - 5, 0.01), `${name}: jim at ${fmtBox(jb)}`);
-  for (const b of boxes) {
-    if (b.group === "deck") continue;
-    assert.ok(!(LY.xyOverlap(b.box, dp.led) && b.box[5] > dp.led[2]), `${name}: ${b.id} covers the LED matrix`);
-    assert.ok(!LY.collides(b.box, dp.usbKeepout, 0), `${name}: ${b.id} ${fmtBox(b.box)} is in the USB-C plug's room ${fmtBox(dp.usbKeepout)}`);
-  }
+  none(O.usbAndLedClear(boxes, dp, name));
   // 5. nothing floats: each box rests on the plate, a mount base, the deck or another box
   const support = (b) => near(b.box[2], LY.PT, 1e-6) || near(b.box[2], 0, 1e-6)
     || boxes.some((o) => o !== b && near(o.box[5], b.box[2], 1e-6) && LY.xyOverlap(o.box, b.box));

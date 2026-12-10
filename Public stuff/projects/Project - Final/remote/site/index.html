@@ -268,6 +268,64 @@
   .stepmore li { margin: 4px 0; }
   .stepmore pre { font: 12px/1.4 ui-monospace, Menlo, monospace; white-space: pre; overflow-x: auto; padding: 8px; margin: 0 0 6px;
     background: var(--card-solid); border-radius: 10px; -webkit-user-select: text; user-select: text; }
+  /* plan v2 (G5): design, run, power, pins, checks, refusal and "try one of these" cards */
+  .v2card { background: var(--card); border: 1px solid var(--rim); border-radius: 20px; padding: 12px 16px; box-shadow: inset 0 1px 0 var(--hi);
+    display: flex; flex-direction: column; gap: 6px; }
+  .v2card h4 { margin: 4px 0 0; font-size: 13px; font-weight: 700; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); }
+  .v2card p { margin: 0; }
+  .v2top { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+  .dbadge, .rbadge { font-size: 12px; font-weight: 700; border-radius: 999px; padding: 3px 10px; color: var(--accent-text);
+    background: color-mix(in srgb, var(--accent) 14%, transparent); }
+  .dbadge.custom { color: #7a4a00; background: rgba(240, 160, 40, .18); }
+  .dreal { font-size: 12px; color: var(--muted); }
+  .dexplain { font-size: 16px; line-height: 1.35; }
+  .capchips, .uexamples { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 6px; }
+  .capchips li { font-size: 13px; padding: 4px 10px; border-radius: 999px; border: 1px solid var(--line); background: rgba(127,127,127,.08); }
+  .drepairs, .rsuggest { margin: 0; padding-left: 20px; font-size: 14px; }
+  .runrow { display: flex; flex-wrap: wrap; gap: 8px; }
+  .runrow button { flex: 1 1 140px; min-height: 48px; border-radius: 16px; }
+  .bigstop { width: 100%; min-height: 60px; font-size: 20px; border-radius: 18px; letter-spacing: .02em; }
+  .runsent:empty { display: none; }
+  .mgroup { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+  .mgroup > span:first-child { margin-right: auto; }
+  .mchips { display: flex; flex-wrap: wrap; gap: 4px; text-transform: none; letter-spacing: 0; }
+  .mchips .mchip { margin-top: 0; min-height: 28px; }
+  .needchip, .offchip, .unplchip { font-size: 11px; font-weight: 600; border-radius: 999px; padding: 3px 8px; text-transform: none; letter-spacing: 0;
+    border: 1px solid var(--line); color: var(--muted); }
+  .needchip { color: #8a4b00; border-color: rgba(200, 120, 20, .45); }
+  .unplchip { color: #b03a2e; border-color: rgba(192, 69, 58, .5); }
+  .mwhy { flex-basis: 100%; text-transform: none; letter-spacing: 0; font-weight: 400; }
+  .irow.planned .ithumb { outline: 1.5px dashed #d9822b; outline-offset: -2px; }
+  .rail { display: flex; flex-direction: column; gap: 3px; padding: 6px 0; border-top: 1px solid var(--line); }
+  .rail:first-of-type { border-top: none; }
+  .railtop { display: flex; justify-content: space-between; gap: 8px; font-size: 15px; }
+  .railname { font-weight: 600; }
+  .jimrail .railname { color: var(--accent-text); }
+  .railnum, .railsub { font-size: 13px; color: var(--muted); }
+  .railnum { white-space: nowrap; flex: none; }
+  .railbar { height: 8px; border-radius: 4px; background: var(--line); overflow: hidden; }
+  .railbar span { display: block; height: 100%; background: var(--accent); border-radius: 4px; }
+  .rail.warn .railbar span { background: #d9822b; } .rail.fail .railbar span { background: #c0453a; }
+  .railwarn { font-size: 13px; color: #8a4b00; } .railwarn.fail { color: #b03a2e; }
+  .pincard h4 { display: flex; align-items: center; gap: 6px; }
+  .pincard h4 svg { width: 18px; height: 18px; fill: none; stroke: var(--accent-text); stroke-width: 1.6; }
+  .pintable { width: 100%; border-collapse: collapse; font-size: 14px; }
+  .pintable th { text-align: left; font-size: 12px; color: var(--muted); padding: 8px 0 2px; font-weight: 700; }
+  .pintable td { padding: 3px 0; border-top: 1px solid var(--line); vertical-align: top; }
+  .ppin { width: 42%; font-weight: 600; font-variant-numeric: tabular-nums; }
+  .checks { list-style: none; margin: 0; padding: 0; font-size: 14px; }
+  .checks li { display: flex; gap: 8px; padding: 4px 0; border-top: 1px solid var(--line); }
+  .checks li:first-child { border-top: none; }
+  .cword { flex: none; width: 58px; font-weight: 700; font-size: 12px; padding-top: 1px; color: var(--accent-text); }
+  .checks li.warn .cword { color: #8a4b00; } .checks li.fail .cword { color: #b03a2e; }
+  .rbadge { color: #fff; background: #a3412b; }
+  .rcode { font-size: 12px; color: var(--muted); font-family: ui-monospace, Menlo, monospace; }
+  .rreason { font-size: 17px; line-height: 1.35; font-weight: 600; }
+  .rclosest { font-size: 16px; }
+  .closestbtn { min-height: 52px; font-size: 17px; border-radius: 16px; }
+  .uex { border-radius: 999px; font-size: 15px; }
+  @media (prefers-color-scheme: dark) { .needchip, .railwarn, .checks li.warn .cword { color: #f0b46a; } .dbadge.custom { color: #f0b46a; }
+    .unplchip, .railwarn.fail, .checks li.fail .cword { color: #f08a7e; } }
   .demobadge { display: inline-block; font-size: 12px; font-weight: 700; letter-spacing: .04em; text-transform: uppercase;
     color: #fff; background: #a3412b; border-radius: 8px; padding: 2px 8px; }
   /* Start building: one step at a time, full screen */
@@ -633,19 +691,19 @@
 import { Flow, Speaker, DEFAULT_PHRASES } from "./flow.js";
 import { loadVoice } from "./tts.js";
 import { errorText } from "./ort.js";
-import { prepare as prepareSTL, shareableFile, buildPart } from "./stl.js?v=5";
-import { ARView, canShow as canShowAR, loadLibs as loadARLibs, loadThree, shellsGeometry } from "./ar.js?v=7";
-import { openPreview } from "./preview.js?v=7";
-import { extent } from "./assembly.js?v=6";
-import { stepLook } from "./build.js?v=3";
-import { BuildTab } from "./buildtab.js?v=3";
-import { createThumbs } from "./thumbs.js?v=2";
+import { prepare as prepareSTL, shareableFile, buildPart } from "./stl.js?v=7";
+import { ARView, canShow as canShowAR, loadLibs as loadARLibs, loadThree, shellsGeometry } from "./ar.js?v=10";
+import { openPreview } from "./preview.js?v=10";
+import { extent } from "./assembly.js?v=9";
+import { stepLook } from "./build.js?v=6";
+import { BuildTab } from "./buildtab.js?v=6";
+import { createThumbs } from "./thumbs.js?v=5";
 import { FullView } from "./fullscreen.js?v=1";
 import { MARKER_MM } from "./arpose.js?v=2";
 import { Screens } from "./screens.js?v=3";
 import { StatsStore, sampleData } from "./stats.js?v=2";
 import { StatsTab } from "./statstab.js?v=2";
-import { demoKind, demoPlan } from "./demo.js?v=3";
+import { demoKind, demoPlan } from "./demo.js?v=4";
 
 // ---- settings -----------------------------------------------------------------------
 // The page is served over HTTPS, so it must use the broker's encrypted websocket port
@@ -661,6 +719,7 @@ const VOICE = Q.get("voice") === "low" ? "low" : "medium";   // ?voice=low: fast
 // ?demo=car | arm (?demo=1 = car): show a sample build plan after Start, without the board.
 // The page then doesn't connect to the broker at all, so nothing is ever published.
 const DEMO = demoKind(location.search);
+const DEMO_NAME = { car: "robot car", arm: "servo arm", line: "line follower", turret: "pan-tilt turret", arm2: "arm with gripper", water: "plant waterer", refuse: "refused request" }[DEMO] || DEMO;
 const MIC_SETTLE_MS = 200;        // after silencing jim, let iOS switch the audio session before listening
 const MIC_START_TIMEOUT_MS = 1500; // no "mic started" by then: restart the recogniser
 const MIC_MAX_TRIES = 3;
@@ -980,6 +1039,9 @@ function jimMatrixFromLog(rec) {
 const thumbs = createThumbs({ loadThree, shellsGeometry, buildPart, extent, stepLook, log: dbg });
 const buildTab = new BuildTab({ root: $("buildview"), storage: (() => { try { return localStorage; } catch { return null; } })(),
   thumbs, openPreview, openAR: p => arView().open(p), canShowAR, prepareSTL, shareableFile, log: dbg,
+  // the Build tab's buttons (This is my robot, Run, Stop, the closest build, an example):
+  // the same path as a typed command, so demo mode and no connection send nothing
+  send: text => { if (text === "/stop") speaker.stop(); userCommand(text); render(); },
   taught: () => { try { return (window.jimEye && jimEye.state().known) || []; } catch { return []; } } });
 window.__build = buildTab;      // for the debug console
 function showPlan(p, opts = {}) {
@@ -1491,7 +1553,7 @@ screens.show(DEMO ? "build" : screens.restore("talk"));
 $("pill").onclick = () => { screens.show("more", { focus: true }); $("screen-more").scrollTop = 0; };
 window.__screens = screens;     // for the debug console
 
-if (DEMO) $("startnote").textContent = `Demo mode: shows a sample ${DEMO} build plan. Nothing is sent to Jim.`;
+if (DEMO) $("startnote").textContent = `Demo mode: shows a sample ${DEMO_NAME} build plan. Nothing is sent to Jim.`;
 try { $("startBtn").focus(); } catch {}
 
 // iOS only lets a page play sound and use the mic after a tap, so everything starts here.
@@ -1517,7 +1579,7 @@ $("startBtn").onclick = async () => {
   if (eyeWasOn && storedCamKey()) camSet(true);
   add("jim", phrases.greeting);
   if (DEMO) {
-    add("sys", `Demo mode: a sample ${DEMO} plan, the same shape Jim sends. Commands aren't sent anywhere.`);
+    add("sys", `Demo mode: a sample ${DEMO_NAME} plan, the same shape Jim sends. Commands aren't sent anywhere.`);
     screens.show("build");
     showPlan(demoPlan(DEMO), { demo: true });
   }

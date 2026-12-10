@@ -15,6 +15,8 @@
 //    plan updates with New tags, one shared thumbnail renderer, lazy pictures, placeholders
 //  * stats.js / charts.js / statstab.js (fourth pass): old and new /log records, /llm, aggregation,
 //    the 100-entry store, sample data, charts with aria-labels and table views, the details sheet
+//  * G5 (Dec 9): plan v2 on the Build tab: design / run / power / pin / check cards, refusal and
+//    unclear cards, buttons through the page's command path, demo modes, v1 plans unchanged
 //   node tests/test_phone_page.mjs
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -1598,6 +1600,300 @@ await ok("index.html: Stats is wired to /log and the retained /llm, demo uses la
   assert.equal(BENCH.run1.models.length, 5); assert.ok(BENCH.run1.models.find((m) => m.chosen).model === "Qwen3-1.7B");
   const pubs = html.match(/\.publish\(/g) || [];
   assert.equal(pubs.length, 3, "the Stats tab publishes nothing");
+});
+
+// ── G5: the phone reads plan v2 (design / run / power / pins / checks / refusal / unclear) ──────
+// tests/fakedom.mjs is a fake DOM with a serializer; tests/fixtures/buildtab_v1_render.json holds
+// the Build tab's rendering of every v1 and template plan before G5 (hashes).
+const FD = await import(pathToFileURL(join(SITE, "..", "..", "tests", "fakedom.mjs")).href);
+const FX = JSON.parse(fs.readFileSync(join(SITE, "..", "..", "tests", "fixtures", "composed_plans.json"), "utf8")).cases;
+const GOLDEN = JSON.parse(fs.readFileSync(join(SITE, "..", "..", "tests", "fixtures", "plans_v1_golden.json"), "utf8"));
+const RENDER_V1 = JSON.parse(fs.readFileSync(join(SITE, "..", "..", "tests", "fixtures", "buildtab_v1_render.json"), "utf8")).hashes;
+const FLOW = await import(pathToFileURL(join(SITE, "flow.js")).href);
+const FULL = await PARTS.loadMore();
+const LAYOUT = await imp("layout.js");
+const fx = (pred) => { const c = FX.find((x) => pred(x.plan, x)); assert.ok(c, "a fixture plan for this test"); return JSON.parse(JSON.stringify(c.plan)); };
+// the Build tab wired to a real Flow whose publish is faked (remote/test_flow.mjs's rig, no clock)
+function flowHarness(opts = {}) {
+  const published = [];
+  const flow = new FLOW.Flow({ publish: (t, onSent) => { published.push(t); onSent(); }, speak: () => {}, dropSpeech: () => {}, add: () => {},
+    setTimeout: () => 0, clearTimeout: () => {}, now: () => 0 });
+  const h = FD.harness(BT, { send: (t) => flow.command(t), ...opts });
+  h.tab.full = FULL;
+  return { ...h, published };
+}
+
+await ok("G5: v1 and template plans render byte for byte as before (Build tab DOM, every golden v1 plan, every template fixture, the car/arm demos)", () => {
+  const list = FD.v1Plans(GOLDEN, { cases: FX }, D.demoPlan);
+  const bad = [];
+  let same = 0;
+  for (const [id, p] of list) {
+    const h = FD.harness(BT);
+    h.tab.add(p, { demo: id.startsWith("demo:") });
+    assert.equal(h.byCls("v2card").length, 0, `${id}: no plan v2 card`);
+    const was = RENDER_V1[id];
+    if (!was || was.plan !== FD.hash(JSON.stringify(p))) continue;     // a regenerated fixture plan: nothing to compare
+    same++;
+    if (FD.hash(FD.serialize(h.root)) !== was.render) bad.push(id);
+  }
+  assert.deepEqual(bad, []);
+  assert.ok(same >= 100, `${same} plans compared`);
+  for (const id of ["demo:car", "demo:arm", "golden:0|0"]) assert.ok(RENDER_V1[id], id);
+});
+await ok("G5: the design card says what jim designed and why: archetype or custom, capabilities in words, assumptions, changes", () => {
+  const p = D.demoPlan("line");
+  const h = flowHarness(); h.tab.add(p);
+  const card = h.byCls("dcard")[0];
+  assert.ok(card, "a design card");
+  assert.equal(h.byCls("dbadge", card)[0].textContent, "Line-following car (a known build)");
+  assert.match(h.byCls("dexplain", card)[0].textContent, /^Two wheels steer by comparing three line sensors\.$/);
+  assert.deepEqual(h.byCls("capchips", card)[0].children.map((c) => c.textContent), ["drives on wheels", "follows a line"]);
+  assert.match(h.byCls("dassume", card)[0].textContent, /^Assumes: black tape on a light floor; flat floor\.$/);
+  const custom = fx((q) => q.route === "compose" && q.design && q.design.custom && (q.repairs || []).length);
+  const h2 = flowHarness(); h2.tab.add(custom);
+  const c2 = h2.byCls("dcard")[0];
+  assert.equal(h2.byCls("dbadge", c2)[0].textContent, "Custom design");
+  assert.ok(h2.byCls("dbadge", c2)[0].classList.contains("custom"));
+  assert.match(FD.serialize(c2), /"I changed"/);
+  assert.equal(h2.byCls("drepairs", c2)[0].children.length, custom.repairs.filter((r) => r.did).length);
+  // without components_more.js loaded yet: ids in plain words, then one re-render once it arrives
+  const h3 = FD.harness(BT); let loads = 0;
+  h3.tab.more = () => { loads++; return Promise.resolve(FULL); };
+  h3.tab.add(D.demoPlan("line"));
+  assert.match(FD.serialize(h3.byCls("dcard")[0]), /"move wheels"|"drives on wheels"/);
+  return Promise.resolve().then(() => tick()).then(() => {
+    assert.equal(loads, 1);
+    assert.deepEqual(h3.byCls("capchips")[0].children.map((c) => c.textContent), ["drives on wheels", "follows a line"], "re-rendered with the words");
+  });
+});
+await ok("G5: inventory per module: owned/need, a module's own Measure before printing chip, planned parts with no Print", () => {
+  const p = D.demoPlan("arm2");
+  const inv = B.deriveInventory(p);
+  assert.equal(inv.items.filter((i) => i.brain).length, 1, "jim once");
+  assert.equal(inv.items[0].name, "Arduino UNO Q (jim)");
+  for (const m of p.modules) assert.ok(inv.items.some((i) => i.module === m.id), `module ${m.id} ${m.type} has rows`);
+  const h = flowHarness(); h.tab.add(p);
+  const groups = h.byCls("mgroup").map((g) => g.children[0].textContent);
+  assert.ok(groups.includes("Servo arm") && groups.includes("Gripper") && groups.includes("PCA9685 servo board"), groups.join(", "));
+  const arm = h.byCls("mgroup").find((g) => g.children[0].textContent === "Servo arm");
+  assert.match(h.byCls("needchip", arm)[0].textContent, /^need \d+$/);
+  const chip = h.byCls("mchip", arm)[0];
+  assert.match(chip.getAttribute("aria-label"), /Measure before printing for the Servo arm: .*MG996R/);
+  chip.onclick();
+  const dlg = h.doc.body.children.find((c) => c.tagName === "DIALOG" && c.classList.contains("measuresheet"));
+  assert.match(dlg.getAttribute("aria-label"), /Servo arm/);
+  const planned = h.byCls("planned").filter((e) => e.classList.contains("irow"));
+  assert.ok(planned.length >= 2, "arm base, arm links, gripper are planned");
+  for (const r of planned) {
+    assert.equal(h.byCls("iprint", r).length, 0, "no Print for a planned part");
+    assert.match(FD.serialize(r), /planned: comes with the 3D engine/);
+  }
+  // the owned SG90 counts as have; a part not owned is a need
+  const st = B.haveState(inv, {});
+  assert.ok(inv.items.filter((i) => i.kind === "bought" && i.owned === false).every((i) => !st[i.id]));
+});
+await ok("G5: steps per module in assembly order; every module with step text is covered; no 'Add the ...' fallback", () => {
+  for (const k of ["line", "turret", "arm2", "water"]) {
+    const p = D.demoPlan(k);
+    const { items, steps } = B.deriveSteps(p);
+    for (const m of p.modules) if ((m.step_text || []).length) assert.ok(steps.some((s) => s.module === m.id), `${k}: ${m.type} has steps`);
+    assert.ok(!steps.some((s) => /^Add the\b/.test(s.text)), k);
+    assert.equal(steps[0].module, p.modules.find((m) => /^chassis_/.test(m.type)).id, `${k}: the plate first`);
+    const powerStep = steps.findIndex((s) => s.module === p.modules.find((m) => m.type === "power_jim").id);
+    assert.ok(powerStep > steps.findIndex((s) => s.module === p.modules.find((m) => m.type === "core_unoq").id), `${k}: jim's power after jim`);
+    for (const s of steps) if (s.kind === "build" && s.added.length) {
+      const own = B.piecesByModule(p, items);
+      assert.ok(s.added.every((i) => own[i] === s.module), `${k} step ${s.n}: highlights its module's pieces`);
+    }
+    assert.equal(steps.filter((s) => s.kind === "wire").length, 1);
+  }
+});
+await ok("G5: the power card: jim's rail first, each rail's source, peak against limit, runtime, warnings in plain words", () => {
+  const p = D.demoPlan("line");
+  const pr = B.powerRows(p);
+  assert.equal(pr.rails[0].id, "usb_c"); assert.ok(pr.rails[0].jim);
+  const motor = pr.rails.find((r) => r.id === "motor");
+  assert.match(motor.text, /^1\.67 A peak of 2 A$/); assert.match(motor.volts, /^4\.8-6\.4 V$/); assert.match(motor.runtime, /^about \d+ min$/);
+  assert.equal(motor.level, "warn");
+  assert.match(motor.warnings[0].text, /every wheel jams at once.*\(3\.01 A, limit 2 A\)\.$/);
+  const h = flowHarness(); h.tab.add(p);
+  const card = h.byCls("pcard")[0];
+  assert.equal(h.byCls("rail", card).length, p.power.rails.length);
+  assert.ok(h.byCls("rail", card)[0].classList.contains("jimrail"));
+  assert.match(h.byCls("railname", card)[0].textContent, /^jim: /);
+  const bar = h.byCls("railbar", card).find((b) => /Keystone/.test(b.getAttribute("aria-label")));
+  assert.equal(bar.children[0].style.width, "84%");
+  assert.equal(h.byCls("railwarn", card).length, 1);
+});
+await ok("G5: the pin table: pin -> module and signal, PCA9685 channels, I2C, 5 V dividers", () => {
+  const line = B.pinRows(D.demoPlan("line"));
+  assert.deepEqual(line.map((g) => g.label), ["Two-wheel drive", "Line sensors"]);
+  assert.deepEqual(line[0].rows.map((r) => `${r.pin}:${r.signal}`), ["D5:M1A", "D6:M1B", "D10:M2A", "D11:M2B"]);
+  const arm = B.pinRows(D.demoPlan("arm2"));
+  const ch = arm.flatMap((g) => g.rows).filter((r) => r.kind === "channel");
+  assert.ok(ch.length >= 4 && ch.every((r) => /^PCA9685 channel \d+$/.test(r.where)));
+  assert.ok(arm.flatMap((g) => g.rows).some((r) => r.where === "SDA (I2C)"));
+  // plan_v2.py wiring_for notes a divided signal "...; through a 10 kOhm / 20 kOhm divider (5 V echo down to 3.3 V)"
+  const div = fx((q) => q.route === "compose" && q.pins && Object.values(q.pins).some((o) => /\.ECHO$/.test(o)));
+  const echo = Object.keys(div.pins).find((k) => /\.ECHO$/.test(div.pins[k]));
+  const w = div.wiring.find((x) => x.to === `UNO Q ${echo}`);
+  assert.ok(w, "the echo's wiring row");
+  w.note = `${w.note || ""}; through a 10 kOhm / 20 kOhm divider (5 V echo down to 3.3 V)`;
+  assert.ok(B.pinRows(div).flatMap((g) => g.rows).some((r) => r.divider), "a divided 5 V echo says so");
+  const h = flowHarness(); h.tab.add(D.demoPlan("arm2"));
+  const t = FD.serialize(h.byCls("pincard")[0]);
+  assert.match(t, /"PCA9685 channel 0"/); assert.match(t, /"Servo arm"/); assert.match(t, /"Pins on jim"/);
+  const h2 = flowHarness(); h2.tab.add(div);
+  assert.match(FD.serialize(h2.byCls("pincard")[0]), /10k\/20k divider: 5 V down to 3\.3 V/);
+});
+await ok("G5: checks and repairs: the ones to look at first with their numbers, the passes folded away", () => {
+  const rows = B.checkRows(D.demoPlan("line"));
+  assert.equal(rows[0].level, "warn"); assert.equal(rows[0].word, "Check");
+  assert.ok(rows.slice(1).every((r) => r.level === "ok"));
+  assert.ok(rows.every((r) => !/\b(FAIL|WARN) when\b/.test(r.text)), "a rule's own description is cut to its first clause");
+  assert.match(B.plainCheck({ id: "x", why: "jim's own 1.0 A plus its loads", value: 1.0612, limit: 3, unit: "A" }), /^jim's own 1\.0 A plus its loads \(1\.06 A, limit 3 A\)\.$/);
+  const h = flowHarness(); h.tab.add(D.demoPlan("line"));
+  const card = h.byCls("ccard")[0];
+  assert.match(card.children[0].textContent, /^Checks · 1 to look at$/);
+  assert.equal(h.byCls("checks", card)[0].children[0].classList.contains("warn"), true);
+  const fail = { ...D.demoPlan("line"), checks: [{ id: "z", ok: false, level: "fail", value: 5, limit: 2, unit: "A", why: "too much" }] };
+  assert.equal(B.checkRows(fail)[0].word, "Fails");
+});
+await ok("G5: Run it sends /robot use, /robot run <behavior> and /stop through the page's command path (Flow)", () => {
+  const p = D.demoPlan("line");
+  const h = flowHarness(); h.tab.add(p);
+  const card = h.byCls("runcard")[0];
+  const btn = (re) => h.find((e) => e.tagName === "BUTTON" && re.test(e.textContent), card)[0];
+  assert.deepEqual(p.runtime.behaviors, ["follow_line"]);
+  btn(/^This is my robot$/).onclick();
+  btn(/^Run: Follow line$/).onclick();
+  btn(/^Stop$/).onclick();
+  assert.deepEqual(h.published, ["/robot use", "/robot run follow_line", "/stop"]);
+  assert.match(h.byCls("runsent", card)[0].textContent, /^Sent to jim: \/stop$/);
+  assert.ok(btn(/^Stop$/).classList.contains("bigstop") && btn(/^Stop$/).classList.contains("danger"));
+  // every behavior the plan lists gets its button
+  const arm = D.demoPlan("arm2"); const h2 = flowHarness(); h2.tab.add(arm);
+  const runs = h2.find((e) => e.tagName === "BUTTON" && e.dataset.command && e.dataset.command.startsWith("/robot run "));
+  assert.deepEqual(runs.map((b) => b.dataset.command), arm.runtime.behaviors.map((b) => `/robot run ${b}`));
+  // an older composed plan: jim keeps only its newest design, so Use/Run are off (Stop still works)
+  h2.tab.add(D.demoPlan("water")); h2.tab.select(B.planKey(arm));
+  const use = h2.find((e) => e.tagName === "BUTTON" && e.textContent === "This is my robot")[0];
+  assert.equal(use.disabled, true); assert.match(use.title, /newest design/);
+  assert.equal(h2.find((e) => e.tagName === "BUTTON" && e.textContent === "Stop")[0].disabled, false);
+  // template plans and refusals have no Run card
+  const h3 = flowHarness(); h3.tab.add(D.demoPlan("car")); h3.tab.add(D.demoPlan("refuse"));
+  assert.equal(h3.byCls("runcard").length, 0);
+});
+await ok("G5: demo mode: every button that talks to jim is disabled with a note, and a tap sends nothing", () => {
+  for (const k of ["line", "refuse"]) {
+    const h = flowHarness(); h.tab.add(D.demoPlan(k), { demo: true });
+    const cmds = h.find((e) => e.tagName === "BUTTON" && e.dataset.command);
+    assert.ok(cmds.length >= 1);
+    for (const b of cmds) { assert.equal(b.disabled, true); assert.equal(b.getAttribute("aria-disabled"), "true"); b.onclick(); }
+    assert.deepEqual(h.published, []);
+    assert.match(h.text(), /Demo mode: nothing is sent to jim\./);
+  }
+  const h = FD.harness(BT, { send: null }); h.tab.send = null; h.tab.add(D.demoPlan("line"));
+  assert.ok(h.find((e) => e.tagName === "BUTTON" && e.dataset.command).every((b) => b.disabled), "no send: disabled too");
+});
+await ok("G5: the refusal card: reason, rule code, numbers, and Build the closest robot sends jim's own build phrase", () => {
+  const p = D.demoPlan("refuse");
+  assert.equal(p.route, "refuse"); assert.equal(p.refusal.code, "flight");
+  const h = flowHarness(); h.tab.add(p);
+  const card = h.byCls("rcard")[0];
+  assert.match(h.byCls("rreason", card)[0].textContent, /^Flying needs brushless motors/);
+  assert.equal(h.byCls("rcode", card)[0].textContent, "rule: flight");
+  assert.equal(h.byCls("ilist").length, 0, "no parts list"); assert.equal(h.byCls("stepcard").length, 0, "no steps");
+  assert.equal(h.byCls("arbutton").length, 0, "nothing to see in AR");
+  h.byCls("closestbtn", card)[0].onclick();
+  assert.deepEqual(h.published, ["help me build a pan-tilt turret that looks up at the sky"]);
+  // planner.py _BUILD turns "help me build <goal>" into build_plan {goal}; "the same robot ..." is no robot of its own
+  assert.equal(B.closestCommand("a plant waterer (the pump sits in a cup of water; jim stays dry)"), "help me build a plant waterer");
+  assert.equal(B.closestCommand("a desk-sized robot car, about 15 cm long"), "help me build a desk-sized robot car");
+  assert.equal(B.closestCommand("the same robot with fewer or smaller parts"), null);
+  const big = fx((q) => q.route === "refuse" && q.refusal.code === "too_big" && /^the same/.test(q.refusal.closest) && Object.keys(q.refusal.numbers || {}).length);
+  const h2 = flowHarness(); h2.tab.add(big);
+  assert.equal(h2.byCls("closestbtn").length, 0);
+  assert.match(h2.text(), /The numbers: .*need mm² \d+/); assert.match(h2.text(), /The numbers: .*have mm² \d+/);
+  assert.match(h2.text(), /What would help \| fewer or smaller parts \| Ask jim again with that change\./);
+  // "with only my parts" was the only problem: the same request without those words lists the rest to buy
+  const miss = fx((q, c) => q.route === "refuse" && q.refusal.code === "missing_parts" && /only my parts/.test(c.goal));
+  const r = B.refusalInfo(miss);
+  assert.ok(r.command && r.command.startsWith("help me build ") && !/only my parts/.test(r.command), r.command);
+  assert.equal(r.label, "Design it with parts to buy");
+});
+await ok("G5: the unclear card: three example builds, each a tap that asks jim for it", () => {
+  const p = fx((q) => q.route === "unclear" && (q.examples || []).length === 3);
+  const h = flowHarness(); h.tab.add(p);
+  const ex = h.byCls("uex");
+  assert.equal(ex.length, 3);
+  ex[1].onclick();
+  assert.deepEqual(h.published, [`help me build ${p.examples[1]}`]);
+});
+await ok("G5: demo modes ?demo=line|turret|arm2|water|refuse: real make_plan output, recorded command, renders, AR shows it", () => {
+  for (const k of ["line", "turret", "arm2", "water", "refuse"]) {
+    assert.equal(D.demoKind(`?demo=${k}`), k);
+    assert.equal(D.demoKind(`?demo=${k.toUpperCase()}&debug=1`), k);
+    const p = D.demoPlan(k);
+    assert.equal(p.schema, 2);
+    for (const key of ["goal", "summary", "have", "need", "wiring", "code", "stl", "steps", "board", "measure", "unused", "unknown",
+                       "route", "design", "modules", "pins", "power", "checks", "repairs", "layout", "runtime", "wires", "refusal"]) assert.ok(Object.hasOwn(p, key), `${k}: ${key}`);
+    assert.equal(p.route, k === "refuse" ? "refuse" : "compose");
+    const h = flowHarness(); h.tab.add(p, { demo: true });
+    assert.equal(h.byCls("demobadge")[0].textContent, "Demo plan");
+    if (k !== "refuse") {
+      assert.ok(p.modules.some((m) => m.type === "core_unoq") && p.modules.some((m) => m.type === "power_jim"));
+      assert.equal(A.assemble(p).filter((it) => it.componentId === "unoq").length, 1, `${k}: jim once in AR`);
+      assert.ok(h.byCls("dcard").length && h.byCls("runcard").length && h.byCls("pcard").length && h.byCls("ccard").length, k);
+    }
+  }
+  assert.equal(D.demoPlan("arm2").design.archetype, "arm_gripper");
+  assert.ok(D.demoPlan("arm2").modules.some((m) => m.type === "gripper"));
+  const src = fs.readFileSync(join(SITE, "demo.js"), "utf8");
+  for (const cmd of ["make_plan('build a robot that follows a black line', car, {})", "make_plan('build a turret that looks around'",
+                     "make_plan('build a robot arm with a gripper'", "make_plan('build a robot that waters my plant'", "make_plan('build a drone that flies', car, {})"]) {
+    assert.ok(src.includes(cmd), `demo.js records ${cmd}`);
+  }
+  assert.match(html, /const DEMO_NAME = \{/);
+});
+await ok("G5: the upper deck plate prints what the packer placed (layoutModules().upper), with a note when it moved", () => {
+  const L = LAYOUT;
+  let n = 0;
+  for (const c of FX) {
+    const p = c.plan;
+    if (!B.isComposed(p) || !p.stl.some((s) => s.name === "upper_plate")) continue;
+    n++;
+    const lay = L.layoutModules(p);
+    const row = B.deriveInventory(p).items.find((i) => i.id === "print:upper_plate");
+    assert.ok(row, c.id);
+    if (lay.upper) {
+      const w = lay.upper.window || { i: 0, j: 0, nx: 0, ny: 0 };
+      assert.deepEqual([row.params.nx, row.params.ny, row.params.win_i, row.params.win_j, row.params.win_nx, row.params.win_ny],
+                       [lay.upper.nx, lay.upper.ny, w.i, w.j, w.nx, w.ny], c.id);
+      const own = p.stl.find((s) => s.name === "upper_plate").params;
+      const moved = ["nx", "ny", "win_i", "win_j", "win_nx", "win_ny"].some((k) => own[k] !== row.params[k]);
+      assert.equal(row.note, moved ? B.DECK_RESIZED : "", c.id);
+      assert.deepEqual(STL.clampParams("upper_plate", row.params), row.params, `${c.id}: printable as is`);
+      // the AR view draws the same plate
+      const ar = A.assemble(p).find((it) => it.name === "upper_plate");
+      assert.ok(ar && ar.params.nx === row.params.nx && ar.params.win_nx === row.params.win_nx, c.id);
+    } else {
+      assert.deepEqual(row.params, p.stl.find((s) => s.name === "upper_plate").params, `${c.id}: no deck placed: the plan's own`);
+    }
+  }
+  assert.ok(n >= 1, "the fixtures hold an upper deck");
+  // a moved deck shows the note on the row and on the Print sheet
+  const p = JSON.parse(JSON.stringify(FX.find((c) => B.isComposed(c.plan) && c.plan.stl.some((s) => s.name === "upper_plate") && L.layoutModules(c.plan).upper).plan));
+  p.stl.find((s) => s.name === "upper_plate").params.nx = 9;
+  const h = flowHarness(); h.tab.add(p);
+  const row = h.byCls("irow").find((r) => /Upper deck plate/.test(FD.serialize(r)));
+  assert.match(FD.serialize(row), /deck resized to fit your layout/);
+  h.byCls("iprint", row)[0].onclick();
+  assert.match(FD.serialize(h.doc.body.children.find((c) => c.tagName === "DIALOG")), /Deck resized to fit your layout: the file matches the deck/);
+});
+await ok("index.html: the Build tab's commands go through userCommand (demo and offline send nothing)", () => {
+  assert.match(html, /send: text => \{ if \(text === "\/stop"\) speaker\.stop\(\); userCommand\(text\); render\(\); \},/);
+  assert.equal((html.match(/\.publish\(/g) || []).length, 3, "no new publish call");
 });
 
 console.log(`${passed} passed, ${failed} failed`);

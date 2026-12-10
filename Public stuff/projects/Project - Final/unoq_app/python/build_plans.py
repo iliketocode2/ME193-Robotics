@@ -34,6 +34,12 @@ import math
 import re
 
 import components
+import composer
+import feasibility
+import layout_hint
+import pins as pin_alloc
+import plan_v2
+import repair
 
 STL_BASE = "cad/"
 
@@ -1192,10 +1198,14 @@ def make_plan(goal, inventory, hardware, tweak=None):
     itself come first. It sizes the parts but never changes what is built."""
     goal = (goal or "").strip()
     inv = Inventory(inventory, hardware)
+    inv.raw = list(inventory or [])                    # every line, repeats included (composer counts them)
     p = parse_goal(goal)
-    if p["type"] == "unknown":
-        return design_unknown(goal, inv)
     p["tweak"] = _tweak_dict(tweak)
+    composed = _composed(goal, p, inv)                 # plan v2 pipeline (G1.2): a refusal or a new design
+    if composed is not None:
+        return composed
+    if p["type"] == "unknown":
+        return plan_v2.unclear(design_unknown(goal, inv))
     best = _best(goal, p, inv)
     plan, key = best[1], best[2]
     del plan["_core"]
@@ -1206,7 +1216,104 @@ def make_plan(goal, inventory, hardware, tweak=None):
     p["plate_asked"] = bool(asked) and not enlarged
     p["plate_enlarged"] = (asked, (plate["nx"], plate["ny"])) if enlarged else None
     plan["summary"] = _summary_text(p, plan, key, inv, _is_ready(p, inv))
-    return _finish(plan, inv)
+    return plan_v2.upgrade(_finish(plan, inv), inv, key, p)
+
+
+# A plain "robot arm" (one servo that points or waves) stays on the servo template, as before G1: the
+# planner sends "a robot arm that waves" here, and a plate size said for it resizes the template's
+# base. An arm with a gripper, a payload or a reach, or an arm on a car, is composed.
+_SERVO_TEMPLATE_CAPS = ("actuate.servo", "arm")
+
+
+# components.json archetypes with "template": the parse_goal type that template plans
+_TEMPLATE_TYPE = {"design_imu": "imu", "design_servo": "servo", "design_dc": "car", "design_lego": "car"}
+
+
+def _template_archetype(graph):
+    """The parse_goal type of the template that builds this graph's archetype, when the graph is that
+    archetype unchanged (not custom); else None."""
+    a = components.archetypes().get(getattr(graph, "archetype", None) or "") or {}
+    return _TEMPLATE_TYPE.get(a.get("template")) if a and not getattr(graph, "custom", False) else None
+
+
+def _servo_template(p, caps):
+    nums = set(getattr(caps, "numbers", {}) or {}) - {"plate"}
+    return (p["type"] in ("servo", "wave") and set(caps.ids) <= set(_SERVO_TEMPLATE_CAPS)
+            and not nums and not getattr(caps, "negated", None))
+
+
+def _composed(goal, p, inv):
+    """The G1.2 pipeline: refusals first, then a composed design checked and repaired by deterministic
+    code (composer, feasibility, repair, pins). The composer's "unclear" gives today's help text (with
+    examples) even when parse_goal saw a car word ("a robot dog"). None keeps the template path."""
+    comp = composer.compose(goal, inv, p["tweak"], parsed=p, parts=inv.raw)
+    title = goal_title(goal, p)
+    if comp.route == "refuse":
+        return plan_v2.refusal(goal, comp.refusal, inv, title=title)
+    if comp.route == "unclear":            # not a build jim knows ("a robot dog"): help, not the car template
+        return plan_v2.unclear(design_unknown(goal, inv))
+    if comp.route != "compose" or _servo_template(p, comp.caps):
+        return None
+    if p["type"] == "unknown" and _template_archetype(comp.graph):
+        # the keyword rules missed it, but it is exactly a template's build ("tells me which way is
+        # up" -> the IMU reader): the template plans it, as for "read the yaw"
+        p["type"] = _template_archetype(comp.graph)
+        return None
+    res = repair.run(comp.graph, goal=goal)
+    if res.refusal:
+        ref = dict(res.refusal, suggest=[s["suggest"] for s in res.suggest if s.get("suggest")])
+        return plan_v2.refusal(goal, ref, inv, report=res.report, repairs=res.repairs, title=title)
+    hint, res, why = _layout_fit(goal, res)            # G1.2 / G2.5: the board's layout hint
+    if why is not None:
+        return plan_v2.refusal(goal, why, inv, report=res.report, repairs=res.repairs, title=title)
+    alloc = res.report.alloc or pin_alloc.allocate_full(res.graph)
+    return plan_v2.emit(goal, res.graph, alloc, res.report.power, hint, inv, report=res.report,
+                        fit=_fit_p(goal, p), title=title)
+
+
+def _geometry(hint):
+    """the stability geometry layout_hint.estimate puts in the hint ({support, com, mass_g, arms} at its top
+    level, or under "geometry"), for feasibility's tipping checks; None without a support hull"""
+    geo = hint.get("geometry") if isinstance(hint.get("geometry"), dict) else hint
+    if geo.get("support") and geo.get("com"):
+        return {k: geo.get(k) for k in ("support", "com", "mass_g", "arms")}
+    return None
+
+
+def _layout_fit(goal, res):
+    """layout_hint.estimate on the repaired graph; when it doesn't fit, the size repairs (G1.6: grow
+    the plate to the policy max, then add an upper deck) and the whole check again, at most 3 rounds.
+    -> (hint, res, refusal dict or None). The plan's checks then include "size" with its numbers."""
+    hint = layout_hint.estimate(res.graph)
+    for _ in range(3):
+        if hint["fits"]:
+            break
+        g2, fixed, _sug = repair.apply_full(res.graph, feasibility.check(res.graph, goal=goal, hint=hint,
+                                                                         geometry=_geometry(hint)))
+        if not any(f.get("rule") == "size" for f in fixed):
+            break
+        res = repair.run(g2, goal=goal, geometry=_geometry(hint))
+        if res.refusal:
+            ref = dict(res.refusal, suggest=[s["suggest"] for s in res.suggest if s.get("suggest")])
+            return hint, res, ref
+        hint = layout_hint.estimate(res.graph)
+    if _geometry(hint):
+        # the layout's own geometry (support hull, centre of mass, arm bases): the stability checks
+        # run on it, with repairs (clamp the base) if it tips; feasibility falls back to the plate otherwise
+        res = repair.run(res.graph, goal=goal, geometry=lambda gr: _geometry(layout_hint.estimate(gr)))
+        hint = layout_hint.estimate(res.graph)
+        if res.refusal:
+            ref = dict(res.refusal, suggest=[s["suggest"] for s in res.suggest if s.get("suggest")])
+            return hint, res, ref
+    report = feasibility.check(res.graph, goal=goal, hint=hint, geometry=_geometry(hint))
+    res = res._replace(report=report)
+    if hint["fits"]:
+        return hint, res, None
+    return hint, res, {"code": "too_big", "rule": "size", "reason": hint["why"],
+                       "closest": composer.closest_build(goal, "too_big", graph=res.graph),
+                       "numbers": {"need_mm2": hint["need"], "have_mm2": hint["usable_mm2"], "nx": hint["plate"][0],
+                                   "ny": hint["plate"][1]},
+                       "suggest": ["fewer or smaller parts"]}
 
 
 _GOAL_VERB = re.compile(r"^(?:(?:i\s+want\s+to|help\s+me|let'?s|how\s+(?:do|can)\s+i|can\s+i)\s+)?"

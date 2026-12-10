@@ -1,5 +1,5 @@
 {
- "about": "Part names and the kind each must map to, in both Python (build_plans.part_kind / components.match_kind) and JS (parts.js kindOf). Used by tests/test_components.py and tests/test_components.mjs.",
+ "about": "Part names and the kind each must map to. cases: the v1 kinds (build_plans.part_kind / components.match_kind / parts.js kindOf); the first 80 are the Stage 0 list, the rest the TT-wheel fix (Dec 9). part_cases: the G0 parts, read through kinds_extra first (components.match_part / parts.js partKindOf); v1 plans never see them.",
  "cases": [
   [
    "servo motor",
@@ -320,6 +320,120 @@
   [
    "flux capacitor",
    null
+  ],
+  [
+   "TT wheels",
+   "wheel"
+  ],
+  [
+   "TT wheel",
+   "wheel"
+  ],
+  [
+   "TT motor wheel kit",
+   "dc_motor"
+  ],
+  [
+   "motor driver board",
+   "motor_driver"
+  ],
+  [
+   "yellow TT gear motor",
+   "dc_motor"
+  ]
+ ],
+ "part_cases": [
+  [
+   "PCA9685 servo driver",
+   "servo_board"
+  ],
+  [
+   "16 channel servo board",
+   "servo_board"
+  ],
+  [
+   "TCRT5000 line sensor",
+   "line_sensor"
+  ],
+  [
+   "5 channel line sensor bar",
+   "line_sensor"
+  ],
+  [
+   "TCS34725 color sensor",
+   "color_sensor"
+  ],
+  [
+   "capacitive soil moisture sensor",
+   "soil_sensor"
+  ],
+  [
+   "mini water pump",
+   "pump"
+  ],
+  [
+   "IRLZ44N MOSFET module",
+   "switch"
+  ],
+  [
+   "1 channel relay module",
+   "switch"
+  ],
+  [
+   "5V 3A BEC",
+   "bec"
+  ],
+  [
+   "buck converter",
+   "bec"
+  ],
+  [
+   "USB-C wall charger",
+   "usb_supply"
+  ],
+  [
+   "5V 5A bench power supply",
+   "bench_psu"
+  ],
+  [
+   "RCWL-1601",
+   "ultrasonic"
+  ],
+  [
+   "sharpie marker",
+   "pen"
+  ],
+  [
+   "5-6 V 3 A bench or wall supply",
+   "bench_psu"
+  ],
+  [
+   "USB wall adapter",
+   "usb_supply"
+  ],
+  [
+   "5V 5A power supply",
+   "bench_psu"
+  ],
+  [
+   "12V DC adapter",
+   "bench_psu"
+  ],
+  [
+   "phone charger",
+   "usb_supply"
+  ],
+  [
+   "UBEC",
+   "bec"
+  ],
+  [
+   "5V 5A UBEC",
+   "bec"
+  ],
+  [
+   "bench power supply",
+   "bench_psu"
   ]
  ]
 }

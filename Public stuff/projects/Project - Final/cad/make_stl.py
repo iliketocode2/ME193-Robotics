@@ -404,6 +404,20 @@ def deck_post(pitches=4, hole_d=LEGO_HOLE):
     return [slab(s, s, H, holes=[(s / 2, s / 2, hole_d, s)])], (s, s, H)
 
 
+def upper_plate(nx=11, ny=8, hole_d=LEGO_HOLE, win_i=4, win_j=1, win_nx=5, win_ny=3):
+    """stl.js upperPlate: the upper deck over jim, a chassis-grid plate with a window of whole grid
+    cells over the UNO Q's LED matrix (decision 6, Dec 9); defaults = printed.upper_plate limits."""
+    t = 3.2
+    wi, wj = min(win_i, nx - 1), min(win_j, ny - 1)
+    wn, wm = min(win_nx, nx - wi), min(win_ny, ny - wj)
+    win = wn > 0 and wm > 0
+    holes = [(LEGO_PITCH * (i + 0.5), LEGO_PITCH * (j + 0.5), hole_d, LEGO_PITCH)
+             for i in range(nx) for j in range(ny)
+             if not (win and wi <= i < wi + wn and wj <= j < wj + wm)]
+    cut = [(LEGO_PITCH * wi, LEGO_PITCH * wj, LEGO_PITCH * (wi + wn), LEGO_PITCH * (wj + wm))] if win else []
+    return [slab(nx * LEGO_PITCH, ny * LEGO_PITCH, t, holes=holes, cutouts=cut)], (nx * LEGO_PITCH, ny * LEGO_PITCH, t)
+
+
 PARTS = {
     "chassis_plate": chassis_plate,
     "sg90_mount": sg90_mount,
@@ -411,6 +425,7 @@ PARTS = {
     "lego_servo_horn_adapter": lego_servo_horn_adapter,
     "unoq_tray": unoq_tray,
     "deck_post": deck_post,
+    "upper_plate": upper_plate,
 }
 
 

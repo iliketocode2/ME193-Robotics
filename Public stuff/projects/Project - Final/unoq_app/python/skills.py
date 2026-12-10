@@ -235,6 +235,9 @@ class Executor:
         # named topic as one fan-out (main.reply, so an /ask caller hears it
         # once). None: a plain publish per topic.
         self.reply_fn = None
+        # data/last_plan.json: the last design jim made (not a refusal), which /robot use activates.
+        self.last_plan_path = None
+        self.suggestion = None         # (goal, monotonic time): the closest build jim just offered
 
     # --- live values -------------------------------------------------------
     def _values(self, names):
@@ -499,6 +502,13 @@ class Executor:
             return msg
         if skill == "build_plan":
             return self._build(step["goal"])
+        if skill == "run_robot":
+            return self._run_robot(step)
+        if skill == "build_suggested":
+            goal = self.take_suggestion()
+            if not goal:
+                raise SkillError("I haven't offered a build in the last few minutes. Tell me what to build")
+            return self._build(goal)
         if skill == "suggest_build":
             return self._suggest(step.get("send", True))
         if skill == "declare_servo":
@@ -740,6 +750,65 @@ class Executor:
         self.publish(self.default_topic, msg)
         return msg
 
+    SUGGESTION_S = 300.0
+
+    def _remember_suggestion(self, plan):
+        """A refusal's closest build, or an unclear goal's first example: what "yes, build that" builds."""
+        goal = None
+        if isinstance(plan, dict):
+            ref = plan.get("refusal") or {}
+            if isinstance(ref, dict) and ref.get("closest"):
+                goal = str(ref["closest"])
+            elif plan.get("route") == "unclear" and plan.get("examples"):
+                goal = str(plan["examples"][0])
+        self.suggestion = (goal, time.monotonic()) if goal else None
+
+    def has_suggestion(self):
+        s = self.suggestion
+        return bool(s) and time.monotonic() - s[1] < self.SUGGESTION_S
+
+    def take_suggestion(self):
+        """The offered build if it's fresh (used once), else None."""
+        s, self.suggestion = self.suggestion, None
+        return s[0] if s and time.monotonic() - s[1] < self.SUGGESTION_S else None
+
+    def _save_last_plan(self, plan):
+        """Keep the newest real design for /robot use. Refusals and "I don't know" plans don't replace it."""
+        if (not self.last_plan_path or not isinstance(plan, dict) or plan.get("refusal")
+                or not plan.get("modules")):
+            return
+        try:
+            tmp = self.last_plan_path + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(plan, f)
+            os.replace(tmp, self.last_plan_path)
+        except OSError as e:
+            print(f"[build] couldn't save the last plan: {e}", flush=True)
+
+    def _run_robot(self, step):
+        """A behavior of the composed robot activated with /robot use (plan G3); rule-only."""
+        if self.hardware is None or not hasattr(self.hardware, "run_robot"):
+            raise SkillError("my robot runtime isn't available")
+        behavior = None if step.get("behavior") in (None, "default") else step["behavior"]
+        self.current = f"robot: {behavior or 'its main job'}"
+        try:
+            if behavior == "rtt":           # /robot rtt, /robot raw A2, /robot call ...: board-session tools
+                msg = self.hardware.robot_rtt()
+            elif behavior == "raw":
+                msg = self.hardware.robot_raw(step.get("arg") or "")
+            elif behavior == "call":
+                name, *args = (step.get("arg") or "").split()
+                msg = self.hardware.robot_debug_call(name, [int(a) for a in args], cancel=self._cancel)
+            else:
+                msg = self.hardware.run_robot(behavior, step.get("seconds"), step.get("arg"), cancel=self._cancel)
+        except Exception as e:          # HardwareError: its message is the reason
+            self._check()               # a /stop during the run: say nothing more
+            why = str(e) or "the robot didn't run"
+            raise SkillError(why[:1].lower() + why[1:])     # said as "Sorry, no robot is active. ..."
+        self._check()
+        self.publish(self.default_topic, msg[:MAX_SENT_MESSAGE])
+        return msg
+
     def take_question(self, window_s=60.0):
         """True if jim asked "What is it?" less than window_s ago. Used once: the
         next command is the answer or it isn't."""
@@ -793,6 +862,8 @@ class Executor:
         else:
             plan = self.builder.make_plan(goal, parts, hw)
         self.last_goal = goal
+        self._save_last_plan(plan)
+        self._remember_suggestion(plan)
         said = self.builder.summary(plan)
         msg = f"{lead} {said}".strip() if lead else said
         self._check()          # after a /stop, neither the plan nor the summary goes out
@@ -803,11 +874,12 @@ class Executor:
 
 
 def _has_build_content(plan):
-    """Worth sending to the phone page: some wiring or a part to print. A plan
-    with neither (e.g. "I don't know how to build that") is only said."""
+    """Worth sending to the phone page: some wiring or a part to print, or a refusal
+    (its reason and the closest build jim can make go on the Build tab, plan G5). A plan
+    with none of these (e.g. "I don't know how to build that") is only said."""
     if not isinstance(plan, dict):
         return False
-    return bool(plan.get("wiring")) or bool(plan.get("stl"))
+    return bool(plan.get("wiring")) or bool(plan.get("stl")) or bool(plan.get("refusal"))
 
 
 def describe(step):

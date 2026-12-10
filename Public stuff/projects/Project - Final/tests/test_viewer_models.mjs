@@ -16,6 +16,8 @@
 // 4. jim's LED matrix: ledContent (never the 6-number LED box), ARView.setJimMatrix
 // 5. disposal frees every geometry and material (models included)
 // 6. thumbs.js: one WebGL context for pictures of whole robots with models
+// 7. composed plans (G5): planned printed parts ghosted with a dashed outline and labeled
+//    "planned"; parts beside the robot say so; v1 labels unchanged
 import assert from "node:assert/strict";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -268,6 +270,61 @@ await ok("thumbs.js: step pictures of whole robots with models, one WebGL contex
   assert.equal(contexts, 1, "never more than one WebGL context");
   assert.equal(renders, 4);
   assert.ok(made.geosFreed > 0 && made.matsFreed > 0);
+});
+
+// ── 7. composed plans (plan v2, G5): planned parts ghosted and labeled, off-robot parts said ──
+const DEMO = await imp("demo.js");
+const PV = await imp("preview.js");
+await ok("composed demos: planned printed parts are see-through with a dashed outline and say \"planned\"; budgets hold", () => {
+  for (const k of ["line", "turret", "arm2", "water"]) {
+    const items = A.assemble(DEMO.demoPlan(k));
+    assert.ok(items.length >= 5, `${k}: ${items.length} pieces`);
+    assert.equal(items.filter((it) => it.componentId === "unoq").length, 1, `${k}: jim once`);
+    const { T } = fakeThree();
+    for (const it of items) {
+      const o = AR.itemObject(T, it, { lod: "low" });
+      if (AR.planned(it)) {
+        assert.ok(o.material.transparent && o.material.opacity <= 0.4 && o.material.depthWrite === false, `${k} ${it.label}: ghosted`);
+        assert.ok(o.children.some((c) => c.isLine && c.dashed), `${k} ${it.label}: dashed outline`);
+        assert.match(AR.itemLabel(it), /\(planned\)$/);
+        assert.ok(!/coming with the 3D engine/.test(AR.itemLabel(it)), "one word, not two notes");
+      }
+      if (it.offRobot) assert.match(AR.itemLabel(it), /beside the robot/);
+    }
+    const scene = build(T, items, "low");
+    const c = cost(scene);
+    assert.ok(c.tris <= 60000 && c.calls <= 90, `${k}: ${JSON.stringify(c)}`);
+    const leg = AR.legendItems(items);
+    if (items.some(AR.planned)) assert.ok(leg.some((e) => e.planned && /planned/.test(e.label)), `${k}: the legend lists the planned parts`);
+  }
+  const arm = A.assemble(DEMO.demoPlan("arm2"));
+  assert.ok(arm.some((it) => AR.planned(it) && /arm link/.test(it.label)), "the arm's links are planned placeholders");
+  assert.match(PV.stepCaption("Step 3", arm), /see-through parts are planned/);
+  assert.equal(PV.stepCaption("Step 3", A.assemble(PLANS.car)), "Step 3", "a v1 car's caption is unchanged");
+});
+await ok("AR: an arm's swing keep-out (layoutModules().keepouts) is a faint dashed box around the upright arm; v1 plans get none", () => {
+  const p = DEMO.demoPlan("arm2");
+  const items = AR.arItems(p);
+  const ko = items.filter((it) => it.keepout);
+  assert.equal(ko.length, 1, "one swing for one arm");
+  assert.match(AR.itemLabel(ko[0]), /arm swing \(keep clear\)/);
+  const { T } = fakeThree();
+  const o = AR.itemObject(T, ko[0], { lod: "low" });
+  assert.ok(o.material.opacity <= 0.1 && o.material.depthWrite === false && o.children.some((c) => c.isLine && c.dashed));
+  assert.equal(AR.mountedItems(items).length, items.length - 1, "a keep-out isn't a mounted part");
+  const box = (it) => { const pts = A.corners(it); return [0, 1, 2].map((k) => [Math.min(...pts.map((q) => q[k])), Math.max(...pts.map((q) => q[k]))]); };
+  const K = box(ko[0]);
+  const arm = p.modules.find((m) => m.type === "arm_ndof").id;
+  const above = items.filter((it) => it.module === arm && !it.keepout).filter((it) => box(it)[2][0] >= K[2][0] - 1e-6);
+  assert.ok(above.length >= 2, "the arm's upper joints and links");
+  for (const it of above) for (const k of [0, 1, 2]) assert.ok(box(it)[k][0] >= K[k][0] - 0.5 && box(it)[k][1] <= K[k][1] + 0.5, `${it.label} inside the swing (axis ${k})`);
+  for (const k of Object.keys(PLANS)) assert.equal(AR.arItems(PLANS[k]).length, A.assemble(PLANS[k]).length, `${k}: no keep-outs`);
+});
+await ok("v1 pieces: labels and the legend are unchanged by the plan v2 labels", () => {
+  for (const k of Object.keys(PLANS)) for (const it of A.assemble(PLANS[k])) {
+    assert.ok(!AR.planned(it) && !it.offRobot, `${k} ${it.label}`);
+    assert.ok(!/planned|beside the robot \(/.test(AR.itemLabel(it)));
+  }
 });
 
 console.log(`budgets measured (triangles / draw calls): ${Object.entries(measured).map(([k, v]) =>

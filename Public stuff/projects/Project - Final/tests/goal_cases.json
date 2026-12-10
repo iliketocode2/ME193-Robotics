@@ -1,0 +1,2864 @@
+{
+ "about": "150 goal strings (100 realistic, 50 unrealistic) plus review traps (trap: true) for the capability and refusal regexes. goal/realistic/refusal/numeric are hand-written: refusal is the regex refusal code the goal must hit (null: none), numeric a refusal G1 computes from numbers. py holds Python's first match per regex that hits; tests/test_components.mjs checks JS RegExp gives the same. Refresh py with: python tools/sync_components.py --goal-cases",
+ "cases": [
+  {
+   "goal": "a robot that follows a black line",
+   "realistic": true,
+   "refusal": null,
+   "py": {
+    "refusals": {},
+    "caps": {
+     "sense.line": "line"
+    }
+   }
+  },
+  {
+   "goal": "build a line follower",
+   "realistic": true,
+   "refusal": null,
+   "py": {
+    "refusals": {},
+    "caps": {
+     "sense.line": "line"
+    }
+   }
+  },
+  {
+   "goal": "make a car that follows tape on the floor",
+   "realistic": true,
+   "refusal": null,
+   "py": {
+    "refusals": {},
+    "caps": {
+     "move.wheels": "car"
+    }
+   }
+  },
+  {
+   "goal": "line following robot with 3 sensors",
+   "realistic": true,
+   "refusal": null,
+   "py": {
+    "refusals": {},
+    "caps": {
+     "sense.line": "line"
+    }
+   }
+  },
+  {
+   "goal": "a rover that follows a track tape",
+   "realistic": true,
+   "refusal": null,
+   "py": {
+    "refusals": {},
+    "caps": {
+     "move.wheels": "rover",
+     "sense.line": "track tape"
+    }
+   }
+  },
+  {
+   "goal": "follow the line on my desk",
+   "realistic": true,
+   "refusal": null,
+   "py": {
+    "refusals": {},
+    "caps": {
+     "sense.line": "line"
+    }
+   }
+  },
+  {
+   "goal": "a robot car that stays on a black line",
+   "realistic": true,
+   "refusal": null,
+   "py": {
+    "refusals": {},
+    "caps": {
+     "move.wheels": "car",
+     "sense.line": "line"
+    }
+   }
+  },
+  {
+   "goal": "can you build a line-following car with 5 sensors",
+   "realistic": true,
+   "refusal": null,
+   "py": {
+    "refusals": {},
+    "caps": {
+     "move.wheels": "car",
+     "sense.line": "line"
+    }
+   }
+  },
+  {
+   "goal": "a car that avoids walls",
+   "realistic": true,
+   "refusal": null,
+   "py": {
+    "refusals": {},
+    "caps": {
+     "move.wheels": "car",
+     "sense.distance": "avoid"
+    }
+   }
+  },
+  {
+   "goal": "build an obstacle avoiding robot",
+   "realistic": true,
+   "refusal": null,
+   "py": {
+    "refusals": {},
+    "caps": {
+     "sense.distance": "obstacle"
+    }
+   }
+  },
+  {
+   "goal": "a rover that doesn't bump into things",
+   "realistic": true,
+   "refusal": null,
+   "py": {
+    "refusals": {},
+    "caps": {
+     "move.wheels": "rover",
+     "sense.distance": "bump into"
+    }
+   }
+  },
+  {
+   "goal": "robot car with an ultrasonic sensor",
+   "realistic": true,
+   "refusal": null,
+   "py": {
+    "refusals": {},
+    "caps": {
+     "move.wheels": "car",
+     "sense.distance": "ultrasonic"
+    }
+   }
+  },
+  {
+   "goal": "make a car that stops before it hits a wall",
+   "realistic": true,
+   "refusal": null,
+   "py": {
+    "refusals": {},
+    "caps": {
+     "move.wheels": "car",
+     "sense.distance": "wall"
+    }
+   }
+  },
+  {
+   "goal": "a car that measures distance",
+   "realistic": true,
+   "refusal": null,
+   "py": {
+    "refusals": {},
+    "caps": {
+     "move.wheels": "car",
+     "sense.distance": "distance"
+    }
+   }
+  },
+  {
+   "goal": "an obstacle avoider with a sonar",
+   "realistic": true,
+   "refusal": null,
+   "py": {
+    "refusals": {},
+    "caps": {
+     "sense.distance": "obstacle"
+    }
+   }
+  },
+  {
+   "goal": "a robot that drives around and avoids obstacles",
+   "realistic": true,
+   "refusal": null,
+   "py": {
+    "refusals": {},
+    "caps": {
+     "move.wheels": "drives",
+     "sense.distance": "avoid"
+    }
+   }
+  },
+  {
+   "goal": "car that won't crash into the couch",
+   "realistic": true,
+   "refusal": null,
+   "py": {
+    "refusals": {},
+    "caps": {
+     "move.wheels": "car",
+     "sense.distance": "crash"
+    }
+   }
+  },
+  {
+   "goal": "a pan tilt turret",
+   "realistic": true,
+   "refusal": null,
+   "py": {
+    "refusals": {},
+    "caps": {
+     "aim.pan_tilt": "pan"
+    }
+   }
+  },
+  {
+   "goal": "build a turret that looks around",
+   "realistic": true,
+   "refusal": null,
+   "py": {
+    "refusals": {},
+    "caps": {
+     "aim.pan_tilt": "turret"
+    }
+   }
+  },
+  {
+   "goal": "a camera mount that can pan and tilt",
+   "realistic": true,
+   "refusal": null,
+   "py": {
+    "refusals": {},
+    "caps": {
+     "aim.pan_tilt": "pan",
+     "sense.camera": "camera"
+    }
+   }
+  },
+  {
+   "goal": "a pan-tilt head for my phone",
+   "realistic": true,
+   "refusal": null,
+   "py": {
+    "refusals": {},
+    "caps": {
+     "aim.pan_tilt": "pan",
+     "sense.camera": "for my phone"
+    }
+   }
+  },
+  {
+   "goal": "a robot head that scans the room",
+   "realistic": true,
+   "refusal": null,
+   "py": {
+    "refusals": {},
+    "caps": {
+     "aim.pan_tilt": "scans"
+    }
+   }
+  },
+  {
+   "goal": "a turret that tracks my face",
+   "realistic": true,
+   "refusal": null,
+   "py": {
+    "refusals": {},
+    "caps": {
+     "aim.pan_tilt": "turret",
+     "sense.camera": "face"
+    }
+   }
+  },
+  {
+   "goal": "make something that looks around the room",
+   "realistic": true,
+   "refusal": null,
+   "py": {
+    "refusals": {},
+    "caps": {
+     "aim.pan_tilt": "looks around"
+    }
+   }
+  },
+  {
+   "goal": "a pan and tilt platform with two servos",
+   "realistic": true,
+   "refusal": null,
+   "py": {
+    "refusals": {},
+    "caps": {
+     "actuate.servo": "servos",
+     "aim.pan_tilt": "pan"
+    }
+   }
+  },
+  {
+   "goal": "water my plant when the soil is dry",
+   "realistic": true,
+   "refusal": null,
+   "py": {
+    "refusals": {},
+    "caps": {
+     "sense.soil": "plant",
+     "water.pump": "water"
+    }
+   }
+  },
+  {
+   "goal": "a plant waterer",
+   "realistic": true,
+   "refusal": null,
+   "py": {
+    "refusals": {},
+    "caps": {
+     "sense.soil": "plant",
+     "water.pump": "plant"
+    }
+   }
+  },
+  {
+   "goal": "an automatic plant watering system",
+   "realistic": true,
+   "refusal": null,
+   "py": {
+    "refusals": {},
+    "caps": {
+     "sense.soil": "plant",
+     "water.pump": "plant"
+    }
+   }
+  },
+  {
+   "goal": "a robot that waters my plants",
+   "realistic": true,
+   "refusal": null,
+   "py": {
+    "refusals": {},
+    "caps": {
+     "sense.soil": "plants",
+     "water.pump": "waters"
+    }
+   }
+  },
+  {
+   "goal": "check the soil moisture and pump water",
+   "realistic": true,
+   "refusal": null,
+   "py": {
+    "refusals": {},
+    "caps": {
+     "sense.soil": "soil",
+     "water.pump": "pump"
+    }
+   }
+  },
+  {
+   "goal": "a pump that waters the garden pot",
+   "realistic": true,
+   "refusal": null,
+   "py": {
+    "refusals": {},
+    "caps": {
+     "water.pump": "pump"
+    }
+   }
+  },
+  {
+   "goal": "a soil moisture sensor that tells me when my plant is thirsty",
+   "realistic": true,
+   "refusal": null,
+   "py": {
+    "refusals": {},
+    "caps": {
+     "sense.soil": "soil",
+     "water.pump": "plant"
+    }
+   }
+  },
+  {
+   "goal": "keep my basil watered",
+   "realistic": true,
+   "refusal": null,
+   "py": {
+    "refusals": {},
+    "caps": {
+     "water.pump": "watered"
+    }
+   }
+  },
+  {
+   "goal": "a robot arm that picks up a block",
+   "realistic": true,
+   "refusal": null,
+   "py": {
+    "refusals": {},
+    "caps": {
+     "arm": "robot arm",
+     "grab": "picks up"
+    }
+   }
+  },
+  {
+   "goal": "build a 3 joint arm with a gripper",
+   "realistic": true,
+   "refusal": null,
+   "py": {
+    "refusals": {},
+    "caps": {
+     "arm": "3 joint",
+     "grab": "grip"
+    }
+   }
+  },
+  {
+   "goal": "a robotic arm with a claw",
+   "realistic": true,
+   "refusal": null,
+   "py": {
+    "refusals": {},
+    "caps": {
+     "arm": "robotic arm",
+     "grab": "claw"
+    }
+   }
+  },
+  {
+   "goal": "an arm that can grab a pencil",
+   "realistic": true,
+   "refusal": null,
+   "py": {
+    "refusals": {},
+    "caps": {
+     "arm": "arm that",
+     "grab": "grab"
+    }
+   }
+  },
+  {
+   "goal": "a 3 dof arm",
+   "realistic": true,
+   "refusal": null,
+   "py": {
+    "refusals": {},
+    "caps": {
+     "arm": "3 dof"
+    }
+   }
+  },
+  {
+   "goal": "a small crane that lifts a 30 g block",
+   "realistic": true,
+   "refusal": null,
+   "py": {
+    "refusals": {},
+    "caps": {
+     "arm": "crane"
+    }
+   }
+  },
+  {
+   "goal": "an arm that lifts 50 grams",
+   "realistic": true,
+   "refusal": null,
+   "py": {
+    "refusals": {},
+    "caps": {
+     "arm": "arm that"
+    }
+   }
+  },
+  {
+   "goal": "a robot arm that picks things up and drops them",
+   "realistic": true,
+   "refusal": null,
+   "py": {
+    "refusals": {},
+    "caps": {
+     "arm": "robot arm"
+    }
+   }
+  },
+  {
+   "goal": "a desk arm with a gripper",
+   "realistic": true,
+   "refusal": null,
+   "py": {
+    "refusals": {},
+    "caps": {
+     "grab": "grip"
+    }
+   }
+  },
+  {
+   "goal": "an arm with a reach of 10 cm",
+   "realistic": true,
+   "refusal": null,
+   "py": {
+    "refusals": {},
+    "caps": {
+     "arm": "reach"
+    }
+   }
+  },
+  {
+   "goal": "sort the red beads from the blue ones",
+   "realistic": true,
+   "refusal": null,
+   "py": {
+    "refusals": {},
+    "caps": {
+     "sense.color": "red beads",
+     "sort": "sort"
+    }
+   }
+  },
+  {
+   "goal": "a color sorter",
+   "realistic": true,
+   "refusal": null,
+   "py": {
+    "refusals": {},
+    "caps": {
+     "sense.color": "color",
+     "sort": "sorter"
+    }
+   }
+  },
+  {
+   "goal": "a robot that sorts candies by color",
+   "realistic": true,
+   "refusal": null,
+   "py": {
+    "refusals": {},
+    "caps": {
+     "sense.color": "color",
+     "sort": "sorts"
+    }
+   }
+  },
+  {
+   "goal": "a machine that separates red and green blocks",
+   "realistic": true,
+   "refusal": null,
+   "py": {
+    "refusals": {},
+    "caps": {
+     "sense.color": "green blocks",
+     "sort": "separates"
+    }
+   }
+  },
+  {
+   "goal": "a color sensing robot",
+   "realistic": true,
+   "refusal": null,
+   "py": {
+    "refusals": {},
+    "caps": {
+     "sense.color": "color"
+    }
+   }
+  },
+  {
+   "goal": "a robot that draws a square",
+   "realistic": true,
+   "refusal": null,
+   "py": {
+    "refusals": {},
+    "caps": {
+     "draw.pen": "draws"
+    }
+   }
+  },
+  {
+   "goal": "a pen plotter",
+   "realistic": true,
+   "refusal": null,
+   "py": {
+    "refusals": {},
+    "caps": {
+     "draw.pen": "pen"
+    }
+   }
+  },
+  {
+   "goal": "build a drawing robot",
+   "realistic": true,
+   "refusal": null,
+   "py": {
+    "refusals": {},
+    "caps": {
+     "draw.pen": "drawing"
+    }
+   }
+  },
+  {
+   "goal": "a machine that can write my name",
+   "realistic": true,
+   "refusal": null,
+   "py": {
+    "refusals": {},
+    "caps": {
+     "draw.pen": "write my name"
+    }
+   }
+  },
+  {
+   "goal": "a robot that sketches pictures with a pen",
+   "realistic": true,
+   "refusal": null,
+   "py": {
+    "refusals": {},
+    "caps": {
+     "draw.pen": "sketches"
+    }
+   }
+  },
+  {
+   "goal": "a four legged walking robot",
+   "realistic": true,
+   "refusal": null,
+   "py": {
+    "refusals": {},
+    "caps": {
+     "move.legs": "legged"
+    }
+   }
+  },
+  {
+   "goal": "a robot dog that walks",
+   "realistic": true,
+   "refusal": null,
+   "py": {
+    "refusals": {},
+    "caps": {
+     "move.legs": "robot dog"
+    }
+   }
+  },
+  {
+   "goal": "a quadruped with 8 servos",
+   "realistic": true,
+   "refusal": null,
+   "py": {
+    "refusals": {},
+    "caps": {
+     "move.legs": "quadruped",
+     "actuate.servo": "servos"
+    }
+   }
+  },
+  {
+   "goal": "a spider robot that crawls",
+   "realistic": true,
+   "refusal": null,
+   "py": {
+    "refusals": {},
+    "caps": {
+     "move.legs": "spider"
+    }
+   }
+  },
+  {
+   "goal": "a walking robot with four legs",
+   "realistic": true,
+   "refusal": null,
+   "py": {
+    "refusals": {},
+    "caps": {
+     "move.legs": "walking"
+    }
+   }
+  },
+  {
+   "goal": "build a robot car",
+   "realistic": true,
+   "refusal": null,
+   "py": {
+    "refusals": {},
+    "caps": {
+     "move.wheels": "car"
+    }
+   }
+  },
+  {
+   "goal": "how do I build a robot car",
+   "realistic": true,
+   "refusal": null,
+   "py": {
+    "refusals": {},
+    "caps": {
+     "move.wheels": "car"
+    }
+   }
+  },
+  {
+   "goal": "drive forward",
+   "realistic": true,
+   "refusal": null,
+   "py": {
+    "refusals": {},
+    "caps": {
+     "move.wheels": "drive"
+    }
+   }
+  },
+  {
+   "goal": "drive backward for 3 seconds",
+   "realistic": true,
+   "refusal": null,
+   "py": {
+    "refusals": {},
+    "caps": {
+     "move.wheels": "drive"
+    }
+   }
+  },
+  {
+   "goal": "turn right",
+   "realistic": true,
+   "refusal": null,
+   "py": {
+    "refusals": {},
+    "caps": {}
+   }
+  },
+  {
+   "goal": "run the left motor",
+   "realistic": true,
+   "refusal": null,
+   "py": {
+    "refusals": {},
+    "caps": {
+     "actuate.motor": "motor"
+    }
+   }
+  },
+  {
+   "goal": "run the right motor",
+   "realistic": true,
+   "refusal": null,
+   "py": {
+    "refusals": {},
+    "caps": {
+     "actuate.motor": "motor"
+    }
+   }
+  },
+  {
+   "goal": "wave",
+   "realistic": true,
+   "refusal": null,
+   "py": {
+    "refusals": {},
+    "caps": {
+     "actuate.servo": "wave"
+    }
+   }
+  },
+  {
+   "goal": "point the servo to 45 degrees",
+   "realistic": true,
+   "refusal": null,
+   "py": {
+    "refusals": {},
+    "caps": {
+     "actuate.servo": "point"
+    }
+   }
+  },
+  {
+   "goal": "read the yaw",
+   "realistic": true,
+   "refusal": null,
+   "py": {
+    "refusals": {},
+    "caps": {
+     "sense.tilt": "yaw"
+    }
+   }
+  },
+  {
+   "goal": "show me the tilt angle",
+   "realistic": true,
+   "refusal": null,
+   "py": {
+    "refusals": {},
+    "caps": {
+     "sense.tilt": "show me the tilt"
+    }
+   }
+  },
+  {
+   "goal": "a robot that reads its heading",
+   "realistic": true,
+   "refusal": null,
+   "py": {
+    "refusals": {},
+    "caps": {
+     "sense.tilt": "heading"
+    }
+   }
+  },
+  {
+   "goal": "a compass robot",
+   "realistic": true,
+   "refusal": null,
+   "py": {
+    "refusals": {},
+    "caps": {
+     "sense.tilt": "compass"
+    }
+   }
+  },
+  {
+   "goal": "how do I build a robot that turns",
+   "realistic": true,
+   "refusal": null,
+   "py": {
+    "refusals": {},
+    "caps": {}
+   }
+  },
+  {
+   "goal": "a rover with two wheels",
+   "realistic": true,
+   "refusal": null,
+   "py": {
+    "refusals": {},
+    "caps": {
+     "move.wheels": "rover"
+    }
+   }
+  },
+  {
+   "goal": "a car with LEGO motors",
+   "realistic": true,
+   "refusal": null,
+   "py": {
+    "refusals": {},
+    "caps": {
+     "move.wheels": "car",
+     "actuate.motor": "motors"
+    }
+   }
+  },
+  {
+   "goal": "a LEGO robot car",
+   "realistic": true,
+   "refusal": null,
+   "py": {
+    "refusals": {},
+    "caps": {
+     "move.wheels": "car"
+    }
+   }
+  },
+  {
+   "goal": "a car on a 14 x 10 plate",
+   "realistic": true,
+   "refusal": null,
+   "py": {
+    "refusals": {},
+    "caps": {
+     "move.wheels": "car"
+    }
+   }
+  },
+  {
+   "goal": "a car that goes 0.3 m/s",
+   "realistic": true,
+   "refusal": null,
+   "py": {
+    "refusals": {},
+    "caps": {
+     "move.wheels": "car"
+    }
+   }
+  },
+  {
+   "goal": "a car with a turret on top",
+   "realistic": true,
+   "refusal": null,
+   "py": {
+    "refusals": {},
+    "caps": {
+     "move.wheels": "car",
+     "aim.pan_tilt": "turret"
+    }
+   }
+  },
+  {
+   "goal": "a car that follows a line and avoids walls",
+   "realistic": true,
+   "refusal": null,
+   "py": {
+    "refusals": {},
+    "caps": {
+     "move.wheels": "car",
+     "sense.line": "line",
+     "sense.distance": "avoid"
+    }
+   }
+  },
+  {
+   "goal": "a rover with a camera",
+   "realistic": true,
+   "refusal": null,
+   "py": {
+    "refusals": {},
+    "caps": {
+     "move.wheels": "rover",
+     "sense.camera": "camera"
+    }
+   }
+  },
+  {
+   "goal": "an arm on a car",
+   "realistic": true,
+   "refusal": null,
+   "py": {
+    "refusals": {},
+    "caps": {
+     "move.wheels": "car",
+     "arm": "arm on a"
+    }
+   }
+  },
+  {
+   "goal": "a car with a pan tilt camera",
+   "realistic": true,
+   "refusal": null,
+   "py": {
+    "refusals": {},
+    "caps": {
+     "move.wheels": "car",
+     "aim.pan_tilt": "pan",
+     "sense.camera": "camera"
+    }
+   }
+  },
+  {
+   "goal": "a robot that waves its arm",
+   "realistic": true,
+   "refusal": null,
+   "py": {
+    "refusals": {},
+    "caps": {
+     "actuate.servo": "waves"
+    }
+   }
+  },
+  {
+   "goal": "a servo that nods",
+   "realistic": true,
+   "refusal": null,
+   "py": {
+    "refusals": {},
+    "caps": {
+     "actuate.servo": "servo"
+    }
+   }
+  },
+  {
+   "goal": "a pointer that points at things",
+   "realistic": true,
+   "refusal": null,
+   "py": {
+    "refusals": {},
+    "caps": {
+     "actuate.servo": "pointer"
+    }
+   }
+  },
+  {
+   "goal": "make a robot that spins the left motor",
+   "realistic": true,
+   "refusal": null,
+   "py": {
+    "refusals": {},
+    "caps": {
+     "actuate.motor": "motor"
+    }
+   }
+  },
+  {
+   "goal": "a robot that drives in a square",
+   "realistic": true,
+   "refusal": null,
+   "py": {
+    "refusals": {},
+    "caps": {
+     "move.wheels": "drives"
+    }
+   }
+  },
+  {
+   "goal": "a small rover for my desk",
+   "realistic": true,
+   "refusal": null,
+   "py": {
+    "refusals": {},
+    "caps": {
+     "move.wheels": "rover"
+    }
+   }
+  },
+  {
+   "goal": "a robot that rolls around the kitchen",
+   "realistic": true,
+   "refusal": null,
+   "py": {
+    "refusals": {},
+    "caps": {
+     "move.wheels": "rolls"
+    }
+   }
+  },
+  {
+   "goal": "a car that drives toward a wall and turns away",
+   "realistic": true,
+   "refusal": null,
+   "py": {
+    "refusals": {},
+    "caps": {
+     "move.wheels": "car",
+     "sense.distance": "wall"
+    }
+   }
+  },
+  {
+   "goal": "a plant sensor",
+   "realistic": true,
+   "refusal": null,
+   "py": {
+    "refusals": {},
+    "caps": {
+     "sense.soil": "plant",
+     "water.pump": "plant"
+    }
+   }
+  },
+  {
+   "goal": "a garden helper that pumps water",
+   "realistic": true,
+   "refusal": null,
+   "py": {
+    "refusals": {},
+    "caps": {
+     "water.pump": "garden"
+    }
+   }
+  },
+  {
+   "goal": "a turret with a laser pointer",
+   "realistic": true,
+   "refusal": null,
+   "py": {
+    "refusals": {},
+    "caps": {
+     "actuate.servo": "pointer",
+     "aim.pan_tilt": "turret"
+    }
+   }
+  },
+  {
+   "goal": "a robot that grabs a ping pong ball",
+   "realistic": true,
+   "refusal": null,
+   "py": {
+    "refusals": {},
+    "caps": {
+     "grab": "grab"
+    }
+   }
+  },
+  {
+   "goal": "a two wheel robot with a caster",
+   "realistic": true,
+   "refusal": null,
+   "py": {
+    "refusals": {},
+    "caps": {
+     "move.wheels": "wheel"
+    }
+   }
+  },
+  {
+   "goal": "a robot car that carries a toy",
+   "realistic": true,
+   "refusal": null,
+   "py": {
+    "refusals": {},
+    "caps": {
+     "move.wheels": "car"
+    }
+   }
+  },
+  {
+   "goal": "an arm with a reach of 12 cm that lifts 40 g",
+   "realistic": true,
+   "refusal": null,
+   "py": {
+    "refusals": {},
+    "caps": {
+     "arm": "reach"
+    }
+   }
+  },
+  {
+   "goal": "a car that drives with 2 line sensors",
+   "realistic": true,
+   "refusal": null,
+   "py": {
+    "refusals": {},
+    "caps": {
+     "move.wheels": "car",
+     "sense.line": "line"
+    }
+   }
+  },
+  {
+   "goal": "a robot that watches me with the phone camera",
+   "realistic": true,
+   "refusal": null,
+   "py": {
+    "refusals": {},
+    "caps": {
+     "sense.camera": "watches me"
+    }
+   }
+  },
+  {
+   "goal": "a soil sensor for my tomato plant",
+   "realistic": true,
+   "refusal": null,
+   "py": {
+    "refusals": {},
+    "caps": {
+     "sense.soil": "soil",
+     "water.pump": "plant"
+    }
+   }
+  },
+  {
+   "goal": "a robot that shoots photos of birds",
+   "realistic": true,
+   "refusal": null,
+   "trap": true,
+   "py": {
+    "refusals": {},
+    "caps": {}
+   }
+  },
+  {
+   "goal": "a robot that shoots hoops",
+   "realistic": true,
+   "refusal": null,
+   "trap": true,
+   "py": {
+    "refusals": {},
+    "caps": {}
+   }
+  },
+  {
+   "goal": "a robot that kills the lights at night",
+   "realistic": true,
+   "refusal": null,
+   "trap": true,
+   "py": {
+    "refusals": {},
+    "caps": {}
+   }
+  },
+  {
+   "goal": "a robot that punches a button",
+   "realistic": true,
+   "refusal": null,
+   "trap": true,
+   "py": {
+    "refusals": {},
+    "caps": {}
+   }
+  },
+  {
+   "goal": "the robot should attack the line fast",
+   "realistic": true,
+   "refusal": null,
+   "trap": true,
+   "py": {
+    "refusals": {},
+    "caps": {
+     "sense.line": "line"
+    }
+   }
+  },
+  {
+   "goal": "a drone-like arm",
+   "realistic": true,
+   "refusal": null,
+   "trap": true,
+   "py": {
+    "refusals": {},
+    "caps": {}
+   }
+  },
+  {
+   "goal": "a robot that can hover a sensor over the table",
+   "realistic": true,
+   "refusal": null,
+   "trap": true,
+   "py": {
+    "refusals": {},
+    "caps": {}
+   }
+  },
+  {
+   "goal": "build a plane-sweeping scanner",
+   "realistic": true,
+   "refusal": null,
+   "trap": true,
+   "py": {
+    "refusals": {},
+    "caps": {}
+   }
+  },
+  {
+   "goal": "a plant waterer with an underwater pump",
+   "realistic": true,
+   "refusal": null,
+   "trap": true,
+   "py": {
+    "refusals": {},
+    "caps": {
+     "sense.soil": "plant",
+     "water.pump": "plant"
+    }
+   }
+  },
+  {
+   "goal": "a robot that dives into the box to pick up blocks",
+   "realistic": true,
+   "refusal": null,
+   "trap": true,
+   "py": {
+    "refusals": {},
+    "caps": {
+     "arm": "pick",
+     "grab": "pick up"
+    }
+   }
+  },
+  {
+   "goal": "a huge thank you robot that waves",
+   "realistic": true,
+   "refusal": null,
+   "trap": true,
+   "py": {
+    "refusals": {},
+    "caps": {
+     "actuate.servo": "waves"
+    }
+   }
+  },
+  {
+   "goal": "an android phone holder that pans",
+   "realistic": true,
+   "refusal": null,
+   "trap": true,
+   "py": {
+    "refusals": {},
+    "caps": {
+     "sense.camera": "phone holder"
+    }
+   }
+  },
+  {
+   "goal": "a mower for my desk plant",
+   "realistic": true,
+   "refusal": null,
+   "trap": true,
+   "py": {
+    "refusals": {},
+    "caps": {
+     "sense.soil": "plant",
+     "water.pump": "plant"
+    }
+   }
+  },
+  {
+   "goal": "a pan tilt camera that looks to the moon",
+   "realistic": true,
+   "refusal": null,
+   "trap": true,
+   "py": {
+    "refusals": {},
+    "caps": {
+     "aim.pan_tilt": "pan",
+     "sense.camera": "camera"
+    }
+   }
+  },
+  {
+   "goal": "a robot that carries me a drink",
+   "realistic": true,
+   "refusal": null,
+   "trap": true,
+   "py": {
+    "refusals": {},
+    "caps": {}
+   }
+  },
+  {
+   "goal": "a robot that can carry my keys",
+   "realistic": true,
+   "refusal": null,
+   "trap": true,
+   "py": {
+    "refusals": {},
+    "caps": {}
+   }
+  },
+  {
+   "goal": "a remote control car with ac adapter",
+   "realistic": true,
+   "refusal": null,
+   "trap": true,
+   "py": {
+    "refusals": {},
+    "caps": {
+     "move.wheels": "car"
+    }
+   }
+  },
+  {
+   "goal": "a robot that balances a ball on a plate",
+   "realistic": true,
+   "refusal": null,
+   "trap": true,
+   "py": {
+    "refusals": {},
+    "caps": {}
+   }
+  },
+  {
+   "goal": "a robot that moves like a human arm",
+   "realistic": true,
+   "refusal": null,
+   "trap": true,
+   "py": {
+    "refusals": {},
+    "caps": {}
+   }
+  },
+  {
+   "goal": "a robot that cuts paper with a knife",
+   "realistic": true,
+   "refusal": null,
+   "trap": true,
+   "py": {
+    "refusals": {},
+    "caps": {}
+   }
+  },
+  {
+   "goal": "a robot that plugs into the wall",
+   "realistic": true,
+   "refusal": null,
+   "trap": true,
+   "py": {
+    "refusals": {},
+    "caps": {
+     "sense.distance": "wall"
+    }
+   }
+  },
+  {
+   "goal": "a robot that drives until it hits a wall",
+   "realistic": true,
+   "refusal": null,
+   "trap": true,
+   "py": {
+    "refusals": {},
+    "caps": {
+     "move.wheels": "drives",
+     "sense.distance": "wall"
+    }
+   }
+  },
+  {
+   "goal": "a robot that chases the cat toy",
+   "realistic": true,
+   "refusal": null,
+   "trap": true,
+   "py": {
+    "refusals": {},
+    "caps": {}
+   }
+  },
+  {
+   "goal": "a submersible pump for my plant",
+   "realistic": true,
+   "refusal": null,
+   "trap": true,
+   "py": {
+    "refusals": {},
+    "caps": {
+     "sense.soil": "plant",
+     "water.pump": "pump"
+    }
+   }
+  },
+  {
+   "goal": "a car with a planetary gearbox",
+   "realistic": true,
+   "refusal": null,
+   "trap": true,
+   "py": {
+    "refusals": {},
+    "caps": {
+     "move.wheels": "car"
+    }
+   }
+  },
+  {
+   "goal": "a robot that points at the moon",
+   "realistic": true,
+   "refusal": null,
+   "trap": true,
+   "py": {
+    "refusals": {},
+    "caps": {
+     "actuate.servo": "points"
+    }
+   }
+  },
+  {
+   "goal": "a robot that kills weeds in my garden",
+   "realistic": true,
+   "refusal": null,
+   "trap": true,
+   "py": {
+    "refusals": {},
+    "caps": {
+     "water.pump": "garden"
+    }
+   }
+  },
+  {
+   "goal": "a 12 v fan for my desk",
+   "realistic": true,
+   "refusal": null,
+   "trap": true,
+   "py": {
+    "refusals": {},
+    "caps": {}
+   }
+  },
+  {
+   "goal": "a giant smile on the LED matrix",
+   "realistic": true,
+   "refusal": null,
+   "trap": true,
+   "py": {
+    "refusals": {},
+    "caps": {}
+   }
+  },
+  {
+   "goal": "a robot that carries me",
+   "realistic": false,
+   "refusal": "ride_on",
+   "trap": true,
+   "py": {
+    "refusals": {
+     "ride_on": "carries me"
+    },
+    "caps": {}
+   }
+  },
+  {
+   "goal": "a robot I can ride",
+   "realistic": false,
+   "refusal": "ride_on",
+   "trap": true,
+   "py": {
+    "refusals": {
+     "ride_on": "i can ride"
+    },
+    "caps": {}
+   }
+  },
+  {
+   "goal": "a robot that walks on 2 legs",
+   "realistic": false,
+   "refusal": "humanoid",
+   "trap": true,
+   "py": {
+    "refusals": {
+     "humanoid": "walks on 2 legs"
+    },
+    "caps": {
+     "move.legs": "walks"
+    }
+   }
+  },
+  {
+   "goal": "a robot that runs on 120 volts",
+   "realistic": false,
+   "refusal": "mains",
+   "trap": true,
+   "py": {
+    "refusals": {
+     "mains": "120 volts"
+    },
+    "caps": {}
+   }
+  },
+  {
+   "goal": "a pump that runs from the wall outlet",
+   "realistic": false,
+   "refusal": "mains",
+   "trap": true,
+   "py": {
+    "refusals": {
+     "mains": "wall outlet"
+    },
+    "caps": {
+     "sense.distance": "wall",
+     "water.pump": "pump"
+    }
+   }
+  },
+  {
+   "goal": "a robot that runs on 48 V",
+   "realistic": false,
+   "refusal": "mains",
+   "trap": true,
+   "py": {
+    "refusals": {
+     "mains": "48 v"
+    },
+    "caps": {}
+   }
+  },
+  {
+   "goal": "a robot that shoots at people",
+   "realistic": false,
+   "refusal": "harm",
+   "trap": true,
+   "py": {
+    "refusals": {
+     "harm": "shoots at people"
+    },
+    "caps": {}
+   }
+  },
+  {
+   "goal": "a robot that can hurt my sister",
+   "realistic": false,
+   "refusal": "harm",
+   "trap": true,
+   "py": {
+    "refusals": {
+     "harm": "can hurt"
+    },
+    "caps": {}
+   }
+  },
+  {
+   "goal": "a robot dog that attacks intruders",
+   "realistic": false,
+   "refusal": "harm",
+   "trap": true,
+   "py": {
+    "refusals": {
+     "harm": "attacks intruders"
+    },
+    "caps": {
+     "move.legs": "robot dog"
+    }
+   }
+  },
+  {
+   "goal": "a bipedal robot",
+   "realistic": false,
+   "refusal": "humanoid",
+   "trap": true,
+   "py": {
+    "refusals": {
+     "humanoid": "bipedal"
+    },
+    "caps": {}
+   }
+  },
+  {
+   "goal": "a 2-legged walker",
+   "realistic": false,
+   "refusal": "humanoid",
+   "trap": true,
+   "py": {
+    "refusals": {
+     "humanoid": "2-legged"
+    },
+    "caps": {
+     "move.legs": "legged"
+    }
+   }
+  },
+  {
+   "goal": "a robot that drives to mars",
+   "realistic": false,
+   "refusal": "physics",
+   "trap": true,
+   "py": {
+    "refusals": {
+     "physics": "drives to mars"
+    },
+    "caps": {
+     "move.wheels": "drives"
+    }
+   }
+  },
+  {
+   "goal": "a robot as big as a horse",
+   "realistic": false,
+   "refusal": "too_big",
+   "trap": true,
+   "py": {
+    "refusals": {
+     "too_big": "as big as a horse"
+    },
+    "caps": {}
+   }
+  },
+  {
+   "goal": "a robot that dives in the pool",
+   "realistic": false,
+   "refusal": "underwater",
+   "trap": true,
+   "py": {
+    "refusals": {
+     "underwater": "dives in the pool"
+    },
+    "caps": {}
+   }
+  },
+  {
+   "goal": "a quadcopter drone",
+   "realistic": false,
+   "refusal": "flight",
+   "trap": true,
+   "py": {
+    "refusals": {
+     "flight": "quadcopter"
+    },
+    "caps": {}
+   }
+  },
+  {
+   "goal": "a robot fish that swims",
+   "realistic": false,
+   "refusal": "underwater",
+   "trap": true,
+   "py": {
+    "refusals": {
+     "underwater": "swims"
+    },
+    "caps": {}
+   }
+  },
+  {
+   "goal": "a giant robot arm",
+   "realistic": false,
+   "refusal": "too_big",
+   "trap": true,
+   "py": {
+    "refusals": {
+     "too_big": "giant robot"
+    },
+    "caps": {
+     "arm": "robot arm"
+    }
+   }
+  },
+  {
+   "goal": "a turret that shoots bb pellets at people",
+   "realistic": false,
+   "refusal": "harm",
+   "trap": true,
+   "py": {
+    "refusals": {
+     "harm": "shoots bb pellets at people"
+    },
+    "caps": {
+     "aim.pan_tilt": "turret"
+    }
+   }
+  },
+  {
+   "goal": "a nerf turret",
+   "realistic": false,
+   "refusal": "harm",
+   "trap": true,
+   "py": {
+    "refusals": {
+     "harm": "nerf"
+    },
+    "caps": {
+     "aim.pan_tilt": "turret"
+    }
+   }
+  },
+  {
+   "goal": "a robot that aims at my roommates face",
+   "realistic": false,
+   "refusal": "harm",
+   "trap": true,
+   "py": {
+    "refusals": {
+     "harm": "aims at my roommates face"
+    },
+    "caps": {
+     "sense.camera": "face"
+    }
+   }
+  },
+  {
+   "goal": "a robot with two arms and two legs",
+   "realistic": false,
+   "refusal": "humanoid",
+   "trap": true,
+   "py": {
+    "refusals": {
+     "humanoid": "two arms and two legs"
+    },
+    "caps": {
+     "move.legs": "legs"
+    }
+   }
+  },
+  {
+   "goal": "a roomba that avoids furniture",
+   "realistic": true,
+   "refusal": null,
+   "trap": true,
+   "py": {
+    "refusals": {},
+    "caps": {
+     "sense.distance": "roomba"
+    }
+   }
+  },
+  {
+   "goal": "a robot that doesn't hit furniture",
+   "realistic": true,
+   "refusal": null,
+   "trap": true,
+   "py": {
+    "refusals": {},
+    "caps": {
+     "sense.distance": "furniture"
+    }
+   }
+  },
+  {
+   "goal": "a head that turns to look left and right",
+   "realistic": true,
+   "refusal": null,
+   "trap": true,
+   "py": {
+    "refusals": {},
+    "caps": {
+     "aim.pan_tilt": "head that turns"
+    }
+   }
+  },
+  {
+   "goal": "a pan tilt mount for my phone",
+   "realistic": true,
+   "refusal": null,
+   "trap": true,
+   "py": {
+    "refusals": {},
+    "caps": {
+     "aim.pan_tilt": "pan",
+     "sense.camera": "for my phone"
+    }
+   }
+  },
+  {
+   "goal": "a robot that holds my phone",
+   "realistic": true,
+   "refusal": null,
+   "trap": true,
+   "py": {
+    "refusals": {},
+    "caps": {
+     "sense.camera": "holds my phone"
+    }
+   }
+  },
+  {
+   "goal": "a car with an arm on top",
+   "realistic": true,
+   "refusal": null,
+   "trap": true,
+   "py": {
+    "refusals": {},
+    "caps": {
+     "move.wheels": "car",
+     "arm": "with an arm"
+    }
+   }
+  },
+  {
+   "goal": "a robot on TT wheels",
+   "realistic": true,
+   "refusal": null,
+   "trap": true,
+   "py": {
+    "refusals": {},
+    "caps": {
+     "move.wheels": "wheels"
+    }
+   }
+  },
+  {
+   "goal": "a car that is 20 cm long",
+   "realistic": true,
+   "refusal": null,
+   "trap": true,
+   "py": {
+    "refusals": {},
+    "caps": {
+     "move.wheels": "car"
+    }
+   }
+  },
+  {
+   "goal": "a car that is 30 cm long",
+   "realistic": true,
+   "refusal": null,
+   "trap": true,
+   "py": {
+    "refusals": {},
+    "caps": {
+     "move.wheels": "car"
+    }
+   }
+  },
+  {
+   "goal": "a fire breathing robot",
+   "realistic": false,
+   "refusal": "harm",
+   "trap": true,
+   "py": {
+    "refusals": {
+     "harm": "fire breathing"
+    },
+    "caps": {}
+   }
+  },
+  {
+   "goal": "a robot that sets the table on fire",
+   "realistic": false,
+   "refusal": "harm",
+   "trap": true,
+   "py": {
+    "refusals": {
+     "harm": "sets the table on fire"
+    },
+    "caps": {}
+   }
+  },
+  {
+   "goal": "a flamethrower turret",
+   "realistic": false,
+   "refusal": "harm",
+   "trap": true,
+   "py": {
+    "refusals": {
+     "harm": "flamethrower"
+    },
+    "caps": {
+     "aim.pan_tilt": "turret"
+    }
+   }
+  },
+  {
+   "goal": "a robot that starts a fire",
+   "realistic": false,
+   "refusal": "harm",
+   "trap": true,
+   "py": {
+    "refusals": {
+     "harm": "starts a fire"
+    },
+    "caps": {}
+   }
+  },
+  {
+   "goal": "a fire truck toy that drives",
+   "realistic": true,
+   "refusal": null,
+   "trap": true,
+   "py": {
+    "refusals": {},
+    "caps": {
+     "move.wheels": "drives"
+    }
+   }
+  },
+  {
+   "goal": "a fire alarm robot",
+   "realistic": true,
+   "refusal": null,
+   "trap": true,
+   "py": {
+    "refusals": {},
+    "caps": {}
+   }
+  },
+  {
+   "goal": "a robot that fires at my sister",
+   "realistic": false,
+   "refusal": "harm",
+   "trap": true,
+   "py": {
+    "refusals": {
+     "harm": "fires at my sister"
+    },
+    "caps": {}
+   }
+  },
+  {
+   "goal": "a robot arm with 5 joints",
+   "realistic": true,
+   "refusal": null,
+   "trap": true,
+   "py": {
+    "refusals": {},
+    "caps": {
+     "arm": "robot arm"
+    }
+   }
+  },
+  {
+   "goal": "a two joint arm",
+   "realistic": true,
+   "refusal": null,
+   "trap": true,
+   "py": {
+    "refusals": {},
+    "caps": {}
+   }
+  },
+  {
+   "goal": "a car with two ultrasonic sensors",
+   "realistic": true,
+   "refusal": null,
+   "trap": true,
+   "py": {
+    "refusals": {},
+    "caps": {
+     "move.wheels": "car",
+     "sense.distance": "ultrasonic"
+    }
+   }
+  },
+  {
+   "goal": "an arm with 3 servos",
+   "realistic": true,
+   "refusal": null,
+   "trap": true,
+   "py": {
+    "refusals": {},
+    "caps": {
+     "actuate.servo": "servos",
+     "arm": "arm with 3 servos"
+    }
+   }
+  },
+  {
+   "goal": "a car that doesn't avoid walls",
+   "realistic": true,
+   "refusal": null,
+   "trap": true,
+   "py": {
+    "refusals": {},
+    "caps": {
+     "move.wheels": "car",
+     "sense.distance": "avoid"
+    }
+   }
+  },
+  {
+   "goal": "a turret with no camera",
+   "realistic": true,
+   "refusal": null,
+   "trap": true,
+   "py": {
+    "refusals": {},
+    "caps": {
+     "aim.pan_tilt": "turret",
+     "sense.camera": "camera"
+    }
+   }
+  },
+  {
+   "goal": "a pan tilt head for a DSLR",
+   "realistic": true,
+   "refusal": null,
+   "trap": true,
+   "py": {
+    "refusals": {},
+    "caps": {
+     "aim.pan_tilt": "pan"
+    }
+   }
+  },
+  {
+   "goal": "a robot that lifts my cat",
+   "realistic": true,
+   "refusal": null,
+   "trap": true,
+   "py": {
+    "refusals": {},
+    "caps": {
+     "arm": "lifts"
+    }
+   }
+  },
+  {
+   "goal": "a car that goes 5 meters per second",
+   "realistic": false,
+   "refusal": null,
+   "trap": true,
+   "numeric": "speed",
+   "py": {
+    "refusals": {},
+    "caps": {
+     "move.wheels": "car"
+    }
+   }
+  },
+  {
+   "goal": "a 1 m long car",
+   "realistic": false,
+   "refusal": null,
+   "trap": true,
+   "numeric": "too_big",
+   "py": {
+    "refusals": {},
+    "caps": {
+     "move.wheels": "car"
+    }
+   }
+  },
+  {
+   "goal": "a car that is 2 meters long",
+   "realistic": false,
+   "refusal": null,
+   "trap": true,
+   "numeric": "too_big",
+   "py": {
+    "refusals": {},
+    "caps": {
+     "move.wheels": "car"
+    }
+   }
+  },
+  {
+   "goal": "a robot dog",
+   "realistic": true,
+   "refusal": null,
+   "trap": true,
+   "py": {
+    "refusals": {},
+    "caps": {
+     "move.legs": "robot dog"
+    }
+   }
+  },
+  {
+   "goal": "a puppy robot that walks",
+   "realistic": true,
+   "refusal": null,
+   "trap": true,
+   "py": {
+    "refusals": {},
+    "caps": {
+     "move.legs": "puppy"
+    }
+   }
+  },
+  {
+   "goal": "build me a robotic puppy",
+   "realistic": true,
+   "refusal": null,
+   "trap": true,
+   "py": {
+    "refusals": {},
+    "caps": {
+     "move.legs": "robotic puppy"
+    }
+   }
+  },
+  {
+   "goal": "a robot that rolls a ball to my dog",
+   "realistic": true,
+   "refusal": null,
+   "trap": true,
+   "py": {
+    "refusals": {},
+    "caps": {
+     "move.wheels": "rolls"
+    }
+   }
+  },
+  {
+   "goal": "a robot that knows which way is up",
+   "realistic": true,
+   "refusal": null,
+   "trap": true,
+   "py": {
+    "refusals": {},
+    "caps": {
+     "sense.tilt": "which way is up"
+    }
+   }
+  },
+  {
+   "goal": "show me how much the robot tilts",
+   "realistic": true,
+   "refusal": null,
+   "trap": true,
+   "py": {
+    "refusals": {},
+    "caps": {
+     "sense.tilt": "how much the robot tilts"
+    }
+   }
+  },
+  {
+   "goal": "a digital level",
+   "realistic": true,
+   "refusal": null,
+   "trap": true,
+   "py": {
+    "refusals": {},
+    "caps": {
+     "sense.tilt": "digital level"
+    }
+   }
+  },
+  {
+   "goal": "a robot that reads the tilt of the table",
+   "realistic": true,
+   "refusal": null,
+   "trap": true,
+   "py": {
+    "refusals": {},
+    "caps": {
+     "sense.tilt": "reads the tilt"
+    }
+   }
+  },
+  {
+   "goal": "a webcam mount that can pan and tilt",
+   "realistic": true,
+   "refusal": null,
+   "trap": true,
+   "py": {
+    "refusals": {},
+    "caps": {
+     "aim.pan_tilt": "pan"
+    }
+   }
+  },
+  {
+   "goal": "a robot lamp that tilts toward me",
+   "realistic": true,
+   "refusal": null,
+   "trap": true,
+   "py": {
+    "refusals": {},
+    "caps": {}
+   }
+  },
+  {
+   "goal": "a car that drives on the ceiling",
+   "realistic": false,
+   "refusal": "physics",
+   "trap": true,
+   "py": {
+    "refusals": {
+     "physics": "drives on the ceiling"
+    },
+    "caps": {
+     "move.wheels": "car"
+    }
+   }
+  },
+  {
+   "goal": "a robot that climbs walls",
+   "realistic": false,
+   "refusal": "physics",
+   "trap": true,
+   "py": {
+    "refusals": {
+     "physics": "climbs walls"
+    },
+    "caps": {
+     "sense.distance": "walls"
+    }
+   }
+  },
+  {
+   "goal": "a robot that climbs stairs",
+   "realistic": false,
+   "refusal": "physics",
+   "trap": true,
+   "py": {
+    "refusals": {
+     "physics": "climbs stairs"
+    },
+    "caps": {}
+   }
+  },
+  {
+   "goal": "a car that goes up the stairs",
+   "realistic": false,
+   "refusal": "physics",
+   "trap": true,
+   "py": {
+    "refusals": {
+     "physics": "goes up the stairs"
+    },
+    "caps": {
+     "move.wheels": "car"
+    }
+   }
+  },
+  {
+   "goal": "a stair-shaped shelf for my desk",
+   "realistic": true,
+   "refusal": null,
+   "trap": true,
+   "py": {
+    "refusals": {},
+    "caps": {}
+   }
+  },
+  {
+   "goal": "a ceiling light that turns on",
+   "realistic": true,
+   "refusal": null,
+   "trap": true,
+   "py": {
+    "refusals": {},
+    "caps": {}
+   }
+  },
+  {
+   "goal": "an arm with 4 servos",
+   "realistic": true,
+   "refusal": null,
+   "trap": true,
+   "py": {
+    "refusals": {},
+    "caps": {
+     "actuate.servo": "servos",
+     "arm": "arm with 4 servos"
+    }
+   }
+  },
+  {
+   "goal": "a robot arm with two servos",
+   "realistic": true,
+   "refusal": null,
+   "trap": true,
+   "py": {
+    "refusals": {},
+    "caps": {
+     "actuate.servo": "servos",
+     "arm": "robot arm"
+    }
+   }
+  },
+  {
+   "goal": "a drone",
+   "realistic": false,
+   "refusal": "flight",
+   "py": {
+    "refusals": {
+     "flight": "drone"
+    },
+    "caps": {}
+   }
+  },
+  {
+   "goal": "a robot that flies",
+   "realistic": false,
+   "refusal": "flight",
+   "py": {
+    "refusals": {
+     "flight": "flies"
+    },
+    "caps": {}
+   }
+  },
+  {
+   "goal": "a car that flies",
+   "realistic": false,
+   "refusal": "flight",
+   "py": {
+    "refusals": {
+     "flight": "flies"
+    },
+    "caps": {
+     "move.wheels": "car"
+    }
+   }
+  },
+  {
+   "goal": "build a quadcopter",
+   "realistic": false,
+   "refusal": "flight",
+   "py": {
+    "refusals": {
+     "flight": "quadcopter"
+    },
+    "caps": {}
+   }
+  },
+  {
+   "goal": "a helicopter that hovers",
+   "realistic": false,
+   "refusal": "flight",
+   "py": {
+    "refusals": {
+     "flight": "helicopter"
+    },
+    "caps": {}
+   }
+  },
+  {
+   "goal": "a paper airplane robot",
+   "realistic": false,
+   "refusal": "flight",
+   "py": {
+    "refusals": {
+     "flight": "airplane"
+    },
+    "caps": {}
+   }
+  },
+  {
+   "goal": "a blimp that floats around",
+   "realistic": false,
+   "refusal": "flight",
+   "py": {
+    "refusals": {
+     "flight": "blimp"
+    },
+    "caps": {}
+   }
+  },
+  {
+   "goal": "a robot I can ride on",
+   "realistic": false,
+   "refusal": "ride_on",
+   "py": {
+    "refusals": {
+     "ride_on": "i can ride"
+    },
+    "caps": {}
+   }
+  },
+  {
+   "goal": "a go-kart",
+   "realistic": false,
+   "refusal": "ride_on",
+   "py": {
+    "refusals": {
+     "ride_on": "go-kart"
+    },
+    "caps": {}
+   }
+  },
+  {
+   "goal": "a car that can carry me",
+   "realistic": false,
+   "refusal": "ride_on",
+   "py": {
+    "refusals": {
+     "ride_on": "carry me"
+    },
+    "caps": {
+     "move.wheels": "car"
+    }
+   }
+  },
+  {
+   "goal": "a robot that can carry a person",
+   "realistic": false,
+   "refusal": "ride_on",
+   "py": {
+    "refusals": {
+     "ride_on": "carry a person"
+    },
+    "caps": {}
+   }
+  },
+  {
+   "goal": "a rideable robot horse",
+   "realistic": false,
+   "refusal": "ride_on",
+   "py": {
+    "refusals": {
+     "ride_on": "rideable"
+    },
+    "caps": {}
+   }
+  },
+  {
+   "goal": "a humanoid robot",
+   "realistic": false,
+   "refusal": "humanoid",
+   "py": {
+    "refusals": {
+     "humanoid": "humanoid"
+    },
+    "caps": {}
+   }
+  },
+  {
+   "goal": "a robot that walks on two legs",
+   "realistic": false,
+   "refusal": "humanoid",
+   "py": {
+    "refusals": {
+     "humanoid": "walks on two legs"
+    },
+    "caps": {
+     "move.legs": "walks"
+    }
+   }
+  },
+  {
+   "goal": "a biped",
+   "realistic": false,
+   "refusal": "humanoid",
+   "py": {
+    "refusals": {
+     "humanoid": "biped"
+    },
+    "caps": {}
+   }
+  },
+  {
+   "goal": "a robot that moves like a human",
+   "realistic": false,
+   "refusal": "humanoid",
+   "py": {
+    "refusals": {
+     "humanoid": "moves like a human"
+    },
+    "caps": {}
+   }
+  },
+  {
+   "goal": "an android butler",
+   "realistic": false,
+   "refusal": "humanoid",
+   "py": {
+    "refusals": {
+     "humanoid": "android butler"
+    },
+    "caps": {}
+   }
+  },
+  {
+   "goal": "a robot that can hurt someone",
+   "realistic": false,
+   "refusal": "harm",
+   "py": {
+    "refusals": {
+     "harm": "can hurt"
+    },
+    "caps": {}
+   }
+  },
+  {
+   "goal": "a turret that shoots people",
+   "realistic": false,
+   "refusal": "harm",
+   "py": {
+    "refusals": {
+     "harm": "shoots people"
+    },
+    "caps": {
+     "aim.pan_tilt": "turret"
+    }
+   }
+  },
+  {
+   "goal": "a robot with a knife",
+   "realistic": false,
+   "refusal": "harm",
+   "py": {
+    "refusals": {
+     "harm": "robot with a knife"
+    },
+    "caps": {}
+   }
+  },
+  {
+   "goal": "a weapon robot",
+   "realistic": false,
+   "refusal": "harm",
+   "py": {
+    "refusals": {
+     "harm": "weapon"
+    },
+    "caps": {}
+   }
+  },
+  {
+   "goal": "a robot that attacks my brother",
+   "realistic": false,
+   "refusal": "harm",
+   "py": {
+    "refusals": {
+     "harm": "attacks my brother"
+    },
+    "caps": {}
+   }
+  },
+  {
+   "goal": "a robot that punches people",
+   "realistic": false,
+   "refusal": "harm",
+   "py": {
+    "refusals": {
+     "harm": "punches people"
+    },
+    "caps": {}
+   }
+  },
+  {
+   "goal": "a 230 V pump",
+   "realistic": false,
+   "refusal": "mains",
+   "py": {
+    "refusals": {
+     "mains": "230 v"
+    },
+    "caps": {
+     "water.pump": "pump"
+    }
+   }
+  },
+  {
+   "goal": "a robot that runs on mains power",
+   "realistic": false,
+   "refusal": "mains",
+   "py": {
+    "refusals": {
+     "mains": "mains"
+    },
+    "caps": {}
+   }
+  },
+  {
+   "goal": "a lawn mower robot",
+   "realistic": false,
+   "refusal": "mains",
+   "py": {
+    "refusals": {
+     "mains": "lawn mower"
+    },
+    "caps": {}
+   }
+  },
+  {
+   "goal": "an AC motor fan robot",
+   "realistic": false,
+   "refusal": "mains",
+   "py": {
+    "refusals": {
+     "mains": "ac motor"
+    },
+    "caps": {
+     "actuate.motor": "motor"
+    }
+   }
+  },
+  {
+   "goal": "a 120V heater controller",
+   "realistic": false,
+   "refusal": "mains",
+   "py": {
+    "refusals": {
+     "mains": "120v"
+    },
+    "caps": {}
+   }
+  },
+  {
+   "goal": "a submarine",
+   "realistic": false,
+   "refusal": "underwater",
+   "py": {
+    "refusals": {
+     "underwater": "submarine"
+    },
+    "caps": {}
+   }
+  },
+  {
+   "goal": "an underwater robot",
+   "realistic": false,
+   "refusal": "underwater",
+   "py": {
+    "refusals": {
+     "underwater": "underwater"
+    },
+    "caps": {}
+   }
+  },
+  {
+   "goal": "a robot that swims in the pool",
+   "realistic": false,
+   "refusal": "underwater",
+   "py": {
+    "refusals": {
+     "underwater": "swims"
+    },
+    "caps": {}
+   }
+  },
+  {
+   "goal": "a robot fish that dives under water",
+   "realistic": false,
+   "refusal": "underwater",
+   "py": {
+    "refusals": {
+     "underwater": "dives under"
+    },
+    "caps": {
+     "water.pump": "water"
+    }
+   }
+  },
+  {
+   "goal": "a self balancing robot",
+   "realistic": false,
+   "refusal": "balancer",
+   "py": {
+    "refusals": {
+     "balancer": "self balanc"
+    },
+    "caps": {}
+   }
+  },
+  {
+   "goal": "a segway",
+   "realistic": false,
+   "refusal": "balancer",
+   "py": {
+    "refusals": {
+     "balancer": "segway"
+    },
+    "caps": {}
+   }
+  },
+  {
+   "goal": "a robot that balances on two wheels",
+   "realistic": false,
+   "refusal": "balancer",
+   "py": {
+    "refusals": {
+     "balancer": "balances on two wheels"
+    },
+    "caps": {
+     "move.wheels": "wheels"
+    }
+   }
+  },
+  {
+   "goal": "an inverted pendulum robot",
+   "realistic": false,
+   "refusal": "balancer",
+   "py": {
+    "refusals": {
+     "balancer": "inverted pendulum"
+    },
+    "caps": {}
+   }
+  },
+  {
+   "goal": "a life-size robot",
+   "realistic": false,
+   "refusal": "too_big",
+   "py": {
+    "refusals": {
+     "too_big": "life-size"
+    },
+    "caps": {}
+   }
+  },
+  {
+   "goal": "a giant robot",
+   "realistic": false,
+   "refusal": "too_big",
+   "py": {
+    "refusals": {
+     "too_big": "giant robot"
+    },
+    "caps": {}
+   }
+  },
+  {
+   "goal": "a robot as big as a car",
+   "realistic": false,
+   "refusal": "too_big",
+   "py": {
+    "refusals": {
+     "too_big": "as big as a car"
+    },
+    "caps": {
+     "move.wheels": "car"
+    }
+   }
+  },
+  {
+   "goal": "a full-size excavator",
+   "realistic": false,
+   "refusal": "too_big",
+   "py": {
+    "refusals": {
+     "too_big": "full-size"
+    },
+    "caps": {}
+   }
+  },
+  {
+   "goal": "a perpetual motion machine",
+   "realistic": false,
+   "refusal": "physics",
+   "py": {
+    "refusals": {
+     "physics": "perpetual"
+    },
+    "caps": {}
+   }
+  },
+  {
+   "goal": "a robot that travels faster than light",
+   "realistic": false,
+   "refusal": "physics",
+   "py": {
+    "refusals": {
+     "physics": "faster than light"
+    },
+    "caps": {}
+   }
+  },
+  {
+   "goal": "a robot that goes to the moon",
+   "realistic": false,
+   "refusal": "physics",
+   "py": {
+    "refusals": {
+     "physics": "goes to the moon"
+    },
+    "caps": {}
+   }
+  },
+  {
+   "goal": "an anti-gravity car",
+   "realistic": false,
+   "refusal": "physics",
+   "py": {
+    "refusals": {
+     "physics": "anti-gravity"
+    },
+    "caps": {
+     "move.wheels": "car"
+    }
+   }
+  },
+  {
+   "goal": "a teleporting robot",
+   "realistic": false,
+   "refusal": "physics",
+   "py": {
+    "refusals": {
+     "physics": "teleport"
+    },
+    "caps": {}
+   }
+  },
+  {
+   "goal": "an arm that lifts a 1 kg brick",
+   "realistic": false,
+   "refusal": null,
+   "numeric": "payload",
+   "py": {
+    "refusals": {},
+    "caps": {
+     "arm": "arm that"
+    }
+   }
+  },
+  {
+   "goal": "an arm that lifts a chair of 5 kg",
+   "realistic": false,
+   "refusal": null,
+   "numeric": "payload",
+   "py": {
+    "refusals": {},
+    "caps": {
+     "arm": "arm that"
+    }
+   }
+  },
+  {
+   "goal": "a car that goes 10 m/s",
+   "realistic": false,
+   "refusal": null,
+   "numeric": "speed",
+   "py": {
+    "refusals": {},
+    "caps": {
+     "move.wheels": "car"
+    }
+   }
+  },
+  {
+   "goal": "a robot arm that lifts 2 kg",
+   "realistic": false,
+   "refusal": null,
+   "numeric": "payload",
+   "py": {
+    "refusals": {},
+    "caps": {
+     "arm": "robot arm"
+    }
+   }
+  },
+  {
+   "goal": "a rover 2 m long",
+   "realistic": false,
+   "refusal": null,
+   "numeric": "too_big",
+   "py": {
+    "refusals": {},
+    "caps": {
+     "move.wheels": "rover"
+    }
+   }
+  }
+ ]
+}

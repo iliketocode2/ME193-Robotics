@@ -5,8 +5,8 @@
 // drag to turn it, pinch or scroll to zoom, the size from describe() underneath.
 // three.js is loaded only on the tap (ar.js loadThree, the same copy the AR view uses),
 // and closing the panel frees the WebGL context and the geometry (iPhone memory).
-import { buildPart, describe } from "./stl.js?v=5";
-import { loadThree, shellsGeometry, itemObject, disposeTree } from "./ar.js?v=7";
+import { buildPart, describe } from "./stl.js?v=7";
+import { loadThree, shellsGeometry, itemObject, disposeTree, planned } from "./ar.js?v=10";
 import { FullView } from "./fullscreen.js?v=1";
 
 const FOV = 35;
@@ -35,6 +35,15 @@ function pieceMesh(THREE, it, look, log) {
 
 export function closePreview() { if (current) current.close(); }
 
+// a build step's caption, plus a note when it shows planned parts (ghosted, plan v2) or
+// parts that sit beside the robot by design
+export function stepCaption(caption, pieces) {
+  const notes = [];
+  if ((pieces || []).some(planned)) notes.push("see-through parts are planned: they come with the 3D engine");
+  if ((pieces || []).some((p) => p && p.offRobot)) notes.push("some parts sit beside the robot");
+  return [caption, ...notes].filter(Boolean).join(" · ");
+}
+
 // -> a promise that settles once the part is on screen (or the panel says why not)
 // pieces: instead of one part, assembly.js pieces (a build step: the robot so far), with
 // look(piece) -> {color, emissive, opacity}, frame = extent(pieces) and a caption.
@@ -55,7 +64,7 @@ export async function openPreview({ name, params, title, pieces = null, look = n
   document.body.appendChild(box);
   const $ = (s) => box.querySelector(s);
   $(".pvtitle").textContent = title || String(name || "part").replace(/_/g, " ");
-  if (pieces) $(".pvsize").textContent = caption;
+  if (pieces) $(".pvsize").textContent = stepCaption(caption, pieces);
   else { try { $(".pvsize").textContent = describe(name, params); } catch { /* size line only */ } }
   const canvas = $(".pvcanvas"), msg = $(".pvmsg"), stage = $(".pvstage");
   const opener = document.activeElement;       // focus goes back here on close

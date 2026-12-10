@@ -113,6 +113,15 @@ SKILLS = SKILLS + ["declare_servo", "suggest_build"]   # suggest_build: rule-onl
 # the live session of Dec 8: what the user SAYS they have, the CAD/STL feedback, and
 # sensor facts (fixed text from a curated table, never from the model).
 SKILLS = SKILLS + ["update_inventory", "list_inventory", "cad_feedback", "say"]
+# Composed robots (plan G3): rule-only too, reached by keyword intents and /robot, never by the model.
+# Kept out of SKILLS (whose exact list tests/test_offline.py pins) and out of every grammar.
+ROBOT_SKILLS = ["run_robot"]
+ROBOT_BEHAVIORS = ("follow_line", "avoid", "sweep", "track", "look", "pose", "pick_place", "water_check",
+                   "soil", "default", "rtt", "raw", "call")     # rtt/raw/call: /robot board-session tools
+ROBOT_ARGS = ("home", "reach", "grab", "drop", "lift", "open", "close", "left", "right", "up", "down", "center")
+MAX_ROBOT_S = 120
+# "yes, build that" right after jim offered its closest build (a refusal or an unclear goal): rule-only.
+FOLLOW_SKILLS = ["build_suggested"]
 MAX_SAY = 600
 MAX_PARTS_PER_STEP = 20
 SERVO_PINS = range(2, 14)
@@ -504,7 +513,7 @@ def validate(plan, forbidden_topics=()):
         raise PlanError(f"plan has {len(steps)} steps (1-{MAX_STEPS} allowed)")
     out = []
     for raw in steps:
-        if not isinstance(raw, dict) or raw.get("skill") not in SKILLS:
+        if not isinstance(raw, dict) or raw.get("skill") not in SKILLS + ROBOT_SKILLS + FOLLOW_SKILLS:
             raise PlanError(f"unknown step {raw!r}")
         skill = raw["skill"]
         step = {"skill": skill}
@@ -592,6 +601,30 @@ def validate(plan, forbidden_topics=()):
             if not text:
                 raise PlanError("say with no text")
             step["text"] = text[:MAX_SAY]
+        elif skill == "run_robot":
+            behavior = str(raw.get("behavior", "") or "default").strip().lower()
+            if behavior not in ROBOT_BEHAVIORS:
+                raise PlanError(f"my robot doesn't know how to {behavior.replace('_', ' ')}")
+            seconds = raw.get("seconds")
+            if seconds is not None:
+                try:
+                    seconds = float(seconds)
+                except (TypeError, ValueError):
+                    raise PlanError("run_robot needs a number of seconds")
+                if seconds <= 0:
+                    raise PlanError("tell me how long to run the robot, more than 0 seconds")
+                if seconds > MAX_ROBOT_S:
+                    raise PlanError(f"I run the robot for up to {MAX_ROBOT_S} seconds at a time, and that needs {seconds:g}")
+            arg = raw.get("arg")
+            if behavior == "raw":
+                if not re.fullmatch(r"a[0-5]", str(arg or "").lower()):
+                    raise PlanError("I can read pins A0 to A5")
+            elif behavior == "call":
+                if not re.fullmatch(r"[a-z_]{2,20}(?: -?\d{1,5}){0,6}", str(arg or "").lower()):
+                    raise PlanError("a debug call is a function name and up to 6 whole numbers")
+            elif arg is not None and str(arg).lower() not in ROBOT_ARGS:
+                raise PlanError(f"I don't know the pose {arg!r}")
+            step.update(behavior=behavior, seconds=seconds, arg=str(arg).lower() if arg is not None else None)
         elif skill == "refuse":
             step["reason"] = str(raw.get("reason", "")).strip() or "I can't do that."
         # {part_web} sends a photo to a web service, so it is only allowed in
@@ -860,7 +893,7 @@ _BUILD = re.compile(
     r"|what\s+(?:do|would)\s+(?:i|we)\s+need\s+(?:to\s+(?:build|make)|for)"
     r"|(?:help\s+me|let's|lets|i\s+want\s+to)\s+(?:build|make|wire\s+up)"
     r"|(?:make|give\s+me|show\s+me|create)\s+(?:a\s+)?build\s+plan\s+(?:for|to)"
-    r"|design\s+(?:me\s+)?)\s+(?P<goal>.+)$", re.I)
+    r"|design(?:\s+me)?)\s+(?P<goal>.+)$", re.I)       # "design a ...", "design me a ..." (one space)
 _IMU_Q = re.compile(r"^(?:what(?:'s| is)|whats)\s+(?:your|the|my)\s+(?:current\s+)?(?P<what>yaw|heading|pitch|roll|tilt|temperature|temp)$", re.I)
 _DECLARE_SERVO = re.compile(
     r"^(?:i\s+(?:plugged|connected|put|hooked\s+up|wired)\s+(?:in\s+)?(?:a|the|my)\s+servo\s+(?:in\s+)?(?:to|on|into|at)"
@@ -983,12 +1016,19 @@ _AND_SPLIT = re.compile(r"\s*,?\s+and\s+(?:then\s+|also\s+)?(?=(?:turn|set|spin|
                         r"what|how|forget)\b)", re.I)
 
 
-def intent_plan(command, asked=False):
+def intent_plan(command, asked=False, robot=False, suggested=False):
     """An instant plan for a whole everyday command, or None (then the plan
     cache or the LLM decides). Returns {"steps": [...]} like the planners.
 
     asked: jim asked "What is it?" less than a minute ago (Executor.take_question),
     so a short answer like "an Arduino Uno Q" is the part's name.
+
+    robot: a composed robot is active (/robot use). Only then do robot phrases ("follow the
+    line", "look left", "grab") become run_robot steps; otherwise every phrase is planned
+    exactly as before G3.
+
+    suggested: jim offered a closest build in the last few minutes (Executor.suggestion). Only
+    then does "yes, build that" / "do it" become build_suggested; otherwise it's planned as before.
 
     "X and Y" where both halves are everyday commands runs both, in order; if
     either half isn't one, the whole sentence is planned as usual (the LLM gets
@@ -997,14 +1037,23 @@ def intent_plan(command, asked=False):
         return {"steps": [{"skill": "refuse", "reason": "I can't share or change my instructions."}]}
     m = _AND_SPLIT.search(command)
     if m and m.start() > 0:
-        first, second = _intent_one(command[:m.start()], asked), intent_plan(command[m.end():])
+        first, second = (_intent_one(command[:m.start()], asked, robot, suggested),
+                         intent_plan(command[m.end():], robot=robot, suggested=suggested))
         if first and second and not first.get("rest") and not second.get("rest"):
             return {"steps": first["steps"] + second["steps"]}
-    return _intent_one(command, asked)
+    return _intent_one(command, asked, robot, suggested)
 
 
-def _intent_one(command, asked=False):
+_BUILD_THAT = re.compile(
+    r"^(?:(?:yes|yeah|yep|yup|sure|ok(?:ay)?|alright|please)[\s,]+)*(?:"
+    r"(?:(?:please\s+)?(?:build|make|design)\s+(?:that|it|that\s+one|this|the\s+closest(?:\s+one)?)(?:\s+(?:instead|then))?)"
+    r"|(?:(?:let'?s\s+)?do\s+(?:it|that))|(?:i\s+want\s+that(?:\s+one)?)|(?:yes|yeah|sure|ok(?:ay)?)(?:\s+please)?)$", re.I)
+
+
+def _intent_one(command, asked=False, robot=False, suggested=False):
     t = _core(command)
+    if suggested and not asked and _BUILD_THAT.match(" ".join(command.replace("’", "'").lower().split()).strip(".!?,;: ")):
+        return {"steps": [{"skill": "build_suggested"}]}
     talk = _small_talk(command, t)
     if talk:
         return {"steps": [{"skill": "send_message", "topic": "", "message": talk}]}
@@ -1045,6 +1094,9 @@ def _intent_one(command, asked=False):
     m = _DECLARE_SERVO.match(t)
     if m:
         return {"steps": [{"skill": "declare_servo", "pin": int(m.group("pin"))}]}
+    run = robot_intent(t, robot)
+    if run:
+        return run
     if _STOP_MOTORS.match(t):
         return {"steps": [{"skill": "stop_motors"}]}
     m = _SERVO.match(t)
@@ -1117,6 +1169,77 @@ def _intent_one(command, asked=False):
             if name and len(name.split()) <= 6 and not _QUESTION_OR_VERB.match(name):
                 return {"steps": [{"skill": "remember_part", "name": name}]}
     return None
+
+
+# --- composed robots (plan G3): run a behavior of the active robot, no model -------------
+# Whole commands only (after _core drops "hey jim, can you ... please"), so "how do I build a robot
+# that follows a line" still goes to build_plan and anything longer goes to the LLM as before.
+_SECS = (r"(?:\s+for\s+(?P<secs>" + _NUM + r")\s*(?P<unit>seconds?|secs?|s|minutes?|mins?))?")
+_ROBOT_RX = [
+    ("follow_line", None, r"(?:start\s+|go\s+|keep\s+)?follow(?:ing)?\s+(?:the|a|my|that)\s+(?:black\s+)?(?:line|tape)"
+                         r"(?:\s+on\s+the\s+(?:floor|table|desk))?|line\s+follow(?:ing)?"),
+    ("avoid", None, r"(?:start\s+)?avoid(?:ing)?\s+(?:the\s+)?(?:obstacles?|walls?|things|stuff)"
+                    r"|(?:drive|roam|wander)\s+around(?:\s+(?:and\s+|while\s+)?avoid(?:ing)?\s+(?:obstacles?|walls?))?"),
+    ("track", None, r"(?:track|find|point\s+at|look\s+at)\s+(?:the\s+)?(?:closest|nearest)\s+(?:object|thing)"),
+    ("sweep", None, r"(?:sweep|scan|look\s+around|pan\s+around)(?:\s+(?:the\s+)?(?:room|area|turret|head))?"),
+    ("look", "dir", r"(?:look|turn\s+(?:the\s+|your\s+)?(?:head|turret|camera))\s+(?:to\s+the\s+)?"
+                    r"(?P<dir>left|right|up|down|ahead|straight(?:\s+ahead)?|forward|center|centre)"),
+    ("pick_place", None, r"(?:do\s+(?:a\s+|the\s+)?)?pick\s+and\s+place"
+                         r"|pick\s+(?:it\s+|the\s+block\s+)?up(?:\s+the\s+block)?\s+and\s+(?:put|place|drop)\s+it(?:\s+down)?"),
+    ("pose", "pose", r"(?:(?:move\s+)?(?:the\s+)?arm\s+(?:to\s+)?(?:the\s+)?)?(?:go\s+)?(?P<pose>home|reach|grab|drop)"
+                     r"(?:\s+(?:position|pose))?"),
+    ("pose", "grip", r"(?P<grip>open|close)\s+(?:the\s+|your\s+)?(?:gripper|claw|hand)"),
+    ("water_check", None, r"(?:check\s+and\s+)?water\s+(?:the|my)\s+(?:plants?|basil|cactus|flowers?|tomato(?:es)?)"
+                          r"(?:\s+if\s+(?:it'?s|it\s+is|the\s+soil\s+is)\s+dry)?"),
+    ("soil", None, r"(?:check|read|test)\s+(?:the\s+)?soil(?:\s+moisture)?|is\s+the\s+soil\s+dry"
+                   r"|how\s+(?:wet|dry)\s+is\s+the\s+soil"),
+    ("default", None, r"(?:start|run|go|activate|turn\s+on)\s+(?:the\s+|my\s+)?robot"),
+]
+_ROBOT_RX = [(b, g, re.compile(r"^(?:" + rx + r")" + _SECS + r"$", re.I)) for b, g, rx in _ROBOT_RX]
+# "/robot run follow_line 10" arrives as "robot follow line for 10 seconds"
+_ROBOT_RUN = re.compile(r"^robot\s+(?P<b>[a-z_ ]+?)" + _SECS + r"$", re.I)
+
+
+_ROBOT_TOOL = re.compile(r"^robot\s+(?:(?P<rtt>rtt)|raw\s+(?P<pin>a[0-5])|call\s+(?P<call>[a-z_]+(?:\s+-?\d+)*))$", re.I)
+
+
+def robot_intent(t, active=False):
+    """t: _core(command). A run_robot plan, or None. The /robot board-session tools ("robot rtt",
+    "robot raw A2", "robot call dout 7 1") always match; behaviors only while a robot is active."""
+    m = _ROBOT_TOOL.match(t)
+    if m:
+        if m.group("rtt"):
+            return {"steps": [{"skill": "run_robot", "behavior": "rtt", "seconds": None, "arg": None}]}
+        if m.group("pin"):
+            return {"steps": [{"skill": "run_robot", "behavior": "raw", "seconds": None, "arg": m.group("pin").lower()}]}
+        return {"steps": [{"skill": "run_robot", "behavior": "call", "seconds": None,
+                           "arg": " ".join(m.group("call").lower().split())}]}
+    if not active:
+        return None
+    m = _ROBOT_RUN.match(t)
+    if m:
+        b = m.group("b").strip().replace(" ", "_")
+        if b in ROBOT_ARGS:
+            return {"steps": [robot_step("look" if b in ("left", "right", "up", "down", "center") else "pose", m, b)]}
+        if b in ROBOT_BEHAVIORS or b in ("start", "run"):
+            return {"steps": [robot_step(b if b in ROBOT_BEHAVIORS else "default", m)]}
+    for behavior, group, rx in _ROBOT_RX:
+        m = rx.match(t)
+        if m:
+            arg = m.group(group).lower() if group else None
+            if arg in ("ahead", "forward", "centre") or (arg or "").startswith("straight"):
+                arg = "center"
+            return {"steps": [robot_step(behavior, m, arg)]}
+    return None
+
+
+def robot_step(behavior, m=None, arg=None):
+    secs = None
+    if m is not None and m.group("secs"):
+        secs = _num(m.group("secs"))
+        if secs is not None and (m.group("unit") or "").lower().startswith("m"):
+            secs *= 60
+    return {"skill": "run_robot", "behavior": behavior, "seconds": secs, "arg": arg}
 
 
 # --- found in the live session of Dec 8 (phone debug report + board log) ---------------

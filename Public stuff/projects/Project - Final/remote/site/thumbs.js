@@ -9,9 +9,10 @@
 //  * Every scene's geometries and materials are disposed right after drawing.
 //  * Pieces are drawn by ar.js itemObject, the same as the AR view: jim's board, the motor
 //    driver and the power bank are procedural models (models/index.js) at the low level of
-//    detail; a part with no room on the robot (fit: false) is see-through with a dashed outline.
+//    detail; a part with no room on the robot (fit: false) is see-through with a dashed outline,
+//    and a planned printed part of a composed plan (planned: true) is ghosted the same way.
 // Everything browser-specific is passed in, so tests can run it with fakes.
-import { itemObject, disposeTree } from "./ar.js?v=7";
+import { itemObject, disposeTree } from "./ar.js?v=10";
 
 export function partKey(name, params, stableParams) { return `part:${name}:${stableParams(params)}`; }
 export function stepKey(sig, step) { return `step:${sig}:${step.n}:${(step.show || []).join(",")}:${(step.added || []).join(",")}`; }

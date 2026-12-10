@@ -20,10 +20,14 @@
 //   Extra fields: componentId (bought parts), name + params (printed parts), axle (wheels),
 //   wave (the servo arm), fit: false + why (a part that has no room on the robot: it stands
 //   on the table beside it), led (the UNO Q: the LED matrix box in its own frame).
-import { buildPart, clampParams, TT_AXIS_H } from "./stl.js?v=5";
-import COMPONENTS from "./components.js?v=b60b632e3b";
+//   Composed plans (plan v2, route "compose", G2): module (the plan module id) on every piece
+//   that belongs to one; offRobot: true + why (a part that sits beside the robot by design:
+//   the pump in its cup, a bench supply); planned: true (a printed part stl.js can't make yet,
+//   drawn as a box: arm links, leg links, a 16 x 12 base plate, the upper deck plate).
+import { buildPart, clampParams, TT_AXIS_H } from "./stl.js?v=7";
+import COMPONENTS from "./components.js?v=cfb19cd18b";
 import { layoutCar, layoutServo, layoutImu, layoutSolo, deckParts, ttDrive, casterBox, PT, PITCH, WHEEL, TT,
-         TRAY_TOP, servoParts } from "./layout.js?v=2";
+         TRAY_TOP, servoParts, layoutModules, ORIENT, orientedSize } from "./layout.js?v=6";
 
 // ── 4x4 matrices, column-major (three.js Matrix4.fromArray order) ───────────
 export const I4 = () => [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
@@ -202,13 +206,25 @@ function car(plan, stl, detail) {
   const PX = plateP.nx * PITCH, PY = plateP.ny * PITCH;
   const use = planParts(plan);
   const L = layoutCar({ plate: { nx: plateP.nx, ny: plateP.ny }, driver: use.driver, battery: use.battery, power: use.power, pitches: pitchOrder(stl) });
-  // wheels stand on the table: the plate's underside rides `gap` mm up at the axles
-  // (32.5 - (3.2 + 16.5) = 12.8). The 13.5 mm ball caster is 0.7 mm taller (decision D7),
-  // so the car tips nose-up about the line through the two tyre contacts until the caster
-  // touches too (about 0.4 degrees).
-  const gap = WHEEL.d / 2 - (PT + TT_AXIS_H);
   // no layout at all (a plate too small for the tray): the mounts where they always were
   const drive = ttDrive(PX, PY, L.mounts ? L.mounts.ox : Math.max(0, Math.min(16, PX - 32)));
+  const frame = carFrame(PX, PY, drive);
+  const out = [part("chassis plate", "chassis_plate", plateP, frame)];
+  ttDriveParts(out, drive, frame, mountP, PX, PY);
+  for (const it of L.items) out.push(bought(it.id, mul(frame, itemMatrix(it)), CP[it.id].label, COLOR_OF[it.role]));
+  if (L.deck) deck(L, stl, frame, out);
+  beside(out, L.unplaced || []);
+  if (!L.deck) trayBeside(out, stl, L.why);
+  if (detail) Object.assign(detail, { layout: L, frame, kind: "car" });
+  return out;
+}
+
+// the plate frame -> world for a TT car. The wheels stand on the table: the plate's underside
+// rides `gap` mm up at the axles (32.5 - (3.2 + 16.5) = 12.8). The 13.5 mm ball caster is 0.7 mm
+// taller (decision D7), so the car tips nose-up about the line through the two tyre contacts
+// until the caster touches too (about 0.4 degrees).
+function carFrame(PX, PY, drive) {
+  const gap = WHEEL.d / 2 - (PT + TT_AXIS_H);
   const level = T(-PX / 2, -PY / 2, gap);
   const contact = (x, y) => apply(level, [x, y, PT + TT_AXIS_H - WHEEL.d / 2]);
   const left = contact(drive.axles[0], drive.inset - drive.wheelY), right = contact(drive.axles[1], PY - drive.inset + drive.wheelY);
@@ -217,9 +233,11 @@ function car(plan, stl, detail) {
   const v = cc.map((c, k) => c - left[k]);
   const uxv = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]];
   const tilt = rotAbout(left, u, Math.atan(-v[2] / uxv[2]));
-  const frame = mul(tilt, level);
+  return mul(tilt, level);
+}
 
-  const out = [part("chassis plate", "chassis_plate", plateP, frame)];
+// the TT drive's printed mounts, motors and wheels, and the caster, in the car's frame
+function ttDriveParts(out, drive, frame, mountP, PX, PY) {
   const s = drive.inset;
   for (const side of [-1, 1]) {
     const place = side < 0 ? T(drive.ox, s, PT) : chain(T(drive.rx, PY - s, PT), Rz(180));
@@ -238,14 +256,8 @@ function car(plan, stl, detail) {
     wheel.axle = [a[0], a[2]];                                       // tests check it meets the bracket's shaft hole
     out.push(wheel);
   }
-  const caster = bought("ball_caster_half_inch", mul(frame, T(cb[0], cb[1], cb[2])), "caster", COLORS.metal);
-  out.push(caster);
-  for (const it of L.items) out.push(bought(it.id, mul(frame, itemMatrix(it)), CP[it.id].label, COLOR_OF[it.role]));
-  if (L.deck) deck(L, stl, frame, out);
-  beside(out, L.unplaced || []);
-  if (!L.deck) trayBeside(out, stl, L.why);
-  if (detail) Object.assign(detail, { layout: L, frame, kind: "car" });
-  return out;
+  const cb = casterBox(PX, PY);
+  out.push(bought("ball_caster_half_inch", mul(frame, T(cb[0], cb[1], cb[2])), "caster", COLORS.metal));
 }
 
 // ── the LEGO car: plate on the table (LEGO wheels have no size in components.json yet) ──
@@ -420,7 +432,77 @@ function row(stl, detail, plan = null) {
   return out;
 }
 
+// ── composed plans (G2): layout.js layoutModules places plan.modules on their ports ─────
+// a layoutModules item (plate-frame box, orientation) -> its component's own-frame matrix
+function orientMatrix(it) {
+  const R = ORIENT[it.orient] || ORIENT.flat0, lo = orientedSize(it.id, it.orient).lo;
+  const m = [R[0][0], R[1][0], R[2][0], 0, R[0][1], R[1][1], R[2][1], 0, R[0][2], R[1][2], R[2][2], 0, 0, 0, 0, 1];
+  return mul(T(it.box[0] - lo[0], it.box[1] - lo[1], it.box[2] - lo[2]), m);
+}
+const ROLE_COLOR = { driver: COLORS.driver, battery: COLORS.battery, power: COLORS.power, lego_motor: COLORS.motor, servo: COLORS.servo,
+                     board: COLORS.board };
+const plannedBox = (label, b, frame, extra = {}) => ({ ...box(label, [b[3] - b[0], b[4] - b[1], b[5] - b[2]],
+  [(b[0] + b[3]) / 2, (b[1] + b[4]) / 2, (b[2] + b[5]) / 2], COLORS.printed), matrix: mul(frame, T((b[0] + b[3]) / 2, (b[1] + b[4]) / 2, (b[2] + b[5]) / 2)),
+  planned: true, ...extra });
+const PLANNED_LABEL = { arm_link: "arm link", leg_hip: "leg hip bracket", leg_link: "leg link", ir_sensor_bar: "line sensor bar",
+                        sensor_mast: "sensor mast", color_hood: "color sensor hood", pen_lift: "pen lift bracket", bracket: "bracket" };
+
+function composed(plan, stl, detail) {
+  const L = layoutModules(plan);
+  if (!L) return null;
+  const { nx, ny } = L.plate, PX = nx * PITCH, PY = ny * PITCH;
+  const drive = L.base === "car" && L.mounts ? ttDrive(PX, PY, L.mounts.ox) : null;
+  const frame = drive ? carFrame(PX, PY, drive) : T(-PX / 2, -PY / 2, L.underH);
+  const out = [];
+  const lim = COMPONENTS.printed.chassis_plate.limits;
+  if (nx <= lim.nx.max && ny <= lim.ny.max && nx >= lim.nx.min && ny >= lim.ny.min) {
+    out.push(part("chassis plate", "chassis_plate", { ...(stl.chassis_plate?.params || {}), nx, ny }, frame));
+  } else {
+    out.push(plannedBox(`base plate (${nx} x ${ny}, coming with the 3D engine)`, [0, 0, 0, PX, PY, PT], frame, { name: "base_plate" }));
+  }
+  if (drive) ttDriveParts(out, drive, frame, clampParams("tt_motor_mount", stl.tt_motor_mount?.params), PX, PY);
+  if (L.deck) deck(L, stl, frame, out);
+  if (L.upper) {
+    // the upper deck (decision 6): its posts (two pinned end to end past one deck_post's 6
+    // pitches) and the plate, with its window over jim's LED matrix when it sits over jim
+    const u = L.upper, hole = stl.deck_post?.params?.hole_d;
+    const P = COMPONENTS.printed.deck_post.limits.pitches;
+    let a = Math.min(P.max, u.pitches), b = u.pitches - a;
+    if (b > 0 && b < P.min) { a -= P.min - b; b = P.min; }
+    u.posts.forEach(([i, j], n) => {
+      out.push(part(`upper deck post ${n + 1}`, "deck_post", { pitches: a, hole_d: hole }, mul(frame, T(PITCH * i + 0.1, PITCH * j + 0.1, PT))));
+      if (b) out.push(part(`upper deck post ${n + 1} (top)`, "deck_post", { pitches: b, hole_d: hole }, mul(frame, T(PITCH * i + 0.1, PITCH * j + 0.1, PT + PITCH * a))));
+    });
+    const w = u.window || { i: 0, j: 0, nx: 0, ny: 0 };
+    out.push(part(u.over ? "upper deck plate (window over jim's LED matrix)" : "upper deck plate", "upper_plate",
+      { nx: u.nx, ny: u.ny, hole_d: hole, win_i: w.i, win_j: w.j, win_nx: w.nx, win_ny: w.ny }, mul(frame, T(u.x0, u.y0, u.z))));
+  }
+  const labelOf = (m) => (plan.modules.find((x) => x.id === m) || {}).label;
+  for (const it of L.items) {
+    if (it.id) {
+      // off the robot: on the table itself (a car's frame is tipped 0.4 degrees nose-up)
+      const f2 = it.on === "table" ? T(-PX / 2, -PY / 2, L.underH) : frame;
+      const p = bought(it.id, mul(f2, orientMatrix(it)), CP[it.id].label, ROLE_COLOR[it.role] || COLOR_OF[it.role] || COLORS.metal);
+      p.module = it.module;
+      if (it.on === "table") Object.assign(p, { offRobot: true, why: it.why });
+      out.push(p);
+    } else {
+      out.push(plannedBox(`${PLANNED_LABEL[it.printed] || it.printed} (${labelOf(it.module) || it.module})`, it.box, frame, { name: it.printed, module: it.module }));
+    }
+  }
+  beside(out, (L.unplaced || []).filter((u) => u.id && u.id !== "unoq" && Object.hasOwn(CP, u.id)));
+  for (const p of out) if (p.fit === false && !p.module) {
+    const u = L.unplaced.find((x) => x.id === p.componentId && x.why === p.why);
+    if (u) p.module = u.module;
+  }
+  if (!L.deck) trayBeside(out, stl, L.why);
+  if (detail) Object.assign(detail, { layout: L, frame, kind: "composed" });
+  return out;
+}
+
 // plan (as published on ME193/q/will/plan) -> pieces; [] if nothing to show. Never throws.
+// A composed plan (plan v2 with modules, route "compose") is laid out from its modules; every
+// other plan (v1, the template plans and their v2 upgrade) keeps the template layouts below.
 // detail (optional object) receives { layout, frame, kind }: layout.js's result and the
 // plate-frame -> world matrix (tests check the layout rules in the plate frame).
 export function assemble(plan, detail = null) {
@@ -429,6 +511,10 @@ export function assemble(plan, detail = null) {
     const stl = {};
     for (const s of list) {
       try { clampParams(s.name, s.params); stl[s.name] = s; } catch { /* unknown part: skip */ }
+    }
+    if (plan?.route === "compose" && Array.isArray(plan.modules) && plan.modules.length) {
+      const got = composed(plan, stl, detail);
+      if (got) return got;
     }
     if (!Object.keys(stl).length) {
       // nothing to print (the planner's "what can you build" answer): just jim, on the table

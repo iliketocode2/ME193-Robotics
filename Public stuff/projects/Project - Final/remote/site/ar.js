@@ -12,12 +12,12 @@
 // parts are the STLs made by stl.js from the plan's params; jim (the UNO Q), the motor
 // driver and the power bank are procedural models (models/index.js). The board's LED
 // matrix shows jim's own matrix when the page knows it (ARView.setJimMatrix).
-import { assemble, extent, chain, T as Tm, Rz } from "./assembly.js?v=6";
+import { assemble, extent, chain, T as Tm, Rz } from "./assembly.js?v=9";
 import * as P from "./arpose.js?v=2";
-import { describe } from "./stl.js?v=5";
+import { describe } from "./stl.js?v=7";
 import { FullView } from "./fullscreen.js?v=1";
 import { buildModel } from "./models/index.js?v=1";
-import { C as PARTS_C } from "./parts.js?v=1";
+import { C as PARTS_C } from "./parts.js?v=3";
 
 const THREE_URL = "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.min.js";
 const ARUCO = ["svd.js", "posit1.js", "cv.js", "aruco.js"];
@@ -75,12 +75,20 @@ export function shellsGeometry(three, shells) {
 // A part with no room on the robot (assembly.js fit: false) stands on the table beside it.
 export const NO_ROOM = "no room on the robot";
 export const misfit = (it) => !!it && it.fit === false;
+// Composed plans (plan v2): a printed part stl.js can't make yet (assembly.js planned: true)
+// is a see-through placeholder labeled "planned"; a part that sits beside the robot by
+// design (offRobot: the pump in its cup, a bench supply) says so.
+export const PLANNED = "planned";
+export const planned = (it) => !!it && it.planned === true;
 export function itemLabel(it) {
-  const l = String(it.label || "");
-  return misfit(it) && !l.includes(NO_ROOM) ? `${l} (${NO_ROOM})` : l;
+  let l = String(it.label || "");
+  if (misfit(it) && !l.includes(NO_ROOM)) l = `${l} (${NO_ROOM})`;
+  if (planned(it) && !/\bplanned\b/.test(l)) l = `${l.replace(/ \(coming with the 3D engine\)| \(([^()]*), coming with the 3D engine\)/, (m, a) => (a ? ` (${a})` : ""))} (${PLANNED})`;
+  if (it && it.offRobot && !/beside the robot/.test(l)) l = `${l} (beside the robot)`;
+  return l;
 }
 // the pieces that are really mounted on the robot (fit: false ones are not)
-export const mountedItems = (items) => (items || []).filter((it) => it && !misfit(it));
+export const mountedItems = (items) => (items || []).filter((it) => it && !misfit(it) && !it.keepout);
 
 // The AR view's legend: one row per kind of part ("left wheel" and "right wheel" -> "wheel"),
 // printed parts first, parts with no room last, colors as CSS hex.
@@ -89,11 +97,11 @@ export function legendItems(items) {
   for (const it of items || []) {
     if (!it || !it.label) continue;
     const label = itemLabel(it).replace(/^((left|right|front|back|rear)\s+)+/i, "");     // "back right deck post" -> "deck post"
-    const key = `${label}|${it.printed ? 1 : 0}|${misfit(it) ? 1 : 0}`;
+    const key = `${label}|${it.printed ? 1 : 0}|${misfit(it) ? 1 : 0}|${planned(it) ? 1 : 0}`;
     if (!seen.has(key)) seen.set(key, { label, printed: !!it.printed, color: "#" + (Number(it.color) >>> 0).toString(16).padStart(6, "0").slice(-6),
-      ...(misfit(it) ? { misfit: true } : {}) });
+      ...(misfit(it) ? { misfit: true } : {}), ...(planned(it) ? { planned: true } : {}) });
   }
-  const rank = (e) => (e.misfit ? 2 : e.printed ? 0 : 1);
+  const rank = (e) => (e.misfit ? 3 : e.planned ? 1 : e.printed ? 0 : 2);
   return [...seen.values()].sort((a, b) => rank(a) - rank(b));
 }
 
@@ -131,6 +139,8 @@ function mats(obj) {
 //  * look {color, emissive, opacity} (step pictures): recolors parts and boxes; a model
 //    keeps its own colors and takes only the emissive highlight.
 //  * fit: false: see-through, with a dashed red outline of its box.
+//  * planned: true (a printed part that comes with the 3D engine): see-through (ghosted) with
+//    a dashed orange outline, whatever the look says.
 // free every geometry, material and instanced buffer under obj (models included)
 export function disposeTree(obj) {
   obj.traverse?.((o) => {
@@ -142,9 +152,9 @@ export function disposeTree(obj) {
 
 export function itemObject(three, it, { lod = "high", ledFrame = null, look = null, edges = true, segments = 32,
                                         build = buildModel, C = PARTS_C, shells = shellsGeometry, log = () => {} } = {}) {
-  const off = misfit(it);
+  const off = misfit(it), ghost = planned(it), keep = !!(it && it.keepout);
   const color = look ? look.color : it.color;
-  const opacity = off ? 0.45 : look && look.opacity < 1 ? look.opacity : 1;
+  const opacity = keep ? 0.08 : off ? 0.45 : ghost ? 0.35 : look && look.opacity < 1 ? look.opacity : 1;
   const material = (c) => new three.MeshStandardMaterial({ color: c, emissive: (look && look.emissive) || 0, roughness: 0.55,
     metalness: it.printed ? 0.05 : 0.2, transparent: opacity < 1, opacity });
   let obj = null;
@@ -169,12 +179,13 @@ export function itemObject(three, it, { lod = "high", ledFrame = null, look = nu
     else if (it.kind === "box") geo = new three.BoxGeometry(...it.size);
     else { geo = new three.CylinderGeometry(it.size[0] / 2, it.size[0] / 2, it.size[2], segments); geo.rotateX(Math.PI / 2); }   // along z, like assembly.js
     obj = new three.Mesh(geo, material(color));
+    if ((ghost || keep) && obj.material) obj.material.depthWrite = false;
     if (edges && it.printed) obj.add(new three.LineSegments(new three.EdgesGeometry(geo, 35), new three.LineBasicMaterial({ color: 0x7a3a00 })));
   }
-  if (off) {
+  if (off || ghost || keep) {
     try {
       const b = localBoxOf(it), g = new three.BoxGeometry(b[3] - b[0] + 2, b[4] - b[1] + 2, b[5] - b[2] + 2);
-      const line = new three.LineSegments(new three.EdgesGeometry(g), new three.LineDashedMaterial({ color: 0xd23c3c, dashSize: 4, gapSize: 3 }));
+      const line = new three.LineSegments(new three.EdgesGeometry(g), new three.LineDashedMaterial({ color: off ? 0xd23c3c : keep ? 0x5b8fd9 : 0xd9822b, dashSize: 4, gapSize: 3 }));
       g.dispose();
       line.position.set((b[0] + b[3]) / 2, (b[1] + b[4]) / 2, (b[2] + b[5]) / 2);
       line.computeLineDistances();
@@ -186,6 +197,27 @@ export function itemObject(three, it, { lod = "high", ledFrame = null, look = nu
   obj.matrix.fromArray(it.matrix);
   (obj.userData ||= {}).item = it;
   return obj;
+}
+
+// The AR view's pieces: assembly.js's, plus (composed plans) each swing keep-out layout.js
+// reserves for an arm or a pan-tilt head (layoutModules().keepouts: the arm turns +-90 degrees
+// toward the front and reaches out above its shoulder), drawn as a faint dashed box so the
+// student sees where nothing may stand. The arm itself is drawn upright in its home pose,
+// inside that box. Step pictures and thumbnails don't draw the keep-outs.
+export function arItems(plan) {
+  const detail = {};
+  const items = assemble(plan, detail);
+  const L = detail.layout, frame = detail.frame;
+  if (detail.kind !== "composed" || !L || !Array.isArray(L.keepouts) || !frame) return items;
+  for (const k of L.keepouts) {
+    const b = k.box;
+    if (!Array.isArray(b) || b.length !== 6) continue;
+    const size = [b[3] - b[0], b[4] - b[1], b[5] - b[2]];
+    if (!size.every((v) => v > 0)) continue;
+    items.push({ kind: "box", label: `${k.id || "swing"} (keep clear)`, size, keepout: true, module: k.module, printed: false, color: 0x5b8fd9,
+                 matrix: chain(frame, Tm((b[0] + b[3]) / 2, (b[1] + b[4]) / 2, (b[2] + b[5]) / 2)) });
+  }
+  return items;
 }
 
 // Keep the screen on (AR is hands-busy: you hold the phone over the table). The lock is
@@ -256,7 +288,7 @@ export class ARView {
   // Call straight from a tap: iOS only asks for motion access inside the tap.
   open(plan) {
     if (this.open_) this.close();
-    const items = assemble(plan);
+    const items = arItems(plan);
     if (!items.length) { this.log("ar: nothing to show in this plan"); return false; }
     let gyroAsk = null;
     const DOE = window.DeviceOrientationEvent;
@@ -335,9 +367,10 @@ export class ARView {
       sw.style.background = it.color;
       if (!it.printed) sw.classList.add("bought");
       if (it.misfit) { li.classList.add("misfit"); sw.style.opacity = "0.5"; sw.style.outline = "1px dashed #d23c3c"; }
+      if (it.planned) { li.classList.add("planned"); sw.style.opacity = "0.45"; sw.style.outline = "1px dashed #d9822b"; }
       li.appendChild(document.createTextNode(`${it.label}${it.printed ? " (print)" : ""}`));
     }
-    const off = this.items.length - mountedItems(this.items).length;
+    const off = this.items.filter(misfit).length;
     if (off) el("div", "arhint", `${off} part${off > 1 ? "s" : ""} with no room on the robot stand${off > 1 ? "" : "s"} beside it (red dashed outline)`, foot);
     const reset = el("button", "arbtn", "Reset view", bottom);
     reset.type = "button";
@@ -619,14 +652,14 @@ export class ARView {
     if (!mesh) { this.labelEl.hidden = true; return; }
     this.highlight(mesh, true);
     const it = mesh.userData.item;
-    let text = `${itemLabel(it)}: ${it.printed ? "you print this" : "you buy this"}`;
+    let text = it.keepout ? `${itemLabel(it)}: the space the ${it.label.startsWith("pan") ? "head" : "arm"} sweeps; keep it clear` : `${itemLabel(it)}: ${planned(it) ? "a printed part that comes with the 3D engine" : it.printed ? "you print this" : "you buy this"}`;
     if (it.printed) {
       const s = (this.plan.stl || []).find((p) => p && p.name === it.name);
       try { text += ` · ${describe(it.name, s && s.params)}`; } catch { /* label only */ }
     } else {
       text += ` · ${it.size.map((v) => Math.round(v)).join(" x ")} mm`;
     }
-    if (misfit(it) && it.why) text += ` · ${it.why}`;
+    if ((misfit(it) || it.offRobot) && it.why) text += ` · ${it.why}`;
     this.labelEl.textContent = text;
     this.labelEl.hidden = false;
   }

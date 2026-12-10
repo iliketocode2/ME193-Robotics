@@ -5,6 +5,8 @@
 //                                          python tools/sync_components.py
 //   node tools/layout_table.mjs --check    exit 1 if components.json "layouts" differs from
 //                                          what --write would write
+//   node tools/layout_table.mjs --arch     also print the composed archetype rows (G2): which
+//                                          table row each arch:<archetype>:<driver>:<pack> key uses
 //
 // It calls remote/site/layout.js for each (kind, driver, battery, power) the planner
 // (unoq_app/python/build_plans.py) looks up: car_tt_<driver>_<battery>, car_tt_<driver>,
@@ -89,7 +91,14 @@ export function table() {
     const fit = !!min && lay.fits;
     const pitches = r.kind === "car" ? (lay.deck ? lay.deck.pitches : null)
       : r.kind === "servo" ? (lay.servo.on === "posts" ? lay.servo.pitches : null) : null;
-    return { ...r, min, plate, lay, fit, pitches };
+    // the deck the exhaustive search chose (layouts "deck": G2 composed cars start from it)
+    // [pitches, c1, r1, c2, r2, oi, oj, ox] (compact: components.js has a size budget); only on the
+    // car_tt_<driver>_<battery> rows (car_tt and car_tt_<driver> repeat the 4 x AA row)
+    const deck = r.kind === "car" && r.motors === "tt" && fit && lay.deck && lay.mounts && r.key === `car_tt_${r.driver}_${r.battery}`
+      ? [lay.deck.pitches, ...lay.deck.rect, ...lay.deck.offset, lay.mounts.ox] : null;
+    // decision 6: a deck that also leaves room for an upper deck over jim (2-deck composed cars)
+    const deck2 = deck ? L.carDeck2({ plate: [plate.nx, plate.ny], driver: r.driver, battery: r.battery, power: r.power }) : null;
+    return { ...r, min, plate, lay, fit, pitches, deck, deck2 };
   });
 }
 
@@ -112,7 +121,7 @@ function layoutsJson(t, keys) {
   const out = {};
   for (const r of t) {
     const row = { plate: [r.plate.nx, r.plate.ny], kind: r.kind, motors: r.motors, driver: r.driver, battery: r.battery,
-                  power: r.power, deck_pitches: r.pitches, fit: r.fit, why: whyText(r) };
+                  power: r.power, deck_pitches: r.pitches, fit: r.fit, why: whyText(r), ...(r.deck ? { deck: r.deck } : {}), ...(r.deck2 ? { deck2: r.deck2 } : {}) };
     if (!r.fit) row.suggest = suggest(r);
     out[r.key] = Object.fromEntries(Object.entries(row).filter(([k]) => keys.has(k)));
   }
@@ -131,6 +140,19 @@ function writeLayouts(layouts) {
   return next;
 }
 
+// the composed archetypes' keys (plan_v2.layout_fallback: arch:<archetype>:<driver>:<pack>) and the row each uses
+function archRows() {
+  const out = [];
+  for (const [a, spec] of Object.entries(DATA.archetypes || {})) {
+    for (const d of DRIVERS) for (const b of BATTERIES) {
+      const key = `arch:${a}:${d}:${b}`;
+      const hit = L.tableRow(key, DATA.layouts);
+      if (hit && (spec.modules || []).some((m) => (m.type || m) === "drive_diff2")) out.push([key, hit.key]);
+    }
+  }
+  return out;
+}
+
 function main(argv) {
   const t = table();
   const w = Math.max(...t.map((r) => r.key.length));
@@ -140,6 +162,7 @@ function main(argv) {
       + `${r.servo ? label(r.servo) : `${label(r.driver)} / ${label(r.battery)}`} / ${r.power ? "power bank" : "no bank"}`
       + (r.fit ? "" : `  -> ${suggest(r)}`));
   }
+  if (argv.includes("--arch")) for (const [k, row] of archRows()) console.log(`${k} -> ${row}`);
   if (argv.includes("--write") || argv.includes("--check")) {
     const keys = acceptedKeys();
     const missing = ["deck_pitches", "fit", "suggest"].filter((k) => !keys.has(k));

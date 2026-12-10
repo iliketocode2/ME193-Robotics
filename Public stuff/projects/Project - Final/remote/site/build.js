@@ -12,9 +12,9 @@
 //    same goal replaces the old one and marks what changed ("New", "Resized").
 //  * have/need ticks, kept per plan in localStorage.
 // Pure module, no DOM: tests/test_phone_page.mjs runs it in node.
-import { assemble, planParts } from "./assembly.js?v=6";
-import { describe } from "./stl.js?v=5";
-import { componentFor, unverifiedFor, DATA_ROOT } from "./parts.js?v=1";
+import { assemble, planParts } from "./assembly.js?v=9";
+import { describe } from "./stl.js?v=7";
+import { componentFor, unverifiedFor, DATA_ROOT } from "./parts.js?v=3";
 
 // ── small text helpers ─────────────────────────────────────────────────────
 export const planKey = (plan) => String((plan && plan.goal) || "plan").toLowerCase().replace(/[^a-z0-9]+/g, " ").trim() || "plan";
@@ -89,7 +89,7 @@ export function taughtMatch(name, taught = []) {
 // ── inventory ──────────────────────────────────────────────────────────────
 export const PRINTED_NAMES = { chassis_plate: "Chassis plate", tt_motor_mount: "TT motor mount", sg90_mount: "Servo mount",
                                lego_servo_horn_adapter: "Servo arm (LEGO horn adapter)", unoq_tray: "jim's tray (UNO Q mount)",
-                               deck_post: "Deck post" };
+                               deck_post: "Deck post", upper_plate: "Upper deck plate" };
 export const BOARD_NAME = "Arduino UNO Q (jim)";
 export const BOARD_ROLE = "The brain: runs the language model";
 function boltsFrom(plan, items) {
@@ -155,6 +155,8 @@ function biggerPlate(plan) {
 export function deriveInventory(plan, { taught = [] } = {}) {
   const items = [];
   if (!plan || typeof plan !== "object") return { key: "plan", items, measure: [], unused: [], unknown: [] };
+  if (isComposed(plan)) return moduleInventory(plan, { taught });
+  if (isRefusal(plan)) return { key: planKey(plan), items, measure: [], unused: [], unknown: namesOf(plan, "unknown") };
   const detail = {};
   const pieces = assemble(plan, detail);
   const layoutWhy = (detail.layout && detail.layout.why) || "";
@@ -270,6 +272,8 @@ const HANDLED = /^(print|wire|connect|upload|screw|bolt|pin|put|attach|mount|plu
 
 // -> { items (assembly.js pieces), steps: [{ n, text, kind: "build"|"wire"|"code"|"tip", show: [i], added: [i], alt }] }
 export function deriveSteps(plan) {
+  if (isComposed(plan)) return moduleSteps(plan);
+  if (isRefusal(plan)) return { items: [], steps: [] };
   const items = plan && typeof plan === "object" ? assemble(plan) : [];
   const steps = [];
   const shown = [];
@@ -351,4 +355,353 @@ export function diffInventory(before, after) {
     else if (p.qty !== it.qty) marks[it.id] = "new";
   }
   return marks;
+}
+
+// ── plan v2 (G5): composed designs, refusals, "unclear" ─────────────────────────
+// A composed plan (schema 2, route "compose") lists its modules: the inventory, the steps
+// and the cards below read them instead of guessing from text. Template plans (route
+// "template", and every v1 plan) keep the v1 path above exactly. A refusal has nothing
+// to build: no parts, no steps, only its card. An "unclear" plan is today's help plan
+// plus three example builds.
+export const isComposed = (plan) => !!plan && plan.schema === 2 && plan.route === "compose" && Array.isArray(plan.modules) && plan.modules.length > 0;
+export const isRefusal = (plan) => !!plan && plan.schema === 2 && plan.route === "refuse";
+export const isUnclear = (plan) => !!plan && plan.schema === 2 && plan.route === "unclear";
+// capitalized, except jim's name ("jim's power" stays lowercase, like everywhere on the page)
+const capJ = (s) => (/^jim\b/i.test(String(s || "")) ? String(s).replace(/^Jim/, "jim") : cap(String(s || "")));
+function namesOf(plan, k) {
+  return Array.isArray(plan && plan[k]) ? plan[k].filter((x) => typeof x === "string" && x.trim()).map((x) => x.trim()) : [];
+}
+const CDATA = (id) => (id && Object.hasOwn(DATA_ROOT.components, id) ? DATA_ROOT.components[id] : null);
+const PLANNED_DATA = (name) => (DATA_ROOT.printed_planned && Object.hasOwn(DATA_ROOT.printed_planned, name) ? DATA_ROOT.printed_planned[name] : null);
+export const componentLabel = (id) => (CDATA(id) && CDATA(id).label) || String(id || "part").replace(/_/g, " ");
+export function printedName(name) {
+  if (Object.hasOwn(PRINTED_NAMES, name)) return PRINTED_NAMES[name];
+  const p = PLANNED_DATA(name);
+  return p && p.label ? p.label : cap(String(name).replace(/_/g, " "));
+}
+// assembly order (G5.3: chassis, drive, actuators, sensors, boards, jim, power), the same
+// order plan_v2.py's step texts use
+const PHASE = { chassis_car: 0, chassis_base: 0, drive_diff2: 1, drive_lego: 1, caster: 1, leg_2dof: 1, xy_stepper2: 2, arm_ndof: 2,
+  gripper: 2, pan_tilt: 2, servo_joint: 2, pen_lift: 2, pump: 2, line_array: 3, sense_ultrasonic: 3, sense_color: 3, sense_soil: 3,
+  sense_imu: 3, phone_camera: 3, servo_board: 4, core_unoq: 5, upper_deck: 5, servo_power: 6, power_jim: 7 };
+export function moduleOrder(plan) {
+  const mods = (plan && Array.isArray(plan.modules) ? plan.modules : []).filter((m) => m && typeof m.id === "string");
+  return mods.map((m, i) => [m, i]).sort((a, b) => ((PHASE[a[0].type] ?? 4) - (PHASE[b[0].type] ?? 4)) || a[1] - b[1]).map(([m]) => m);
+}
+// a module's parts: [{component, qty, owned, slot}] (one component, or several slots)
+export function moduleParts(m) {
+  if (Array.isArray(m.components) && m.components.length) {
+    return m.components.filter((c) => c && c.component).map((c) => ({ component: c.component, qty: Number(c.qty) || 1, owned: !!c.owned, slot: c.slot || "" }));
+  }
+  return m.component ? [{ component: m.component, qty: Number(m.qty) || 1, owned: !!m.owned, slot: "" }] : [];
+}
+
+// The assembly pieces of a composed plan, each with the module it belongs to. assembly.js tags
+// the pieces layoutModules places; jim's deck, the plate, the car's drive and caster and the
+// upper deck come from the fixed layout, so they are matched here by what they are.
+export function piecesByModule(plan, pieces) {
+  const first = (types) => { const m = (plan.modules || []).find((x) => types.includes(x.type)); return m ? m.id : null; };
+  const core = first(["core_unoq"]), chassis = first(["chassis_car", "chassis_base"]), drive = first(["drive_diff2", "drive_lego"]);
+  const caster = first(["caster"]), upper = first(["upper_deck"]);
+  return pieces.map((p) => {
+    if (p.module) return p.module;
+    const l = String(p.label || "");
+    if (/^upper deck/.test(l)) return upper || core;
+    if (/^jim\b|^jim's tray|deck post$/.test(l)) return core;
+    if (/^chassis plate$|^base plate/.test(l)) return chassis;
+    if (/^caster$/.test(l)) return caster || drive;
+    if (/motor mount$|TT motor$|wheel$/.test(l)) return drive;
+    return chassis;
+  });
+}
+
+// the upper deck plate's params: from the deck the phone's packer really placed
+// (layoutModules(plan).upper, the one the AR view draws), else the plan's own params.
+// -> { params, changed } (changed: the packer resized or moved the board's first choice)
+export function upperPlateParams(plan, layout) {
+  const s = (Array.isArray(plan && plan.stl) ? plan.stl : []).find((x) => x && x.name === "upper_plate");
+  const own = (s && s.params) || {};
+  const u = layout && layout.upper;
+  if (!u) return { params: own, changed: false };
+  const post = (plan.stl || []).find((x) => x && x.name === "deck_post");
+  const w = u.window || { i: 0, j: 0, nx: 0, ny: 0 };
+  const params = { hole_d: own.hole_d ?? (post && post.params && post.params.hole_d) ?? 4.8, nx: u.nx, ny: u.ny,
+                   win_i: w.i, win_j: w.j, win_nx: w.nx, win_ny: w.ny };
+  const changed = ["nx", "ny", "win_i", "win_j", "win_nx", "win_ny"].some((k) => own[k] !== params[k]);
+  return { params, changed };
+}
+export const DECK_RESIZED = "deck resized to fit your layout";
+
+// -> deriveInventory's shape plus modules: [{ id, type, label, why, owned, need, rows: [item ids],
+//    verify: [{id,label,what}], unplaced: [why], offRobot }]. Rows carry module (the id).
+export function moduleInventory(plan, { taught = [] } = {}) {
+  const detail = {};
+  let pieces = [];
+  try { pieces = assemble(plan, detail); } catch { pieces = []; }
+  const L = detail.layout || null;
+  const owner = piecesByModule(plan, pieces);
+  const measure = measureList(plan);
+  const byId = new Map(measure.map((m) => [m.id, m]));
+  const mods = moduleOrder(plan);
+  const core = mods.find((m) => m.type === "core_unoq");
+  const items = [];
+  const jim = { id: `buy:${slug(BOARD_NAME)}`, kind: "bought", name: BOARD_NAME, note: BOARD_ROLE, qty: 1, size: "", why: "", glyph: "board",
+                params: null, file: null, defaultHave: true, taught: null, componentId: "unoq", brain: true, module: core ? core.id : null };
+  items.push(jim);
+  // printed parts: plan.stl, each with the module whose parts list holds it
+  const seen = new Set();
+  for (const s of Array.isArray(plan.stl) ? plan.stl : []) {
+    if (!s || typeof s.name !== "string" || seen.has(s.name)) continue;
+    seen.add(s.name);
+    const holder = mods.find((m) => (m.parts || []).includes(s.name) || (s.name === "chassis_plate" && /^chassis_/.test(m.type)))
+      || mods.find((m) => (m.parts || []).includes("base_plate") && s.name === "base_plate");
+    let params = s.params || {}, note = "";
+    if (s.name === "upper_plate") {
+      const u = upperPlateParams(plan, L);
+      params = u.params;
+      if (u.changed) note = DECK_RESIZED;
+    }
+    const planned = !!s.planned;
+    let size = "";
+    if (!planned) { try { size = describe(s.name, params); } catch { /* unknown part: name only */ } }
+    const mine = pieces.filter((p) => p.name === s.name);
+    const inParts = mods.reduce((n, m) => n + (m.parts || []).filter((x) => x === s.name).length, 0);
+    const said = Number(((s.why || "").match(/\(print (\d+)\)|print (\d+):/) || []).slice(1).find(Boolean));
+    items.push({ id: `print:${s.name}`, kind: "printed", name: printedName(s.name), note: planned ? "planned: comes with the 3D engine" : note,
+                 qty: mine.length || said || inParts || 1, size, why: s.why || "", glyph: "printed", params, file: typeof s.file === "string" ? s.file : null,
+                 defaultHave: false, taught: null, componentId: null, planned, module: holder ? holder.id : null,
+                 misfit: mine.some((p) => p.fit === false) ? String((mine.find((p) => p.fit === false) || {}).why || "") : null });
+  }
+  // bought parts, per module
+  for (const m of mods) {
+    if (m.type === "core_unoq") continue;
+    for (const part of moduleParts(m)) {
+      const id = `buy:${m.id}:${part.component}`;
+      if (items.some((i) => i.id === id)) continue;
+      const name = componentLabel(part.component);
+      const tm = taughtMatch(name, taught);
+      const mine = pieces.filter((p, k) => p.componentId === part.component && owner[k] === m.id);
+      const off = mine.find((p) => p.offRobot);
+      items.push({ id, kind: "bought", name, note: off ? "beside the robot" : "", qty: part.qty, size: "", why: "", glyph: glyphFor(`${name} ${CDATA(part.component)?.kind || ""}`),
+                   params: null, file: null, defaultHave: part.owned || !!tm, taught: tm, componentId: part.component, module: m.id, owned: part.owned,
+                   misfit: mine.some((p) => p.fit === false) ? String((mine.find((p) => p.fit === false) || {}).why || "") : null });
+    }
+  }
+  // a module with nothing to buy or print (the phone as jim's eye) still gets its row
+  for (const m of mods) {
+    if (m.type === "core_unoq" || items.some((i) => i.module === m.id)) continue;
+    items.push({ id: `mod:${m.id}`, kind: "bought", name: capJ(m.label || m.type), note: String(m.why || ""), qty: Number(m.qty) || 1, size: "", why: "",
+                 glyph: glyphFor(m.label || ""), params: null, file: null, defaultHave: m.owned !== false, taught: null, componentId: null, module: m.id,
+                 owned: m.owned !== false });
+  }
+  // have / need lines no module names (jumper wires, ...)
+  const known = new Set(items.map((i) => i.componentId).filter(Boolean));
+  for (const [list, have] of [[plan.have, true], [plan.need, false]]) {
+    for (const t of Array.isArray(list) ? list : []) {
+      if (typeof t !== "string") continue;
+      let cid = null;
+      try { cid = componentFor(t); } catch { /* unknown */ }
+      const it = parseItem(splitReason(t).text);
+      if (cid === "unoq" || /\b(jim|uno q)\b/i.test(t) || (cid && known.has(cid)) || items.some((i) => i.name.toLowerCase() === it.name.toLowerCase())) continue;
+      const low = t.toLowerCase();
+      if (items.some((i) => i.componentId && CDATA(i.componentId) && low.includes(componentLabel(i.componentId).toLowerCase()))) continue;
+      const tm = taughtMatch(it.name, taught);
+      items.push({ id: `buy:${slug(it.name)}`, kind: "bought", name: it.name, note: it.note, qty: it.qty, size: "", why: "", glyph: glyphFor(it.name),
+                   params: null, file: null, defaultHave: have || !!tm, taught: tm, componentId: cid, module: null, owned: have });
+      if (cid) known.add(cid);
+    }
+  }
+  let firstPrinted = true;
+  for (const it of items) {
+    it.fit = it.misfit == null;
+    if (it.fit) delete it.misfit;
+    else it.suggest = "Keep it on the table beside the robot.";
+    const ids = rowComponents(it, it.kind === "printed" && firstPrinted);
+    if (it.kind === "printed") firstPrinted = false;
+    it.verify = [...new Set(ids)].filter((id) => byId.has(id)).map((id) => byId.get(id));
+  }
+  const unplacedOf = (mid) => (L && Array.isArray(L.unplaced) ? L.unplaced : []).filter((u) => u.module === mid).map((u) => String(u.why || "no room on the plate"));
+  const modules = mods.map((m) => {
+    const rows = items.filter((i) => i.module === m.id);
+    const ids = Array.isArray(m.measure) ? m.measure : [];
+    return { id: m.id, type: m.type, label: m.type === "core_unoq" ? "jim's deck" : capJ(m.label || m.type), why: String(m.why || ""), rows: rows.map((r) => r.id),
+             owned: rows.filter((r) => r.kind === "bought").every((r) => r.defaultHave), need: rows.filter((r) => r.kind === "bought" && !r.defaultHave).length,
+             verify: [...new Set(ids)].filter((id) => byId.has(id)).map((id) => byId.get(id)), unplaced: [...new Set(unplacedOf(m.id))],
+             offRobot: m.port === "off_robot", port: m.port || null };
+  });
+  // a row's own chip only for what its module's chip doesn't already list
+  for (const it of items) {
+    const m = modules.find((x) => x.id === it.module);
+    if (m && !it.brain) it.verify = it.verify.filter((v) => !m.verify.some((w) => w.id === v.id));
+  }
+  return { key: planKey(plan), items, measure, unused: namesOf(plan, "unused"), unknown: namesOf(plan, "unknown"), modules, v2: true };
+}
+
+// -> { items, steps }: one group of steps per module in assembly order, each picture showing
+// everything placed so far with that module's pieces highlighted; then the wiring and code.
+export function moduleSteps(plan) {
+  let items = [];
+  try { items = assemble(plan); } catch { items = []; }
+  const owner = piecesByModule(plan, items);
+  const steps = [], shown = [];
+  const push = (s) => { steps.push({ n: steps.length + 1, ...s, alt: `Step ${steps.length + 1}: ${s.text.replace(/\.$/, "")}` }); };
+  const placed = new Set();
+  for (const m of moduleOrder(plan)) {
+    const texts = (Array.isArray(m.step_text) ? m.step_text : []).filter((t) => typeof t === "string" && t.trim());
+    const mine = items.map((_, i) => i).filter((i) => owner[i] === m.id && !placed.has(i));
+    mine.forEach((i) => placed.add(i));
+    shown.push(...mine);
+    for (const t of texts) {
+      push({ kind: "build", text: t.trim(), show: items.length ? [...shown] : null, added: [...mine], module: m.id });
+    }
+  }
+  const rest = items.map((_, i) => i).filter((i) => !placed.has(i));
+  if (rest.length && steps.length) { const last = steps[steps.length - 1]; last.show.push(...rest); last.added.push(...rest); }
+  const all = items.map((_, i) => i);
+  if (Array.isArray(plan.wiring) && plan.wiring.length) {
+    push({ kind: "wire", text: `Check the wiring: ${plan.wiring.length} connections, listed below.`, show: items.length ? all : null, added: [], wiring: plan.wiring });
+  }
+  if (plan.code && plan.code.text) {
+    push({ kind: "code", text: "Optional: a standalone sketch (it replaces jim's own sketch).", show: null, added: [], code: plan.code });
+  }
+  return { items, steps };
+}
+
+// ── cards ──────────────────────────────────────────────────────────────────────
+// numbers in plain words: 0.6649 -> "0.66", 149.47 -> "149", 3.0 -> "3"
+export function fmt(v) {
+  if (typeof v !== "number" || !Number.isFinite(v)) return String(v ?? "");
+  const a = Math.abs(v), d = a >= 100 ? 0 : a >= 10 ? 1 : 2;
+  return String(Number(v.toFixed(d)));
+}
+const UNIT = (u) => (u == null ? "" : String(u).replace(/^mm2$/, "mm²").replace(/^min$/, "min"));
+const humanId = (id) => String(id || "").replace(/^arch:/, "").replace(/[._]+/g, " ").trim();
+
+// The design card: what jim designed and why. full: components_more's data once loaded
+// (loadMore), for capability words and archetype names; without it, the ids in plain words.
+export function designInfo(plan, full = null) {
+  const d = (plan && plan.design) || {};
+  const arch = d.archetype ? (full && full.archetypes && full.archetypes[d.archetype] ? full.archetypes[d.archetype].label : humanId(d.archetype)) : null;
+  const capWord = (id) => (full && full.capabilities && Object.hasOwn(full.capabilities, id) ? full.capabilities[id].label : humanId(id));
+  return {
+    custom: !!d.custom || !arch,
+    badge: d.custom || !arch ? "Custom design" : `${cap(arch)} (a known build)`,
+    explain: d.explain ? cap(String(d.explain).replace(/\.?$/, ".")) : "",
+    caps: (Array.isArray(d.caps) ? d.caps : []).map(capWord),
+    assumptions: (Array.isArray(d.assumptions) ? d.assumptions : []).map(String),
+    realism: d.realism || null,
+    repairs: (Array.isArray(plan && plan.repairs) ? plan.repairs : []).filter((r) => r && r.did)
+      .map((r) => `${cap(String(r.did))}${r.why ? `: ${String(r.why)}` : ""}.`.replace(/\.\.$/, ".")),
+  };
+}
+
+const JIM_RAILS = ["usb_c", "vin"];
+// The power card: jim's rail first, then the others; each with its peak current against its limit.
+export function powerRows(plan) {
+  const p = plan && plan.power;
+  if (!p || !Array.isArray(p.rails)) return { rails: [], runtime: null, notes: [] };
+  const label = (mid) => { const m = (plan.modules || []).find((x) => x.id === mid); return m ? String(m.label || m.type) : mid; };
+  const checks = Array.isArray(plan.checks) ? plan.checks : [];
+  const rails = p.rails.filter((r) => r && r.id).map((r) => {
+    const v = Array.isArray(r.v) ? `${fmt(r.v[0])}-${fmt(r.v[1])} V` : r.v != null ? `${fmt(r.v)} V` : "";
+    const frac = r.i_max ? Math.max(0, Math.min(1, (r.i_peak || 0) / r.i_max)) : 0;
+    const warn = checks.filter((c) => c && c.level && c.level !== "ok" && (String(c.id).endsWith(`_${r.id}`)
+      || (c.numbers && Array.isArray(c.numbers.loads) && c.numbers.loads.some((l) => (r.loads || []).includes(l)) && c.code === "power")))
+      .map((c) => ({ level: c.level, text: plainCheck(c) }));
+    const jim = JIM_RAILS.includes(r.id);
+    const runtime = r.runtime_min != null ? r.runtime_min : jim && p.runtime_min != null ? p.runtime_min : null;
+    return { id: r.id, jim, source: capJ(r.source || r.id), volts: v, peak: r.i_peak || 0, limit: r.i_max || 0, frac,
+             text: `${fmt(r.i_peak || 0)} A peak of ${fmt(r.i_max || 0)} A`, runtime: runtime != null ? `about ${fmt(Math.round(runtime))} min` : "",
+             loads: (r.loads || []).map(label), warnings: warn, level: warn.some((w) => w.level === "fail") ? "fail" : warn.length ? "warn" : frac > 0.9 ? "warn" : "ok" };
+  });
+  rails.sort((a, b) => Number(b.jim) - Number(a.jim));
+  return { rails, runtime: p.runtime_min != null ? `about ${fmt(Math.round(p.runtime_min))} min` : null, notes: (p.notes || []).map(String) };
+}
+
+// one check in plain words: its reason, with the numbers ("3.01 A, limit 2 A")
+export function plainCheck(c) {
+  let why = String(c.why || humanId(c.id)).replace(/\.$/, "");
+  if (/\b(FAIL|WARN) when\b/.test(why)) why = why.split(":")[0];          // the rule's own description: its first clause
+  why = capJ(why);
+  const nums = typeof c.value === "number" && typeof c.limit === "number" ? ` (${fmt(c.value)} ${UNIT(c.unit)}, limit ${fmt(c.limit)} ${UNIT(c.unit)})`.replace(/ +/g, " ").replace(/ \)/g, ")")
+    : typeof c.value === "number" ? ` (${fmt(c.value)} ${UNIT(c.unit)})`.replace(/ \)/, ")") : "";
+  return `${why}${nums}.`;
+}
+// checks and repairs, the ones to look at first: fail, warn, then the passes
+export function checkRows(plan) {
+  const rank = { fail: 0, warn: 1, ok: 2 };
+  const rows = (Array.isArray(plan && plan.checks) ? plan.checks : []).filter((c) => c && c.id).map((c) => {
+    const level = c.level || (c.ok === false ? "fail" : "ok");
+    return { id: c.id, level, word: level === "fail" ? "Fails" : level === "warn" ? "Check" : "Passes", text: plainCheck(c) };
+  });
+  return rows.sort((a, b) => (rank[a.level] ?? 2) - (rank[b.level] ?? 2));
+}
+
+// The pin table: jim's pin -> module and signal, grouped by module; PCA9685 channels and I2C
+// pins say so; a 5 V signal through a divider says that too.
+export function pinRows(plan) {
+  const pins = plan && plan.pins && typeof plan.pins === "object" ? plan.pins : {};
+  const mods = new Map((plan.modules || []).map((m) => [m.id, m]));
+  const wiring = Array.isArray(plan.wiring) ? plan.wiring : [];
+  const rows = Object.entries(pins).flatMap(([pin, owners]) => String(owners).split(",").map((own) => {
+    const [mid, sig] = own.trim().split(".");
+    const m = mods.get(mid);
+    const ch = pin.match(/^pca9685:(\d+)$/);
+    const where = ch ? `PCA9685 channel ${ch[1]}` : /^(SDA|SCL)$/.test(pin) ? `${pin} (I2C)` : pin;
+    const kind = ch ? "channel" : /^(SDA|SCL)$/.test(pin) ? "i2c" : /^A\d$/.test(pin) ? "analog" : "digital";
+    const divider = !ch && wiring.some((w) => w && String(w.to || "") === `UNO Q ${pin}` && /divider/i.test(`${w.note || ""} ${w.to || ""}`));
+    return { pin, where, kind, module: mid, moduleLabel: m ? capJ(m.label || m.type) : mid, signal: sig || "", divider };
+  }));
+  const order = moduleOrder(plan).map((m) => m.id);
+  const pinNum = (p) => { const k = p.match(/^([A-Z]+)(\d+)$/); return k ? [k[1], Number(k[2])] : [p, 0]; };
+  rows.sort((a, b) => (order.indexOf(a.module) - order.indexOf(b.module)) || (a.kind === "channel") - (b.kind === "channel")
+    || String(pinNum(a.pin)[0]).localeCompare(pinNum(b.pin)[0]) || pinNum(a.pin)[1] - pinNum(b.pin)[1]);
+  const groups = [];
+  for (const r of rows) {
+    let g = groups.find((x) => x.module === r.module);
+    if (!g) groups.push(g = { module: r.module, label: r.moduleLabel, rows: [] });
+    g.rows.push(r);
+  }
+  return groups;
+}
+
+// The refusal card. The "build the closest robot" button sends a phrase jim's rules already
+// turn into a build_plan step (planner.py _BUILD: "help me build <goal>"), only when the
+// closest build is a robot of its own ("a pan-tilt turret that looks up at the sky"); "the
+// same robot with ..." needs the student to ask again with a change, so there's no button.
+export const CLOSEST_PREFIX = "help me build ";
+export function closestCommand(closest) {
+  let g = String(closest || "").replace(/\s*\([^)]*\)/g, "").split(/[,;]/)[0].trim().replace(/[.!?]+$/, "");
+  if (!g || /^the\s+same\b/i.test(g) || !/^(a|an)\s/i.test(g)) return null;
+  if (/\b(then|tell\s+me|send|show|type|write|wait)\b/i.test(g) || g.length > 80) return null;
+  return CLOSEST_PREFIX + g;
+}
+export function refusalInfo(plan) {
+  const r = (plan && plan.refusal) || {};
+  const nums = r.numbers && typeof r.numbers === "object" ? Object.entries(r.numbers)
+    .filter(([, v]) => typeof v === "number" || typeof v === "string").map(([k, v]) => `${humanId(k).replace(/\bmm2\b/, "mm²")} ${typeof v === "number" ? fmt(v) : v}`) : [];
+  let command = closestCommand(r.closest), label = "Build the closest robot";
+  // "with only my parts" was the only problem: the same request without it lists the rest under "need"
+  // (decision G-D7, components.json defaults.owned_only_re)
+  const re = DATA_ROOT.defaults && DATA_ROOT.defaults.owned_only_re ? new RegExp(DATA_ROOT.defaults.owned_only_re, "i") : null;
+  if (!command && r.code === "missing_parts" && re && plan && typeof plan.goal === "string" && re.test(plan.goal)) {
+    const g = plan.goal.replace(re, " ").replace(/\s+/g, " ").trim().replace(/[.!?]+$/, "");
+    if (g && !/[,;]/.test(g) && g.length <= 80) { command = CLOSEST_PREFIX + g; label = "Design it with parts to buy"; }
+  }
+  return { reason: cap(String(r.reason || "jim can't build that").replace(/\.?$/, ".")), code: String(r.code || "refused"), rule: r.rule || null,
+           closest: r.closest ? String(r.closest) : "", command, label, numbers: nums,
+           suggest: [...new Set((Array.isArray(r.suggest) ? r.suggest : []).map(String))] };
+}
+// the unclear card's three example builds, each a tap that asks jim for it
+export function unclearExamples(plan) {
+  return (Array.isArray(plan && plan.examples) ? plan.examples : []).filter((x) => typeof x === "string" && x.trim()).slice(0, 3)
+    .map((g) => ({ goal: g, command: CLOSEST_PREFIX + g.trim() }));
+}
+// "Run it": /robot use (this is my robot), /robot run <behavior> per behavior, /stop
+export function runInfo(plan) {
+  const rt = plan && plan.runtime;
+  if (!rt || !rt.bridge) return null;
+  const behaviors = (Array.isArray(rt.behaviors) ? rt.behaviors : []).filter((b) => typeof b === "string" && /^[a-z_]+$/.test(b));
+  return { use: "/robot use", stop: "/stop", say: (rt.say || []).map(String),
+           behaviors: behaviors.map((b) => ({ id: b, label: cap(b.replace(/_/g, " ")), command: `/robot run ${b}` })) };
 }

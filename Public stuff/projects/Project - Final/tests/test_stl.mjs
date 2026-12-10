@@ -297,5 +297,23 @@ ok("all parts render fast (< 1.5 s total, biggest plate included)", () => {
   assert.ok(Date.now() - t0 < 1500, `${Date.now() - t0} ms`);
 });
 
+// upper_plate (decision 6): the window is whole grid cells with no pin holes, clamped inside
+// the plate; one closed shell for every window
+ok("upper_plate: the window removes exactly its cells, stays inside the plate, one closed shell", () => {
+  const full = S.buildPart("upper_plate", { win_nx: 0 }), def = S.buildPart("upper_plate", {});
+  const p = S.clampParams("upper_plate", {});
+  const cell = S.volume(full.shells[0]) / (p.nx * p.ny);
+  const cut = S.volume(full.shells[0]) - S.volume(def.shells[0]);
+  assert.ok(Math.abs(cut - cell * p.win_nx * p.win_ny) < 1e-3, `window took ${cut} mm3, want ${cell * p.win_nx * p.win_ny}`);
+  for (const w of [{ win_i: 13, win_nx: 14 }, { win_j: 9, win_ny: 10 }, { win_i: 0, win_j: 0, win_nx: 3, win_ny: 2 }]) {
+    const { shells, want } = S.buildPart("upper_plate", w);
+    assert.equal(shells.length, 1);
+    assert.ok(S.closed(shells[0]) && S.volume(shells[0]) > 0, JSON.stringify(w));
+    const b = S.bbox(shells);
+    assert.ok(Math.abs(b[0] - want[0]) < 1e-6 && Math.abs(b[1] - want[1]) < 1e-6, `${JSON.stringify(w)}: ${b}`);
+  }
+  assert.match(S.partFilename("upper_plate", {}), /^upper_plate_11x8_win5x3\.stl$/);
+});
+
 console.log(`${passed} passed, ${failed} failed`);
 process.exit(failed ? 1 : 0);

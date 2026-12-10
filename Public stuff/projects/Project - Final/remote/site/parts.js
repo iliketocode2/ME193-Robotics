@@ -1,7 +1,8 @@
 // Helpers over jim's component data (components.js, generated from data/components.json
 // by tools/sync_components.py). Pure ES module, no DOM: tests/test_components.mjs runs it
-// in node. unoq_app/python/components.py is the Python twin of kindOf / unverifiedFor.
-import DATA from "./components.js?v=b60b632e3b";
+// in node. unoq_app/python/components.py is the Python twin of kindOf / unverifiedFor
+// (and of moduleDef / pinCaps / capabilityLabel: module(), pin_table(), capabilities()).
+import DATA from "./components.js?v=cfb19cd18b";
 
 // frozen all the way down: shared data, read-only for every module
 (function deepFreeze(o) {
@@ -121,4 +122,56 @@ export function pinPosition(id, pinName) {
     return alongX ? [start, (y0 + y1) / 2, z1] : [(x0 + x1) / 2, start, z1];
   }
   return null;
+}
+
+// ── schema 2: the module library (writeup/PLAN_general.md stage G0) ──────────
+// components.js holds what the page needs at startup. The module library, the regexes, step text and
+// the citations live in components_more.js, loaded once on demand: `const FULL = await loadMore()` gives
+// the whole data (the same object as data/components.json). The four helpers below need it loaded first.
+let FULL = null, MORE_PROMISE = null, EXTRA_RES = [];
+export function loadMore() {
+  MORE_PROMISE ||= import("./components_more.js?v=cfb19cd18b").then(({ default: more }) => {
+    const full = { ...DATA, ...more.sections, defaults: { ...DATA.defaults, ...more.defaults },
+      components: Object.fromEntries(Object.entries(DATA.components).map(([id, c]) => [id, { ...c, ...(more.components[id] || {}) }])) };
+    (function deepFreeze(o) {
+      if (o && typeof o === "object" && !Object.isFrozen(o)) { Object.freeze(o); for (const v of Object.values(o)) deepFreeze(v); }
+    })(full);
+    EXTRA_RES = (full.kinds_extra || []).map(([kind, , pattern]) => [kind, new RegExp(pattern)]);
+    FULL = full;
+    return full;
+  });
+  return MORE_PROMISE;
+}
+function full() {
+  if (!FULL) throw new Error("components_more.js isn't loaded: await loadMore() first");
+  return FULL;
+}
+
+// a module's definition (slots, ports, mount parts, steps); throws on an unknown id
+export function moduleDef(id) {
+  const mods = full().modules || {};
+  if (!Object.hasOwn(mods, id)) throw new Error(`unknown module ${id}`);
+  return mods[id];
+}
+
+// what a UNO Q header pin can do ("D5" -> ["gpio", "pwm", "can", "soft_servo"]), or [] for an unknown pin.
+// From the datasheet pin maps (components.unoq.pins); A0, A1 and D3 aren't 5 V tolerant.
+export function pinCaps(pin) {
+  const pins = full().components.unoq.pins || {};
+  return Object.hasOwn(pins, pin) ? pins[pin].caps : [];
+}
+
+// a capability id's words for chips ("sense.line" -> "follows a line"); the id itself when unknown
+export function capabilityLabel(id) {
+  const caps = full().capabilities || {};
+  return Object.hasOwn(caps, id) ? caps[id].label : String(id);
+}
+
+// the composer's kind for a part name: kinds_extra (the G0 parts: PCA9685, pump, MOSFET, ...) first, then
+// kinds (components.py match_part). kindOf stays the v1 rule the template plans use.
+export function partKindOf(text) {
+  full();
+  const low = String(text ?? "").toLowerCase();
+  for (const [kind, re] of EXTRA_RES) if (re.test(low)) return kind;
+  return kindOf(text);
 }

@@ -14,7 +14,7 @@
 // overlap are separate closed shells, which slicers merge.
 
 // Physical numbers come from data/components.json (via the generated components.js).
-import COMPONENTS from "./components.js?v=b60b632e3b";
+import COMPONENTS from "./components.js?v=cfb19cd18b";
 
 const SEG = 16;            // segments per hole circle (multiple of 8)
 const EPS = 1e-6;
@@ -450,6 +450,25 @@ function deckPost({ pitches, hole_d }) {
   return { shells: [slab(s, s, H, [[s / 2, s / 2, hole_d, s]])], want: [s, s, H] };
 }
 
+// The upper deck (decision 6, Dec 9): a chassis-grid plate on 4 deck posts over jim, with a
+// window over the UNO Q's LED matrix so it stays visible. The window is whole grid cells
+// (win_i, win_j: its first cell; win_nx x win_ny cells; 0 = no window), clamped inside the
+// plate; every other cell has a Technic pin hole. layout.js picks the cells from the LED
+// matrix (components.json unoq.features.led_matrix) plus printed.upper_plate.fit.window_margin.
+function upperPlate({ nx, ny, hole_d, win_i, win_j, win_nx, win_ny }) {
+  const t = 3.2, P = LEGO_PITCH;
+  const wi = Math.min(win_i, nx - 1), wj = Math.min(win_j, ny - 1);
+  const wn = Math.min(win_nx, nx - wi), wm = Math.min(win_ny, ny - wj);
+  const win = wn > 0 && wm > 0;
+  const holes = [];
+  for (let i = 0; i < nx; i++) for (let j = 0; j < ny; j++) {
+    if (win && i >= wi && i < wi + wn && j >= wj && j < wj + wm) continue;
+    holes.push([P * (i + 0.5), P * (j + 0.5), hole_d, P]);
+  }
+  const cut = win ? [[P * wi, P * wj, P * (wi + wn), P * (wj + wm)]] : [];
+  return { shells: [slab(nx * P, ny * P, t, holes, cut)], want: [nx * P, ny * P, t] };
+}
+
 const BUILDERS = {
   chassis_plate: chassisPlate,
   sg90_mount: servoMount,
@@ -457,6 +476,7 @@ const BUILDERS = {
   lego_servo_horn_adapter: hornAdapter,
   unoq_tray: unoqTray,
   deck_post: deckPost,
+  upper_plate: upperPlate,
 };
 
 export function buildPart(name, params) {
@@ -476,6 +496,7 @@ export function partFilename(name, params) {
     lego_servo_horn_adapter: `horn_arm_${p.arm_pitches}p`,
     unoq_tray: `unoq_tray_${p.fastener}`,
     deck_post: `deck_post_${fmt(LEGO_PITCH * p.pitches)}mm`,
+    upper_plate: `upper_plate_${p.nx}x${p.ny}_win${p.win_nx}x${p.win_ny}`,
   }[name];
   return `${base}${hole}.stl`.replace(/[^\w.-]/g, "_");
 }
@@ -493,6 +514,7 @@ export function describe(name, params) {
     unoq_tray: () => (p.fastener === "nut" ? "for jim (UNO Q), M3 bolts with nuts in pockets underneath, "
       : "for jim (UNO Q), M3 self-tapping screws into 2.6 mm pilots, ") + size,
     deck_post: () => `${fmt(LEGO_PITCH * p.pitches)} mm tall, ${size}`,
+    upper_plate: () => `${p.nx} x ${p.ny} holes over jim, a ${p.win_nx} x ${p.win_ny} hole window over the LED matrix, ${size}`,
   }[name];
   return text() + hole;
 }

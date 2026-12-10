@@ -1,7 +1,7 @@
 """jim: an UNO Q that takes plain-English commands over MQTT.
 
   ws://test.mosquitto.org:8080
-  ME193/q/will/cmd      commands in (plain English, or /status /stop /help /planner)
+  ME193/q/will/cmd      commands in (plain English, or /status /stop /help /planner /robot)
   ME193/q/will/reply    answers when a command doesn't name its own topic
   ME193/q/will/status   slash-command answers (/status also goes to /reply, and
                         to a topic you name: "/status fred")
@@ -246,6 +246,8 @@ parts_store = PartsStore(os.path.join(_DATA, "inventory.json"))
 executor = Executor(display, imu, publish, lambda: status_text(), TOPIC_REPLY, phone, web,
                     hardware=hw, builder=build_plans, plan_topic=TOPIC_PLAN, parts=parts_store)
 executor.reply_fn = reply          # a refusal's fan-out to named topics is said once by /ask
+LAST_PLAN_FILE = os.path.join(_DATA, "last_plan.json")   # the newest design; /robot use activates it
+executor.last_plan_path = LAST_PLAN_FILE
 
 
 def set_doing(text):
@@ -295,7 +297,7 @@ def make_plan(command, cancel):
         pass
     # 2. intents: the everyday spoken commands, whole ("what am I holding?",
     #    "this is a ...", "run the right motor"), instantly instead of ~20 s.
-    plan = planner.intent_plan(command, asked)
+    plan = planner.intent_plan(command, asked, robot=robot_active(), suggested=executor.has_suggestion())
     if plan is not None:
         try:
             steps = planner.validate(plan, FORBIDDEN_TOPICS)
@@ -728,7 +730,8 @@ HELP = (f"Send plain English to {TOPIC_CMD}, e.g. 'Type \"Hi\" on the LED matrix
         f"on MQTT on topic {NAME} message \"I am done\"' or 'what is your yaw? reply on topic {NAME}'. "
         f"Skills: {', '.join(planner.SKILLS)}. Live values: "
         f"{', '.join('{' + p + '}' for p in planner.PLACEHOLDERS)}. "
-        f"Slash commands: /status, /stop, /help, /planner llm|rules, /cache (or /cache clear). "
+        f"Slash commands: /status, /stop, /help, /planner llm|rules, /cache (or /cache clear), "
+        f"/robot (use | off | run <behavior> [seconds] | rtt | raw A0-A5). "
         f"Replies go to {TOPIC_REPLY}, and also to a topic you name; slash commands answer on {TOPIC_STATUS} "
         f"(/status also on {TOPIC_REPLY}; '/status fred' sends it to fred too).")
 
@@ -778,6 +781,8 @@ def handle_slash(text):
     elif word == "/planner" and arg.strip().lower() in ("llm", "rules"):
         mode = arg.strip().lower()
         out = f"Planner is now {mode}."
+    elif word == "/robot":
+        out = robot_command(arg)
     elif word == "/cache":
         if arg.strip().lower() == "clear":
             out = f"Forgot {plan_cache.clear()} remembered plan(s)."
@@ -792,6 +797,68 @@ def handle_slash(text):
         # return value, and mustn't be read aloud in a running command's answer.
         publish(t, out, capture_it=False)
     return out
+
+
+def robot_active():
+    """A composed robot is active (/robot use): only then do robot phrases skip the LLM."""
+    rt = getattr(hw, "runtime", None) if hw is not None else None
+    return bool(rt is not None and rt.loaded)
+
+
+def robot_command(arg):
+    """/robot: the composed robot (plan G3). Answered on the MQTT thread, so nothing here blocks
+    for long; a behavior run is queued like a spoken command ("robot follow_line for 10 seconds").
+      /robot               what's active and what to say
+      /robot use           activate the last design (data/last_plan.json): "I wired it like that"
+      /robot off           stop it and forget it
+      /robot run X [s]     run behavior X (follow_line, avoid, sweep, track, look, pose, pick_place,
+                           water_check, soil) for s seconds
+      /robot rtt           Bridge round trip, median and 95th percentile (board session, G-D12)
+      /robot raw A2        one raw analog reading (calibration)
+      /robot debug on|off  board session only: allow /robot call for 10 minutes
+      /robot call F a b    one raw robot-function call that skips the Python checks ("beat 12" feeds
+                           the dead-man for 12 s)
+    Everything that talks to the sketch is queued for the worker, so /stop never waits behind it."""
+    words = arg.strip().split()
+    sub = words[0].lower() if words else ""
+    if hw is None:
+        return "My motor controller isn't available, so I can't run a robot."
+    try:
+        if sub in ("", "status"):
+            return hw.robot_status()
+        if sub == "use":
+            try:
+                with open(LAST_PLAN_FILE, encoding="utf-8") as f:
+                    plan = json.load(f)
+            except (OSError, ValueError):
+                return ("I haven't designed a robot yet. Ask me something like: how do I build a robot "
+                        "that follows a line. Then build it and send /robot use.")
+            return hw.use_robot(plan)
+        if sub == "off":
+            return hw.robot_off()
+        if sub == "run" and len(words) >= 2:
+            if not robot_active():
+                return hw.robot_status()
+            secs = f" for {words[2]} seconds" if len(words) >= 3 and re.fullmatch(r"\d+(?:\.\d+)?", words[2]) else ""
+            text = f"robot {words[1].lower()}{secs}"
+        elif sub == "rtt":
+            text = "robot rtt"
+        elif sub == "raw" and len(words) == 2:
+            text = f"robot raw {words[1].lower()}"
+        elif sub == "debug" and len(words) == 2 and words[1].lower() in ("on", "off"):
+            return hw.robot_debug(words[1].lower() == "on")
+        elif sub == "call" and len(words) >= 2:
+            if not hw.debug_active():
+                return "Debug calls are off. Send /robot debug on first (board testing only)."
+            text = "robot call " + " ".join(w.lower() for w in words[1:])
+        else:
+            text = None
+        if text:
+            queued = enqueue(text)
+            return queued if isinstance(queued, str) else f"Queued: {text}."
+    except Exception as e:           # HardwareError and anything the Bridge raises: say it
+        return str(e) or e.__class__.__name__
+    return "Try /robot, /robot use, /robot off, /robot run follow_line 10, or /robot rtt."
 
 
 def on_connect(client, userdata, flags, reason_code, properties):
