@@ -224,7 +224,7 @@ function s2(lt) {
   tag('illustrative split — the real tokenizer may cut differently', 140, 450, aB);
   T('·  = a space before the word', 1110, 484, { size: 28, color: C.mute, alpha: aB });
   const stats = [['151,936', 'different tokens the model knows (its vocabulary)', C.blue],
-                 ['≈ 1,327', "tokens in Jim's instructions and examples", C.blue],
+                 ['≈ 1,315', "tokens in Jim's instructions and examples", C.blue],
                  ['+17 to 40', 'new tokens added by each command', C.orange]];
   stats.forEach(([big, lab, col], i) => {
     const a = po(lt, 7.5 + i * 1.6, 8.2 + i * 1.6), x = 120 + i * 590;
@@ -234,7 +234,7 @@ function s2(lt) {
     TW(lab, x + 40, 730, 420, { size: 30, weight: 500, color: C.sub, lh: 40 });
     ctx.restore();
   });
-  caption('Each token has an ID number. Rare words like "MQTT" break into smaller pieces.', win(lt, 4.2, 19));
+  caption('Each token has an ID number. Rare words like "MQTT" may break into pieces.', win(lt, 4.2, 19));
 }
 
 // S3 embeddings ------------------------------------------------------
@@ -466,7 +466,7 @@ function s6(lt) {
     ctx.restore();
   }
   // ticker (phase B)
-  const aB = win(lt, 9.6, 19);
+  const aB = win(lt, 9.6, 21);
   if (aB > 0) {
     ctx.save(); ctx.globalAlpha *= aB;
     T("The whole plan at Jim's real speed: 1.9 tokens/s", 160, 420, { size: 32, weight: 700 });
@@ -496,7 +496,7 @@ function s6(lt) {
   });
   ctx.restore();
   caption('The model scores every possible next token and picks one.', win(lt, 1.5, 9.6));
-  caption('Then it adds that token and runs again, one token at a time.', win(lt, 10.0, 19));
+  caption('Then it adds that token and runs again, one token at a time.', win(lt, 10.0, 21));
 }
 
 // S7 KV cache --------------------------------------------------------
@@ -650,10 +650,11 @@ function s9(lt) {
     T('Candidates after "27"', 160, 510, { size: 30, weight: 700, alpha: po(lt, 11.0, 11.5) });
     candRows([['0', 0.86, 0], ['}', 0.08, 1], ['5', 0.03, 0]], 160, 540, lt, 13.6, 15.0);
     T('270 > 180: the grammar forbids the “0”', 160, 790, { size: 30, weight: 700, color: C.red, alpha: po(lt, 14.0, 14.6) });
+    T("the plan's 27 is real; the candidate bars are illustrative", 160, 840, { size: 28, color: C.mute, alpha: po(lt, 11.0, 11.5) });
     const aR = po(lt, 16.0, 16.8);
     card(1180, 480, 620, 370, { alpha: aR });
     T('270 → 27', 1490, 630, { size: 110, weight: 850, color: C.red, align: 'center', alpha: aR });
-    TW("The model meant 270. The grammar wouldn't let it say so.", 1220, 720, 540, { size: 30, weight: 600, color: C.sub, lh: 42, alpha: aR });
+    TW("You said 270. The grammar can't write it, so the plan said 27.", 1220, 720, 540, { size: 30, weight: 600, color: C.sub, lh: 42, alpha: aR });
     ctx.restore();
   }
   // phase C
@@ -670,13 +671,13 @@ function s9(lt) {
     });
     const aJ = po(lt, 23.0, 23.8);
     card(320, 630, 1280, 150, { fill: C.greenL, stroke: null, alpha: aJ, r: 30 });
-    T('Jim replies:', 370, 690, { size: 28, weight: 700, color: C.green, alpha: aJ });
+    T('If the model writes 27 now, Jim replies:', 370, 690, { size: 28, weight: 700, color: C.green, alpha: aJ });
     T('“servo angles are 0 to 180 degrees, not 270.”', 370, 745, { size: 40, weight: 700, alpha: aJ });
     ctx.restore();
   }
   caption('Before each pick, tokens that would break the JSON shape are masked out.', win(lt, 1.2, 8.6));
-  caption('The grammar capped the angle at 180, so after "27" the "0" was forbidden.', win(lt, 11.0, 19.0));
-  caption('The fix: the grammar keeps the shape; Jim checks the values afterward.', win(lt, 20.0, 27));
+  caption('The grammar caps the angle at 180, so after "27" the "0" was forbidden.', win(lt, 11.0, 19.0));
+  caption('The fix: the grammar still sets the shape, and Jim checks the values afterward.', win(lt, 20.0, 27));
 }
 
 // S10 wrap-up --------------------------------------------------------
@@ -685,11 +686,13 @@ function s10(lt) {
   const ideas = ['Tokens', 'Embeddings', 'Attention', '28 layers', 'Next token', 'KV cache', '4-bit', 'Grammar'];
   let x = 120;
   ideas.forEach((s, i) => { const w = chip((i + 1) + '  ' + s, x, 240, { size: 28, fill: i % 2 ? C.orangeL : C.blueL, alpha: po(lt, 0.4 + i * 0.12, 0.9 + i * 0.12), h: 52, pad: 16 }); x += w + 12; });
+  const aA = win(lt, 0, 10.6);
   const cards = [['Fits on a 4 GB board', C.blueD, ['Qwen3-1.7B in 4-bit Q4_K_M', '1,056 MB file', '~1.5 GB peak RAM']],
                  ['Accuracy over speed', C.orangeD, ['Q4_K_M: 60/62 correct', 'Q4_0: 54/62, ~5 s faster', 'prompt cached: reads only new tokens']],
                  ['Honest refusals', C.green, ['grammar for shape', 'checks for values', '"not 270" beats a silent 27']]];
   cards.forEach(([t, col, items], i) => {
-    const a = po(lt, 1.6 + i * 0.9, 2.4 + i * 0.9), cx = 120 + i * 580;
+    const a = po(lt, 1.6 + i * 0.9, 2.4 + i * 0.9) * aA, cx = 120 + i * 580;
+    if (a <= 0) return;
     ctx.save(); ctx.globalAlpha *= a; ctx.translate(0, (1 - a) * 24);
     card(cx, 340, 520, 440, {});
     ctx.fillStyle = col; ctx.beginPath(); ctx.roundRect(cx + 40, 380, 60, 8, 4); ctx.fill();
@@ -697,15 +700,35 @@ function s10(lt) {
     items.forEach((s, j) => TW(s, cx + 40, 530 + j * 76, 450, { size: 32, color: C.sub }));
     ctx.restore();
   });
-  T('One token at a time, on four small cores: slow, but careful.', W / 2, 870, { size: 38, weight: 700, align: 'center', alpha: po(lt, 5.5, 6.3) });
+  // design beat: the model plans commands; robot designs come from checked, rule-based code
+  const aD = po(lt, 11.0, 11.8);
+  if (aD > 0) {
+    ctx.save(); ctx.globalAlpha *= aD; ctx.translate(0, (1 - aD) * 24);
+    card(120, 340, 760, 440, { fill: blueGrad(120, 340, 760, 440), stroke: null });
+    T('The language model', 170, 430, { size: 40, weight: 800, color: '#fff' });
+    TW('plans commands: show text, read the IMU, send a message, run a motor for a few seconds', 170, 500, 660, { size: 32, color: 'rgba(255,255,255,0.92)', lh: 44 });
+    card(1040, 340, 760, 440, {});
+    T('Robot designs', 1090, 430, { size: 40, weight: 800, color: C.orangeD });
+    ['rule-based code picks the parts', 'checks power, pins, torque, tipping', 'fixes the design, or refuses', 'and suggests the closest robot'].forEach((s, i) => {
+      const ai = po(lt, 12.4 + i * 0.5, 13.0 + i * 0.5);
+      ctx.save(); ctx.globalAlpha *= ai; check(1106, 494 + i * 66, 12, C.green); ctx.restore();
+      T(s, 1140, 506 + i * 66, { size: 32, color: C.sub, alpha: ai });
+    });
+    ctx.restore();
+    arrow(900, 560, 1020, 560, { k: p(lt, 12.0, 12.6), color: C.mute });
+  }
+  T('One token at a time, on four small cores: slow, but careful.', W / 2, 870, { size: 38, weight: 700, align: 'center', alpha: po(lt, 5.5, 6.3) * win(lt, 0, 10.6) });
+  caption("Designs come from rule-based code, and the checks decide what's buildable.", win(lt, 13.0, 21));
 }
 
 // ---------- timeline ----------
 const SCENES = [
-  [0, 6, s0, 'Title'], [6, 15, s1, 'The job'], [21, 19, s2, 'Tokens'], [40, 15, s3, 'Embeddings'],
-  [55, 25, s4, 'Attention'], [80, 17, s5, 'Layers'], [97, 19, s6, 'Next token'], [116, 23, s7, 'KV cache'],
-  [139, 21, s8, 'Quantization'], [160, 27, s9, 'Grammar'], [187, 13, s10, 'Wrap-up']];
-const DURATION = 200;
+  [0, 6, s0, 'Title', 6], [6, 18, s1, 'The job', 15], [24, 19, s2, 'Tokens', 19], [43, 15, s3, 'Embeddings', 15],
+  [58, 31, s4, 'Attention', 25], [89, 18, s5, 'Layers', 17], [107, 21, s6, 'Next token', null], [128, 26, s7, 'KV cache', 23],
+  [154, 30, s8, 'Quantization', 21], [184, 33, s9, 'Grammar', 27], [217, 21, s10, 'Wrap-up', null]];
+// Scenes with an original duration play their animation slowed to fit the voice-over (lt scaled);
+// "Next token" is not scaled because its ticker runs at Jim's real 1.9 tokens/s.
+const DURATION = 238;
 function chrome(t) {
   if (t < 5.6) return;
   const a = clamp((t - 5.6) / 0.6);
@@ -722,10 +745,10 @@ function chrome(t) {
 function render(t) {
   ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.globalAlpha = 1;
   background(t);
-  for (const [s, d, f] of SCENES) {
+  for (const [s, d, f, , od] of SCENES) {
     if (t >= s && t < s + d) {
       const lt = t - s, fin = s === 0 ? 1 : clamp(lt / 0.45), fout = s + d >= DURATION ? clamp((d - lt) / 1.2) : clamp((d - lt) / 0.45);
-      ctx.save(); ctx.globalAlpha = Math.min(fin, fout); f(lt, d); ctx.restore();
+      ctx.save(); ctx.globalAlpha = Math.min(fin, fout); f(od ? lt * od / d : lt, d); ctx.restore();
     }
   }
   chrome(t);

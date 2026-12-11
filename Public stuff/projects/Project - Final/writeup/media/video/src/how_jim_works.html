@@ -17,7 +17,7 @@
 <canvas id="c" width="1920" height="1080"></canvas>
 <script>
 "use strict";
-const W = 1920, H = 1080, DURATION = 67.5;
+const W = 1920, H = 1080, DURATION = 78;
 const cv = document.getElementById('c');
 const ctx = cv.getContext('2d');
 
@@ -33,10 +33,17 @@ const MONO = '"Cascadia Mono", "Consolas", ui-monospace, monospace';
 
 // ---------- optional real screenshots (filled in if files exist) ----------
 const SHOTS = window.SHOTS || {     // real phone screenshots (relative to this file)
-  build: '../../screenshots/03_build_parts_inventory.png',
+  build: '../../screenshots/16_build_car_maker_drive.png',
+  steps: '../../screenshots/17_build_car_steps.png',
   ar: '../../screenshots/08_ar_view_fullscreen.png',
+  turret: '../../screenshots/g5_turret.png',
+  refuse: '../../screenshots/g5_refuse.png',
+  unoq: '../../screenshots/unoq_model_34.png',
+  carAR: '../../screenshots/stage1_car_ar.png',
 };
 const IMG = {};
+// source crops: drop the row of page text peeking out under the build screenshot's tab bar
+const SHOT_CROP = { build: [0, 0, 780, 1670] };
 
 // ---------- math helpers ----------
 const clamp = (x, a = 0, b = 1) => Math.max(a, Math.min(b, x));
@@ -270,18 +277,18 @@ const CAPS = [
   [29.4, 31.7, 'Then “I am done” goes to fred'],
   [32.4, 36.0, 'No rule matches? The on-board LLM plans'],
   [36.0, 39.6, 'A grammar keeps the plan valid JSON'],
-  [39.6, 42.7, 'Real run: 19 tokens in 16.9 s'],
+  [39.6, 42.7, 'Real run: 16.9 s, start to plan'],
   [43.4, 47.7, 'Checks run after the model'],
   [48.3, 51.7, 'Checked, then the smile appears'],
   [52.3, 56.2, 'Can’t do it? Jim says so'],
-  [56.9, 60.5, 'The phone app plans your build'],
+  [56.9, 60.5, 'Jim’s plan, on your phone'],
   [60.5, 63.8, 'The phone camera names your parts'],
 ];
-function caption(t) {
-  for (const [a, b, s] of CAPS) {
+function caption(t, list = CAPS) {
+  for (const [a, b, s] of list) {
     if (t < a - .01 || t > b) continue;
-    const contiguousIn = CAPS.some(c => Math.abs(c[1] - a) < .01);
-    const contiguousOut = CAPS.some(c => Math.abs(c[0] - b) < .01);
+    const contiguousIn = list.some(c => Math.abs(c[1] - a) < .01);
+    const contiguousOut = list.some(c => Math.abs(c[0] - b) < .01);
     const fin = contiguousIn ? prog(t, a, a + .3) : eOut(prog(t, a, a + .4));
     const fout = contiguousOut ? 1 - prog(t, b - .3, b) : 1 - eIO(prog(t, b - .35, b));
     const k = Math.min(fin, fout);
@@ -460,7 +467,7 @@ function sceneFast(t) {
   txt('tried first, before the model', bx + 250, by + 54, { size: 24, weight: 500, color: C.ink2 });
   const hit = env(t, a + 1.7, b, .3, .3);
   lane(bx + 30, by + 100, bw - 60, 'Strict rules', 'exact commands', '~1 ms', 0, hit);
-  lane(bx + 30, by + 216, bw - 60, 'Intents', 'common phrasings', '0.2–0.6 s', 0, 0);
+  lane(bx + 30, by + 216, bw - 60, 'Intents', 'common phrasings', 'instant', 0, 0);
   lane(bx + 30, by + 332, bw - 60, 'Plan cache', 'plans Jim already made', null, 0, 0);
   const ok = eBack(prog(t, a + 2.0, a + 2.5));
   if (ok > 0) check(bx + bw + 40, by + 148, 22, C.green, clamp(ok));
@@ -551,7 +558,7 @@ function sceneLlm(t) {
   ctx.fillStyle = C.orange; ctx.globalAlpha *= newA; ctx.fillRect(bx + fC, by, bw - fC, 34);
   ctx.restore();
   ctx.save(); ctx.globalAlpha *= prog(t, a + 2.6, a + 3.4);
-  txt('1315 cached', bx, by + 70, { size: 30, weight: 700 });
+  txt('1,315 cached', bx, by + 70, { size: 30, weight: 700 });
   txt('+ 17 new tokens to read', bx + bw, by + 70, { size: 26, weight: 600, color: C.orange2, align: 'right' });
   ctx.restore();
   // stats from the board's log for this command
@@ -765,9 +772,10 @@ function phoneFrame(x, y, w, h, drawScreen, shotKey) {
   ctx.save(); rr(sx, sy, sw, sh, 44); ctx.clip();
   const img = shotKey && IMG[shotKey];
   if (img) {
-    const r = Math.max(sw / img.width, sh / img.height);
-    const iw = img.width * r, ih = img.height * r;
-    ctx.drawImage(img, sx + (sw - iw) / 2, sy, iw, ih);
+    const [qx, qy, qw, qh] = SHOT_CROP[shotKey] ?? [0, 0, img.width, img.height];
+    const r = Math.max(sw / qw, sh / qh);
+    const iw = qw * r, ih = qh * r;
+    ctx.drawImage(img, qx, qy, qw, qh, sx + (sw - iw) / 2, sy, iw, ih);
   } else {
     ctx.fillStyle = '#f6f7fb'; ctx.fillRect(sx, sy, sw, sh);
     drawScreen(sx, sy, sw, sh);
@@ -917,7 +925,7 @@ function scenePhone(t) {
   const pw = 360, ph = 760, py = 150;
   const phones = [
     [120, a, screenBuild(t, a + .3), 'build', 'Build tab: parts to print and get'],
-    [540, a + 1.4, screenAR(t, a + 1.6), 'ar', 'AR on a printed ArUco marker'],
+    [540, a + 1.4, screenAR(t, a + 1.6), 'steps', 'Steps, each with a picture'],
     [960, a + 3.4, screenCamera(t, a + 3.8), null, 'Camera tab (illustration)'],
   ];
   phones.forEach(([x, st, scr, key, label]) => {
@@ -968,19 +976,155 @@ function sceneEnd(t) {
     ctx.restore();
   });
   const e2 = eOut(prog(t, a + 1.3, a + 2));
-  txt('Plans made on the board, checked before they run.', W / 2, 680, { size: 40, weight: 500, color: C.ink2, align: 'center', alpha: e2 });
-  txt('Tufts ME193 · Final project · Arduino UNO Q', W / 2, 800, { size: 26, weight: 600, color: C.ink3, align: 'center', alpha: e2 });
+  txt('Plans made on the board, checked before they run.', W / 2, 650, { size: 40, weight: 500, color: C.ink2, align: 'center', alpha: e2 });
+  txt('Robots designed around Jim, checked before you build.', W / 2, 712, { size: 40, weight: 500, color: C.ink2, align: 'center', alpha: e2 });
+  txt('Tufts ME193 · Final project · Arduino UNO Q', W / 2, 820, { size: 26, weight: 600, color: C.ink3, align: 'center', alpha: e2 });
   ctx.restore();
+}
+
+// =====================================================================
+// NEW SCENES (Dec 10): design any robot, built around jim. These run on the
+// new timeline directly; the older scenes above run on their original
+// timeline through the OLD_MAP time remap in render().
+// =====================================================================
+const NS = { design: [51, 60], uno: [60, 68] };
+const CAPS_NEW = [
+  [51.4, 55.6, 'Ask for a robot: Jim designs it around itself'],
+  [55.6, 59.6, 'Can’t be built? Jim says why and offers the closest'],
+  [60.4, 67.6, 'Every design is built around Jim, the UNO Q'],
+];
+function shot(key, x, y, w, h, o = {}) {
+  const img = IMG[key];
+  ctx.save(); rr(x, y, w, h, o.r ?? 24); ctx.fillStyle = o.bg ?? '#1c2230'; ctx.fill(); ctx.clip();
+  if (img) {
+    const [qx, qy, qw, qh] = o.src ?? [0, 0, img.width, img.height];
+    const r = o.contain ? Math.min(w / qw, h / qh) : Math.max(w / qw, h / qh);
+    const iw = qw * r, ih = qh * r;
+    ctx.drawImage(img, qx, qy, qw, qh, x + (w - iw) / 2, o.top ? y : y + (h - ih) / 2, iw, ih);
+  }
+  ctx.restore();
+  ctx.save(); rr(x + .5, y + .5, w - 1, h - 1, o.r ?? 24); ctx.strokeStyle = 'rgba(255,255,255,.18)'; ctx.lineWidth = 2; ctx.stroke(); ctx.restore();
+}
+function phoneShot(x, y, w, h, key) {
+  ctx.save(); ctx.shadowColor = 'rgba(0,0,0,.6)'; ctx.shadowBlur = 60; ctx.shadowOffsetY = 24;
+  rr(x, y, w, h, 50); ctx.fillStyle = '#1c2230'; ctx.fill(); ctx.restore();
+  rr(x + 1, y + 1, w - 2, h - 2, 49); ctx.strokeStyle = 'rgba(255,255,255,.25)'; ctx.lineWidth = 2; ctx.stroke();
+  shot(key, x + 12, y + 12, w - 24, h - 24, { r: 40, top: true, bg: '#f2f2f7' });
+}
+function sceneDesign(t) {
+  const [a, b] = NS.design; const k = env(t, a, b, .6, .5);
+  if (k <= 0) return; ctx.save(); ctx.globalAlpha = k;
+  const eh = eOut(prog(t, a, a + .7));
+  ctx.save(); ctx.globalAlpha *= eh;
+  txt('Design any robot it can build', 120, 140, { size: 56, weight: 800 });
+  txt('Planned by code and checked, with Jim as the brain', 120, 198, { size: 28, weight: 500, color: C.ink2 });
+  ctx.restore();
+  const steps = [
+    ['Read the request', 'what should the robot do?'],
+    ['Pick modules', 'motors, servos, sensors, a pump…'],
+    ['Add Jim and its power', 'the UNO Q is always the brain'],
+    ['Check it', 'power, torque, tipping, pins'],
+    ['Fix it, or refuse', 'and offer the closest robot it can build'],
+  ];
+  steps.forEach(([h1, h2], i) => {
+    const st = a + .7 + i * .6;
+    const e = eOut(prog(t, st, st + .5));
+    const x = 120 + 30 * (1 - e), y = 262 + i * 92;
+    ctx.save(); ctx.globalAlpha *= e;
+    rr(x, y, 780, 80, 20); ctx.fillStyle = 'rgba(22,30,52,.9)'; ctx.fill();
+    ctx.strokeStyle = i === 4 ? 'rgba(255,90,95,.45)' : 'rgba(255,122,26,.35)'; ctx.lineWidth = 1.5; ctx.stroke();
+    ctx.beginPath(); ctx.arc(x + 42, y + 40, 20, 0, 7); ctx.fillStyle = i === 4 ? 'rgba(255,90,95,.2)' : 'rgba(255,122,26,.18)'; ctx.fill();
+    txt(String(i + 1), x + 42, y + 41, { size: 22, weight: 800, align: 'center', color: i === 4 ? '#ffb3b5' : C.orange2 });
+    txt(h1, x + 84, y + 28, { size: 28, weight: 700 });
+    txt(h2, x + 84, y + 59, { size: 21, weight: 500, color: C.ink2 });
+    ctx.restore();
+    const ok = eBack(prog(t, st + .4, st + .8));
+    if (ok > 0 && i < 4) check(x + 740, y + 40, 16, C.green, clamp(ok));
+  });
+  // first robot types
+  const types = ['Car', 'Line follower', 'Obstacle avoider', 'Pan-tilt turret', 'Arm + gripper', 'Plant waterer'];
+  const ec = eOut(prog(t, a + 4.0, a + 4.7));
+  ctx.save(); ctx.globalAlpha *= ec;
+  txt('First robot types', 120, 750, { size: 22, weight: 700, color: C.ink3 });
+  let cx = 120, cy = 800;
+  types.forEach(s => {
+    const w = measure(s, 22, 600) + 40;
+    if (cx + w > 900) { cx = 120; cy += 52; }
+    pill(s, cx, cy, { size: 22, color: C.ink, fill: 'rgba(255,255,255,.07)' });
+    cx += w + 12;
+  });
+  txt('Running a design on Jim is written, but not yet tested on the board.', 120, 906, { size: 24, weight: 500, color: C.ink2 });
+  ctx.restore();
+  // phones: a known build, then a refusal
+  const pw = 340, ph = 740, py = 170;
+  [[1010, a + 2.2, 'turret', 'A turret that looks around'], [1440, a + 4.6, 'refuse', 'A drone that flies']].forEach(([x, st, key, lab]) => {
+    const e = eOut(prog(t, st, st + .9));
+    ctx.save(); ctx.globalAlpha *= e;
+    phoneShot(x, py + 40 * (1 - e), pw, ph, key);
+    pill(lab, x + pw / 2, py - 34, { size: 20, align: 'center', color: C.ink2 });
+    ctx.restore();
+  });
+  ctx.restore();
+}
+function sceneUno(t) {
+  const [a, b] = NS.uno; const k = env(t, a, b, .6, .5);
+  if (k <= 0) return; ctx.save(); ctx.globalAlpha = k;
+  const eh = eOut(prog(t, a, a + .7));
+  ctx.save(); ctx.globalAlpha *= eh;
+  txt('Built around Jim', 120, 130, { size: 56, weight: 800 });
+  txt('The UNO Q is the robot’s main computer in every design', 120, 188, { size: 28, weight: 500, color: C.ink2 });
+  ctx.restore();
+  const em = eOut(prog(t, a + .3, a + 1.1));
+  ctx.save(); ctx.globalAlpha *= em;
+  shot('unoq', 110, 240 + 20 * (1 - em), 700, 430, { contain: true, bg: '#eef0f3' });
+  pill('UNO Q model, sized from Arduino’s datasheet', 134, 640 + 20 * (1 - em), { size: 20, color: '#1f2937', fill: 'rgba(255,255,255,.85)', stroke: 'rgba(0,0,0,.12)' });
+  ctx.restore();
+  const bullets = [
+    ['Jim rides on a printed tray above the motors', C.orange],
+    ['Default car: a small USB-C power bank runs Jim,', C.blue],
+    ['and 4 × AA batteries run only the motors,', C.orange],
+  ];
+  bullets.forEach(([s, col], i) => {
+    const e = eOut(prog(t, a + 1.6 + i * .6, a + 2.2 + i * .6));
+    const y = 730 + i * 58;
+    ctx.save(); ctx.globalAlpha *= e;
+    ctx.beginPath(); ctx.arc(130, y, 9, 0, 7); ctx.fillStyle = col; ctx.fill();
+    txt(s, 158, y + 1, { size: 30, weight: 600 });
+    if (i === 2) txt('through a Cytron Maker Drive', 158, y + 42, { size: 30, weight: 600 });
+    ctx.restore();
+  });
+  const ea = eOut(prog(t, a + .9, a + 1.8));
+  ctx.save(); ctx.globalAlpha *= ea;
+  // crop out the stopwatch the desktop test camera filmed behind the marker
+  shot('carAR', 1100 + 40 * (1 - ea), 150, 700, 747, { contain: true, bg: '#1d8500', src: [0, 240, 900, 960] });
+  pill('The default car, in AR', 1450 + 40 * (1 - ea), 120, { size: 20, align: 'center', color: C.ink2 });
+  ctx.restore();
+  ctx.restore();
+}
+// old timeline windows -> new timeline (scenes sped up slightly to make room)
+const OLD_MAP = [
+  [0, 5, 0, 5], [5, 10.5, 5, 11], [10.5, 17, 11, 19], [17, 23, 19, 25], [23, 29, 25, 32],
+  [29, 39, 32, 43], [39, 43.5, 43, 48], [43.5, 47, 48, 52], [47, 51, 52, 56.5],
+  [68, 74, 56.5, 64], [74, 78, 64, 67.5],
+];
+function oldTime(t) {
+  for (const [n0, n1, o0, o1] of OLD_MAP) if (t >= n0 && t <= n1) return o0 + (t - n0) * (o1 - o0) / (n1 - n0);
+  return null;
 }
 
 function render(t) {
   ctx.setTransform(1, 0, 0, 1, 0, 0);
   ctx.globalAlpha = 1;
   background(t);
-  sceneTitle(t); sceneMeet(t); sceneMqtt(t); sceneFast(t); sceneLlm(t); sceneChecks(t);
-  sceneSkills(t); sceneSmile(t); sceneRefuse(t); scenePhone(t); sceneEnd(t);
-  tracker(t);
-  caption(t);
+  const o = oldTime(t);
+  if (o != null) {
+    sceneTitle(o); sceneMeet(o); sceneMqtt(o); sceneFast(o); sceneLlm(o); sceneChecks(o);
+    sceneSkills(o); sceneSmile(o); sceneRefuse(o); scenePhone(o); sceneEnd(o);
+    tracker(o);
+    caption(o);
+  }
+  sceneDesign(t); sceneUno(t);
+  caption(t, CAPS_NEW);
 }
 window.render = render;
 window.DURATION = DURATION;
